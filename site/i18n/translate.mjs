@@ -48,18 +48,26 @@ export function translatePage(html, route, lang, catalog) {
   }
   const enUrl = abs(route);
   const url = abs(localePath(lang, route));
-  out = out
-    .replace(/<html lang="en"/, `<html lang="${lang}"`)
-    .replace(`<link rel="canonical" href="${enUrl}"`, `<link rel="canonical" href="${url}"`)
-    .replace(`<meta property="og:url" content="${enUrl}"`, `<meta property="og:url" content="${url}"`)
-    .replace('<meta property="og:locale" content="en_US"', `<meta property="og:locale" content="${OG_LOCALE[lang]}"`)
-    // The markdown twin is English; a French page must not point at it as itself.
-    .replace(/<link rel="alternate" type="text\/markdown"[^>]*>/, '')
-    // JSON-LD WebPage node: this URL, this language.
-    .replace(`"@id":"${enUrl}#webpage","url":"${enUrl}"`, `"@id":"${url}#webpage","url":"${url}","inLanguage":"${lang}"`)
-    // Current language in the switcher.
-    .replace(/(data-lang-link="en"[^>]*?) aria-current="true"/, '$1')
-    .replace(new RegExp(`(data-lang-link="${lang}")`), '$1 aria-current="true"');
+  // Each rewrite must land. A miss is silent in the output — a French page whose
+  // canonical still names the English URL is dropped by search engines as a
+  // duplicate — so a layout change that breaks one stops the build instead.
+  const must = (from, to, what) => {
+    const next = out.replace(from, to);
+    if (next === out) throw new Error(`i18n: ${lang}${route}: could not set ${what} — BaseLayout markup changed?`);
+    out = next;
+  };
+  must(/<html lang="en"/, `<html lang="${lang}"`, 'html[lang]');
+  must(`<link rel="canonical" href="${enUrl}"`, `<link rel="canonical" href="${url}"`, 'canonical');
+  must(`<meta property="og:url" content="${enUrl}"`, `<meta property="og:url" content="${url}"`, 'og:url');
+  must('<meta property="og:locale" content="en_US"', `<meta property="og:locale" content="${OG_LOCALE[lang]}"`, 'og:locale');
+  // JSON-LD WebPage node: this URL, this language.
+  must(`"@id":"${enUrl}#webpage","url":"${enUrl}"`, `"@id":"${url}#webpage","url":"${url}","inLanguage":"${lang}"`, 'JSON-LD WebPage');
+  // Current language in the switcher.
+  must(/(data-lang-link="en"[^>]*?) aria-current="true"/, '$1', 'switcher (en)');
+  must(new RegExp(`(data-lang-link="${lang}")`), '$1 aria-current="true"', `switcher (${lang})`);
+  // The markdown twin is English; a French page must not point at it as itself.
+  // (Optional: not every route has a twin.)
+  out = out.replace(/<link rel="alternate" type="text\/markdown"[^>]*>/, '');
   // Links to translated routes stay in the visitor's language.
   out = out.replace(/(<a\b[^>]*?\bhref=")(\/[^"#?]*)([#?][^"]*)?"/g, (whole, pre, path, rest = '') => {
     if (/data-lang-link=/.test(whole)) return whole;

@@ -57,8 +57,9 @@ function mask(html) {
     html = html.replace(new RegExp(`<${tag}\\b[\\s\\S]*?</${tag}>`, 'gi'), keep);
   }
   html = html.replace(/<!--[\s\S]*?-->/g, keep);
-  // translate="no" on a non-void element: keep to its matching close tag (no nesting
-  // of the same tag inside — true for every use on this site; a test checks it).
+  // translate="no" on a non-void element: kept up to the first matching close tag,
+  // so it must not nest an element of its own tag name. Its one use today is the
+  // language switcher <nav>, which holds only <a>.
   html = html.replace(/<(\w+)\b[^>]*\btranslate="no"[^>]*>[\s\S]*?<\/\1>/gi, keep);
   return { html, unmask: (h) => h.replace(/\u0000(\d+)\u0000/g, (_, i) => saved[Number(i)]) };
 }
