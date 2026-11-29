@@ -262,3 +262,15 @@ html.dark {
   opacity: 1;
   transform: translateY(0);
 }
+
+/* Language switcher (i18n phase 2) — only on the routes published in every
+   locale. Lives here, not in shell.css, which the portal copies byte for byte. */
+.sw-langs { display: flex; gap: 1px; margin-right: 6px; padding: 2px; border-radius: 8px;
+  background: rgba(var(--ink-rgb), 0.04); }
+.sw-langs a { padding: 4px 7px; border-radius: 6px; font: 600 11px/1 var(--font-mono);
+  letter-spacing: 0.04em; color: var(--ink-3); text-decoration: none;
+  transition: color 140ms ease, background-color 140ms ease; }
+.sw-langs a:hover { color: var(--ink-1); }
+.sw-langs a[aria-current="true"] { color: var(--ink-1); background: var(--sw-surf-3);
+  box-shadow: 0 1px 2px rgba(var(--ink-rgb), 0.12); }
+@media (max-width: 640px) { .sw-langs a { padding: 4px 5px; } }

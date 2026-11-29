@@ -49,10 +49,23 @@ A client-side runtime translator, ~240 KB of dictionaries for one tool:
 1. **Portal tools (this PR)** — `sim.html` replaced by the artifact's
    multilingual build: 10 languages (11 with Arabic), picker in the tools bar. Verified in a
    browser (de/ru/ja/fr switch the UI; brand names stay).
-2. **Public site, seller pages** — Astro i18n routing for `/sellers`,
-   `/fraud-score`, `/price`, home in the storefront's approved set
-   (EN, FR, DE, ES, IT), `hreflang` alternates, translated markdown twins,
-   claims test per locale.
+2. **Public site, seller pages (done, 2026-11-28)** — `/`, `/sellers`,
+   `/fraud-score`, `/price` in EN, FR, DE, ES, IT (owner's choice: the
+   storefront's set). Instead of Astro i18n routing, the same idea as the engine
+   above applied at build time: `site/i18n/translate.mjs` copies each built
+   English page to `/fr/…` etc., translating text nodes and reader-facing
+   attributes from a catalog keyed by the English string, and sets `lang`,
+   canonical, `og:locale` and the JSON-LD `inLanguage`. Every version lists all
+   five as `hreflang` alternates plus `x-default`; the sitemap lists them; a
+   switcher sits in the top bar. Text the page scripts draw after load
+   (FraudScore results, the pricing summary, the theme label) is translated by
+   `public/i18n-runtime.js` from the strings and `{n}` patterns in
+   `i18n/runtime.json`, embedded only in translated pages. The build fails on
+   any untranslated string. The English markdown twin is not linked from a
+   translated page; translated markdown twins are not built yet.
+   `warden/tests/test_site_i18n.py` keeps the catalogs aligned, placeholders
+   intact and the banned-claims phrases out of every language. The
+   translations are machine-written: a native-speaker review is still owed.
 3. **Portal screens** — typed catalog per screen (login/register first: the
    only screens every seller sees), same five languages.
 4. **Remaining site pages and the other languages** (ru, zh, ja, pt, pl, ar — ar needs RTL layouts on the site) —
@@ -60,5 +73,5 @@ A client-side runtime translator, ~240 KB of dictionaries for one tool:
 
 ## Open owner decisions
 
-- Final language list for the site (the engine has 10; the storefront has 5).
+- Final language list for the site: **EN/FR/DE/ES/IT** (owner, 2026-11-28).
 - Who reviews translations of claims and legal pages.

@@ -3,6 +3,7 @@ import { PRODUCT } from '../data/product';
 import '../styles/global.css';
 import '../styles/shell.css';
 import AccessibilityWidget from '../components/AccessibilityWidget.astro';
+import { LOCALES, LOCALE_NAMES, ROUTES, localePath } from '../../i18n/engine.mjs';
 
 interface Props {
   title?: string;
@@ -38,6 +39,14 @@ const SITE_URL = 'https://shadow-warden-ai.com';
 // so /pricing/ redirects to /pricing. Canonical must name the 200, not the 308.
 const canonicalPath = Astro.url.pathname.replace(/(.)\/$/, '$1');
 const canonicalUrl = new URL(canonicalPath, Astro.site ?? SITE_URL).href;
+// i18n phase 2: these routes are also published in FR/DE/ES/IT by
+// i18n/translate.mjs, which copies this English page after the build and sets
+// lang, canonical and the current language. Every copy carries the same set of
+// alternates, as hreflang requires (each page names all versions, itself included).
+const i18nRoute = ROUTES.includes(canonicalPath) ? canonicalPath : null;
+const alternates = i18nRoute
+  ? LOCALES.map((l) => ({ lang: l, href: new URL(localePath(l, i18nRoute), SITE_URL).href, path: localePath(l, i18nRoute) }))
+  : [];
 
 // Structured identity, so an agent does not have to infer who this is from
 // marketing copy. Organization + WebSite ship on every page; a page may add its
@@ -309,6 +318,9 @@ if (breadcrumbs && currentPath !== '/') {
   <link rel="icon" href="/logo.png" type="image/png" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="canonical" href={canonicalUrl} />
+  {alternates.map((a) => <link rel="alternate" hreflang={a.lang} href={a.href} />)}
+  {i18nRoute && <link rel="alternate" hreflang="x-default" href={alternates[0].href} />}
+  {i18nRoute && <meta property="og:locale" content="en_US" />}
   <link rel="agent-protocol" href="/.well-known/agent.json" type="application/json" />
   <link rel="llms-txt" href="/llms.txt" type="text/plain" />
   <link rel="alternate" type="text/plain" href="/llms.txt" title="Site index for machines" />
@@ -493,6 +505,14 @@ if (breadcrumbs && currentPath !== '/') {
         </nav>
       ) : <span class="sw-topbar__title">Seller protection workspace</span>}
       <div class="sw-topbar__actions">
+        {i18nRoute && (
+          <nav class="sw-langs" aria-label="Language" translate="no">
+            {alternates.map((a) => (
+              <a href={a.path} hreflang={a.lang} lang={a.lang} data-lang-link={a.lang}
+                 title={LOCALE_NAMES[a.lang]} aria-current={a.lang === 'en' ? 'true' : undefined}>{a.lang.toUpperCase()}</a>
+            ))}
+          </nav>
+        )}
         <a href="/doc" class="sw-toplink">Docs</a>
         <a href="/contact" id="nav-contact" class="sw-toplink">Contact</a>
         <a href="/status" class="sw-toplink">Status</a>

@@ -144,3 +144,4 @@ mutmut-stats.json
 # a stray copy was nearly committed with the baseline that added it.
 gitleaks-history.sarif
 gl-*.json
+site/i18n/missing.json
