@@ -6,7 +6,7 @@ import {
   FlaskConical, Activity, GitBranch, Settings, DollarSign, LogOut,
   BookOpen, ChevronDown, ChevronRight, Cpu, Eye, Zap, Lock,
   Globe, FileText, TrendingUp, Search, Sun, Moon, X, ArrowLeftRight,
-  ShieldCheck, Tag, ShieldAlert,
+  ShieldCheck, Tag, ShieldAlert, Layers, ScrollText, Plug,
 } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
@@ -47,7 +47,10 @@ const GROUPS: NavGroup[] = [
     icon: Shield,
     items: [
       { href: "/events",   icon: Shield,        label: "Filter Events" },
+      { href: "/engines",  icon: Layers,        label: "Detection Engines" },
       { href: "/sandbox",  icon: FlaskConical,  label: "Filter Sandbox" },
+      { href: "/policies", icon: ScrollText,    label: "Policies & Rules" },
+      { href: "/mcp-gateway", icon: Plug,      label: "MCP Gateway" },
       { href: "/shadow-ai", icon: AlertTriangle, label: "Shadow AI" },
       { href: "/xai",      icon: Eye,           label: "XAI Reports" },
       { href: "/agents",   icon: Cpu,           label: "Agent Monitor" },

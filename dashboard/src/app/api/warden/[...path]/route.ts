@@ -97,6 +97,12 @@ const GET_ALLOW: RegExp[] = [
   /^\/api\/compliance\/gdpr\/ropa$/,
   /^\/billing\/(status|quota|addons)$/,
   /^\/billing\/addons\/tenant$/,
+  // Sidebar items moved from the design mock-up into the app (2026-11-29):
+  // Detection Engines, Policies & Rules, MCP Gateway. Reads only.
+  /^\/health\/pipeline$/,
+  new RegExp(`^/policy/${SEG}$`),
+  /^\/mcp\/pricing$/,
+  /^\/\.well-known\/mcp\.json$/,
 
   // Marketplace
   /^\/marketplace\/analytics\/(summary|volume|agents)$/,
