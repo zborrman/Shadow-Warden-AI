@@ -14,9 +14,16 @@
   project in foreign languages. Plan and order: `docs/i18n-plan.md`. Phase 1 (done): the
   Listing Preflight / FraudScore tool (`portal/public/preflight/sim.html`) ships its own
   11-language engine (en, ru, zh, ja, de, fr, es, pt, it, pl, ar — Arabic right-to-left,
-  with `dir` set and the score scale kept left-to-right). Further locales follow that
-  plan; source strings, code and comments stay English, and every translated claim passes
-  the Claims Rule.
+  with `dir` set and the score scale kept left-to-right). Phase 2 (owner, 2026-11-28): the
+  public site's `/`, `/sellers`, `/fraud-score` and `/price` also ship in FR/DE/ES/IT at
+  `/fr/…`, `/de/…`, `/es/…`, `/it/…`. They are written from the built English pages by
+  `site/i18n/translate.mjs` (catalogs in `site/i18n/catalog/`, script-drawn strings in
+  `site/i18n/runtime.json` + `site/public/i18n-runtime.js`); the build **refuses** to
+  publish a half-translated page, so changing English copy on those routes means
+  translating it in all four catalogs (`node i18n/extract.mjs` lists what is missing).
+  Further locales follow that plan; source strings, code and comments stay English, and
+  every translated claim passes the Claims Rule (`test_site_i18n.py` checks the banned
+  phrases per language).
 
 ## Feature Freeze — active since 2026-08-18 (P0)
 The launch programme (`docs/launch-program.md`, phase P0) froze the growth of
