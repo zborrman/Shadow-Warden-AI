@@ -8,7 +8,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ROUTES, TRANSLATED, OG_LOCALE, localePath, mapStrings } from './engine.mjs';
+import { LOCALES, ROUTES, TRANSLATED, OG_LOCALE, localePath, mapStrings } from './engine.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SITE_URL = 'https://shadow-warden-ai.com';
@@ -69,11 +69,24 @@ export function translatePage(html, route, lang, catalog) {
   // (Optional: not every route has a twin.)
   out = out.replace(/<link rel="alternate" type="text\/markdown"[^>]*>/, '');
   // Links to translated routes stay in the visitor's language.
-  out = out.replace(/(<a\b[^>]*?\bhref=")(\/[^"#?]*)([#?][^"]*)?"/g, (whole, pre, path, rest = '') => {
-    if (/data-lang-link=/.test(whole)) return whole;
-    const p = path.length > 1 ? path.replace(/\/$/, '') : path;
-    return ROUTES.includes(p) ? `${pre}${localePath(lang, p)}${rest}"` : whole;
+  // The whole tag is matched, so the switcher's own links (data-lang-link comes
+  // after href) are recognised and left alone — they must keep naming each
+  // language's own URL, English included.
+  out = out.replace(/<a\b[^>]*>/g, (tag) => {
+    if (/\bdata-lang-link=/.test(tag)) return tag;
+    return tag.replace(/(\bhref=")(\/[^"#?]*)([#?][^"]*)?"/, (whole, pre, path, rest = '') => {
+      const p = path.length > 1 ? path.replace(/\/$/, '') : path;
+      return ROUTES.includes(p) ? `${pre}${localePath(lang, p)}${rest}"` : whole;
+    });
   });
+  // Every switcher link must still name its own language's page.
+  for (const l of LOCALES) {
+    const want = `href="${localePath(l, route)}"`;
+    const link = out.match(new RegExp(`<a\\b[^>]*\\bdata-lang-link="${l}"[^>]*>`));
+    if (!link || !link[0].includes(want)) {
+      throw new Error(`i18n: ${lang}${route}: the ${l} switcher link does not point at ${localePath(l, route)}`);
+    }
+  }
   return { html: out, missing: [...missing] };
 }
 
