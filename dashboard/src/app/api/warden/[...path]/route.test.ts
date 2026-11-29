@@ -124,13 +124,15 @@ describe("path allowlist", () => {
     "sovereign/policy", "sovereign/jurisdictions", "sovereign/tunnels",
     "gdpr/retention-policy", "api/compliance/gdpr/ropa",
     "billing/status", "billing/quota", "billing/addons", "billing/addons/tenant",
+    "health/pipeline", "policy/default", "mcp/pricing", ".well-known/mcp.json",
   ])("forwards the page read GET /%s", async path => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(await fetchMockResponse("{}")));
     const res = await GET(req(`/${path}`, { cookie: "warden_auth=secret" }), params(path));
     expect(res.status).toBe(200);
   });
 
-  it.each(["sep/pods/p1/probe", "gdpr/purge/tenant/t1", "secrets/vaults/v1", "billing/addons/grant"])(
+  it.each(["sep/pods/p1/probe", "gdpr/purge/tenant/t1", "secrets/vaults/v1", "billing/addons/grant",
+    "policy/default/rules", "policy/default/classify", "policy/default/settings", "mcp/quote"])(
     "does not open neighbouring routes: GET /%s stays 404",
     async path => {
       const res = await GET(req(`/${path}`, { cookie: "warden_auth=secret" }), params(path));
