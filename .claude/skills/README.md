@@ -26,6 +26,7 @@ be installed on whatever machine is running the session.
 | `design-recon` | Extracting a design system (color/type/spacing/motion) from a reference site or Figma file and adapting it to our tokens. |
 | `shadow-warden-design` | Writing any UI — the canonical dark/indigo token set and component patterns. Read before hand-rolling CSS. |
 | `ui-ux-pro-max` | Designing or reworking a page/component so it reads as professional rather than templated — styles, palettes, font pairings, UX rules, per-stack guidelines. Vendored from [nextlevelbuilder/ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) (v2.15.0, commit 4f2dbb67, MIT); `scripts/search.py` queries the local CSV database, no network. Pair with `shadow-warden-design` so the tokens stay ours. |
+| `security-audit` | Security questions, focused reviews, and — only when asked for a full audit or pen test — a multi-phase audit with independently re-verified, machine-readable findings (`report-schema.json`, checked by `validate-findings.cjs` / `validate-coverage-ledger.cjs`). Vendored from [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) (commit c1c8a8c1, MIT; `LICENSE.cloudflare-security-audit-skill`). The validators read files only — no network, no subprocess (checked 2026-11-29). The full workflow delegates to sub-agents and is expensive; scope it to a subsystem. Our invariants still win: SP-01…07, fail-closed keys, GDPR content-never-logged. |
 
 ### Web UI and motion (vendored)
 
