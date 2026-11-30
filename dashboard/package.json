@@ -13,7 +13,7 @@
     "test:links": "tsc src/lib/internal-links.ts --outDir .tmp-links --module esnext --target es2022 --moduleResolution bundler && node scripts/check-internal-links.mjs"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.108.1",
+    "@tanstack/react-query": "^5.108.4",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.1",
     "date-fns": "^3.6.0",
@@ -26,7 +26,7 @@
   },
   "devDependencies": {
     "@types/node": "^20",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitest/coverage-v8": "^4.1.12",
     "autoprefixer": "^10",

@@ -39,7 +39,7 @@ const SITE_URL = 'https://shadow-warden-ai.com';
 // so /pricing/ redirects to /pricing. Canonical must name the 200, not the 308.
 const canonicalPath = Astro.url.pathname.replace(/(.)\/$/, '$1');
 const canonicalUrl = new URL(canonicalPath, Astro.site ?? SITE_URL).href;
-// i18n phase 2: these routes are also published in FR/DE/ES/IT by
+// i18n phase 2: these routes are also published in the other LOCALES by
 // i18n/translate.mjs, which copies this English page after the build and sets
 // lang, canonical and the current language. Every copy carries the same set of
 // alternates, as hreflang requires (each page names all versions, itself included).
@@ -506,12 +506,15 @@ if (breadcrumbs && currentPath !== '/') {
       ) : <span class="sw-topbar__title">Seller protection workspace</span>}
       <div class="sw-topbar__actions">
         {i18nRoute && (
-          <nav class="sw-langs" aria-label="Language" translate="no">
-            {alternates.map((a) => (
-              <a href={a.path} hreflang={a.lang} lang={a.lang} data-lang-link={a.lang}
-                 title={LOCALE_NAMES[a.lang]} aria-current={a.lang === 'en' ? 'true' : undefined}>{a.lang.toUpperCase()}</a>
-            ))}
-          </nav>
+          <details class="sw-langs" translate="no">
+            <summary aria-label="Language"><span data-lang-current>English</span></summary>
+            <nav aria-label="Language">
+              {alternates.map((a) => (
+                <a href={a.path} hreflang={a.lang} lang={a.lang} data-lang-link={a.lang}
+                   aria-current={a.lang === 'en' ? 'true' : undefined}>{LOCALE_NAMES[a.lang]}</a>
+              ))}
+            </nav>
+          </details>
         )}
         <a href="/doc" class="sw-toplink">Docs</a>
         <a href="/contact" id="nav-contact" class="sw-toplink">Contact</a>

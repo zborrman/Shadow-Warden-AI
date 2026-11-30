@@ -56,11 +56,6 @@ updates:
       # Playwright is pinned — browser sandbox is disabled (BROWSER_ENABLED=false).
       # Upgrading requires re-enabling MCR base image + playwright install chromium.
       - dependency-name: "playwright"
-      # multiaddr 0.3 requires py-multihash>=4 (a major bump of a transitive that
-      # only ipfshttpclient pulls in). Grouped PR #841 failed every install job
-      # with ResolutionImpossible. Lift this together with a py-multihash 4 move.
-      - dependency-name: "multiaddr"
-        versions: [">=0.3"]
       # pyee is capped by that same playwright pin, not by anything about pyee:
       # `playwright 1.61.0 depends on pyee<14 and >=13`. PR #567 (pyee 13.0.1 ->
       # 14.0.0) failed both test legs, the Docker build and pip-audit with

@@ -15,12 +15,13 @@
   Listing Preflight / FraudScore tool (`portal/public/preflight/sim.html`) ships its own
   11-language engine (en, ru, zh, ja, de, fr, es, pt, it, pl, ar — Arabic right-to-left,
   with `dir` set and the score scale kept left-to-right). Phase 2 (owner, 2026-11-28): the
-  public site's `/`, `/sellers`, `/fraud-score` and `/price` also ship in FR/DE/ES/IT at
-  `/fr/…`, `/de/…`, `/es/…`, `/it/…`. They are written from the built English pages by
+  public site's `/`, `/sellers`, `/fraud-score` and `/price` also ship in ten more
+  languages (FR, DE, ES, IT, PT, PL, RU, ZH, JA, AR — AR right-to-left; the last six added by
+  owner decision 2026-11-30) at `/fr/…`, `/de/…` and so on. They are written from the built English pages by
   `site/i18n/translate.mjs` (catalogs in `site/i18n/catalog/`, script-drawn strings in
   `site/i18n/runtime.json` + `site/public/i18n-runtime.js`); the build **refuses** to
   publish a half-translated page, so changing English copy on those routes means
-  translating it in all four catalogs (`node i18n/extract.mjs` lists what is missing).
+  translating it in every catalog (`node i18n/extract.mjs` lists what is missing).
   Further locales follow that plan; source strings, code and comments stay English, and
   every translated claim passes the Claims Rule (`test_site_i18n.py` checks the banned
   phrases per language).
@@ -186,12 +187,13 @@ claude --print "$(cat workflows/autonomous-security-loop.md)"
 
 ## Skills (canonical: `.claude/skills/README.md`)
 
-Eighteen project skills are tracked in `.claude/skills/` and travel with a checkout:
+Nineteen project skills are tracked in `.claude/skills/` and travel with a checkout:
 `run-warden` (verify a change against the live gateway), `site-health-check`
 (frontend audit of `site/`), `design-recon` + `shadow-warden-design` (design
 system), `ui-ux-pro-max` (vendored design-intelligence database — styles,
 palettes, font pairings, per-stack rules; queried via `scripts/search.py`,
-offline), and thirteen web UI and motion skills vendored from `emilkowalski/skills`
+offline), `security-audit` (vendored from `cloudflare/security-audit-skill`: security
+reviews, and a multi-phase audit with re-verified findings when one is asked for), and thirteen web UI and motion skills vendored from `emilkowalski/skills`
 (`review-animations`, `break-ui`, `emil-design-eng` and others; listed in the README).
 Three project agents live in `.claude/agents/` (2026-11-25): `seller-claims-reviewer`
 (read-only review of seller copy against SP-06/SP-07/the Claims Rule),
@@ -213,6 +215,7 @@ Reach for these by area, before writing code:
 | Any chart / stat tile / dashboard layout | `dataviz` (read before the first line of chart code) |
 | UI work in `site/`, `dashboard/`, `portal/` | `impeccable`, `ui-ux-pro-max` + `shadow-warden-design` |
 | Pre-PR | `security-review`, `coderabbit:code-review`, `simplify` |
+| Security audit of a subsystem, pen-test style | `security-audit` |
 
 The README also records what is deliberately **not** used (`durable-objects`,
 `supabase`, `prisma`, `figma`, the wiki cluster, most `slack:*`) so it does not
