@@ -265,12 +265,40 @@ html.dark {
 
 /* Language switcher (i18n phase 2) — only on the routes published in every
    locale. Lives here, not in shell.css, which the portal copies byte for byte. */
-.sw-langs { display: flex; gap: 1px; margin-right: 6px; padding: 2px; border-radius: 8px;
-  background: rgba(var(--ink-rgb), 0.04); }
-.sw-langs a { padding: 4px 7px; border-radius: 6px; font: 600 11px/1 var(--font-mono);
-  letter-spacing: 0.04em; color: var(--ink-3); text-decoration: none;
-  transition: color 140ms ease, background-color 140ms ease; }
-.sw-langs a:hover { color: var(--ink-1); }
-.sw-langs a[aria-current="true"] { color: var(--ink-1); background: var(--sw-surf-3);
-  box-shadow: 0 1px 2px rgba(var(--ink-rgb), 0.12); }
-@media (max-width: 640px) { .sw-langs a { padding: 4px 5px; } }
+.sw-langs { position: relative; margin-inline-end: 6px; }
+.sw-langs summary { list-style: none; cursor: pointer; padding: 6px 10px; border-radius: 7px;
+  font-size: 13px; font-weight: 600; color: var(--ink-2); background: rgba(var(--ink-rgb), 0.04); }
+.sw-langs summary::-webkit-details-marker { display: none; }
+.sw-langs summary::after { content: " \25BE"; color: var(--ink-4); }
+.sw-langs nav { position: absolute; inset-inline-end: 0; top: calc(100% + 4px); z-index: 60;
+  min-width: 160px; max-height: 70vh; overflow: auto; padding: 4px; border-radius: 10px;
+  background: var(--sw-surf-1); border: 1px solid var(--sw-border-strong);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18); }
+.sw-langs nav a { display: block; padding: 7px 10px; border-radius: 6px; font-size: 13px;
+  color: var(--ink-2); text-decoration: none; }
+.sw-langs nav a:hover { background: rgba(var(--ink-rgb), 0.05); color: var(--ink-1); }
+.sw-langs nav a[aria-current="true"] { background: var(--sw-surf-3); color: var(--ink-1); font-weight: 600; }
+
+/* Arabic (right-to-left). shell.css stays untouched for portal parity, so the
+   mirrored rules live here and apply only under [dir="rtl"]. */
+@media (min-width: 1024px) {
+  [dir="rtl"] .sw-side { left: auto; right: 0; border-right: 0; border-left: 1px solid var(--sw-border); }
+}
+[dir="rtl"] .sw-main { margin-left: 0; margin-right: var(--side-w); }
+[dir="rtl"] .sw-topbar__actions { margin-left: 0; margin-right: auto; }
+[dir="rtl"] .sw-hub__body .sw-hub__list { padding-left: 0; padding-right: 6px; }
+@media (max-width: 1023px) {
+  [dir="rtl"] .sw-main { margin-right: 0; }
+}
+/* Monospace faces lack Arabic glyphs, and letter-spacing breaks letter joining. */
+:lang(ar) * { letter-spacing: normal !important; text-transform: none !important; }
+:lang(ar) :not(code):not(kbd):not(pre):not(samp) { font-family: system-ui, "Segoe UI", Tahoma, "Noto Sans Arabic", sans-serif; }
+/* Numbers, sliders and the score scale read left-to-right in every language. */
+[dir="rtl"] .fs-scale, [dir="rtl"] .fs-ticks, [dir="rtl"] input[type="range"], [dir="rtl"] input[type="number"] { direction: ltr; }
+[dir="rtl"] .fs-num, [dir="rtl"] .fs-pill { direction: ltr; unicode-bidi: isolate; }
+/* shell.css hides the top-bar actions below 1024px; the language switcher must
+   stay reachable there. The links beside it are already in the drawer. */
+@media (max-width: 1023.98px) {
+  .sw-topbar__actions:has(.sw-langs) { display: flex; }
+  .sw-topbar__actions:has(.sw-langs) .sw-toplink { display: none; }
+}

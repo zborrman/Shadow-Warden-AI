@@ -73,5 +73,8 @@ A client-side runtime translator, ~240 KB of dictionaries for one tool:
 
 ## Open owner decisions
 
-- Final language list for the site: **EN/FR/DE/ES/IT** (owner, 2026-11-28).
+- Final language list for the site: **11** — EN, FR, DE, ES, IT (2026-11-28), then PT,
+  PL, RU, ZH, JA, AR (owner, 2026-11-30). AR is right-to-left: `translate.mjs` sets
+  `dir="rtl"` and the mirrored rules live in `site/src/styles/global.css`, because
+  `shell.css` is a byte copy shared with the portal.
 - Who reviews translations of claims and legal pages.
