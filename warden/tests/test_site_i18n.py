@@ -1,4 +1,4 @@
-"""Site i18n phase 2 (docs/i18n-plan.md): FR/DE/ES/IT copies of the seller routes.
+"""Site i18n phase 2 (docs/i18n-plan.md): the seller routes in ten extra languages.
 
 The build (`site/i18n/translate.mjs`, run from astro.config.mjs) refuses to
 publish a page with one untranslated string, so completeness against the
@@ -18,7 +18,7 @@ import pytest
 
 _SITE = Path(__file__).resolve().parents[2] / "site"
 _I18N = _SITE / "i18n"
-_LANGS = ("fr", "de", "es", "it")
+_LANGS = ("fr", "de", "es", "it", "pt", "pl", "ru", "zh", "ja", "ar")
 
 
 def _catalog(lang: str) -> dict[str, str]:
@@ -33,7 +33,7 @@ def _routes() -> list[str]:
 
 
 # SP-06 / SP-01 / certification phrases of the matrix's banned-claims block, in
-# the four site languages. Phrased so the site's own denials ("not endorsed by
+# every site language. Phrased so the site's own denials ("not endorsed by
 # Amazon", "no tool can promise") do not match.
 _BANNED = {
     "fr": ["empêche la suspension", "empêche les suspensions", "anti-suspension",
@@ -48,6 +48,23 @@ _BANNED = {
     "it": ["previene la sospensione", "previene le sospensioni", "a prova di sospensione",
            "riattivazione garantita", "garantisce la riattivazione", "monitora il tuo account Amazon",
            "integrazione con Seller Central", "conforme SOC 2", "certificato ISO 27001"],
+    "pt": ["evita a suspensão", "evita suspensões", "à prova de suspensão",
+           "reativação garantida", "garante a reativação", "monitora sua conta amazon",
+           "integração com o seller central", "em conformidade com soc 2", "certificado iso 27001"],
+    "pl": ["zapobiega zawieszeniu", "zapobiega zawieszeniom", "odporne na zawieszenie",
+           "gwarantowane przywrócenie", "gwarantuje przywrócenie", "monitoruje twoje konto amazon",
+           "integracja z seller central", "zgodny z soc 2", "certyfikat iso 27001"],
+    "ru": ["предотвращает блокировку", "предотвращает блокировки", "защита от блокировки",
+           "гарантированное восстановление", "гарантирует восстановление",
+           "отслеживает ваш аккаунт amazon", "интеграция с seller central",
+           "соответствует soc 2", "сертифицирован по iso 27001"],
+    "zh": ["防止账户被停用", "防止停用", "保证恢复账户", "保证申诉成功", "监控您的亚马逊账户",
+           "卖家平台集成", "符合 soc 2", "通过 iso 27001 认证"],
+    "ja": ["アカウント停止を防ぎます", "停止を防止", "復活を保証", "再開を保証",
+           "amazonアカウントを監視", "seller centralと連携", "soc 2準拠", "iso 27001認証取得"],
+    "ar": ["يمنع تعليق الحساب", "يمنع التعليق", "استعادة مضمونة", "نضمن استعادة",
+           "يراقب حسابك في أمازون", "تكامل مع seller central", "متوافق مع soc 2",
+           "حاصل على شهادة iso 27001"],
 }
 
 
@@ -107,7 +124,10 @@ def test_estimates_stay_estimates():
                   "prediction of Amazon's decisions. Nothing leaves your browser, and we never "
                   "connect to Seller Central.")
     words = {"fr": ("estimation", "amazon"), "de": ("schätzung", "amazon"),
-             "es": ("estimación", "amazon"), "it": ("stima", "amazon")}
+             "es": ("estimación", "amazon"), "it": ("stima", "amazon"),
+             "pt": ("estimativa", "amazon"), "pl": ("szacunek", "amazon"),
+             "ru": ("оценка", "amazon"), "zh": ("估算", "亚马逊"), "ja": ("推定", "amazon"),
+             "ar": ("تقدير", "أمازون")}
     for lang in _LANGS:
         v = _catalog(lang)[disclaimer].lower()
         assert all(w in v for w in words[lang]), lang
@@ -124,7 +144,22 @@ def test_the_build_publishes_fail_closed():
 def test_the_layout_names_every_language_version():
     layout = (_SITE / "src" / "layouts" / "BaseLayout.astro").read_text(encoding="utf-8-sig")
     assert 'hreflang={a.lang}' in layout and 'hreflang="x-default"' in layout
-    assert 'data-lang-link=' in layout
+    assert 'data-lang-link=' in layout and 'data-lang-current' in layout
+
+
+def test_the_catalog_files_match_the_engine_languages():
+    src = (_I18N / "engine.mjs").read_text(encoding="utf-8")
+    m = re.search(r"export const LOCALES = \[([^\]]*)\]", src)
+    assert m
+    assert set(re.findall(r"'([^']+)'", m.group(1))) == {"en", *_LANGS}
+    assert {p.stem for p in (_I18N / "catalog").glob("*.json")} == set(_LANGS)
+
+
+def test_arabic_is_right_to_left():
+    assert "export const RTL = ['ar'];" in (_I18N / "engine.mjs").read_text(encoding="utf-8")
+    assert 'dir="rtl"' in (_I18N / "translate.mjs").read_text(encoding="utf-8")
+    css = (_SITE / "src" / "styles" / "global.css").read_text(encoding="utf-8")
+    assert '[dir="rtl"] .sw-main' in css
 
 
 def test_the_runtime_translator_is_shipped():

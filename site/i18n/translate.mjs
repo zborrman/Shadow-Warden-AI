@@ -1,4 +1,4 @@
-// Publishes /fr, /de, /es and /it copies of the routes in engine.ROUTES from the
+// Publishes one copy per language in engine.TRANSLATED of the routes in engine.ROUTES from the
 // built English pages. Runs from astro.config.mjs after the build; also runnable
 // by hand: `node i18n/translate.mjs [distDir]`.
 //
@@ -8,7 +8,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LOCALES, ROUTES, TRANSLATED, OG_LOCALE, localePath, mapStrings } from './engine.mjs';
+import { LOCALES, LOCALE_NAMES, RTL, ROUTES, TRANSLATED, OG_LOCALE, localePath, mapStrings } from './engine.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SITE_URL = 'https://shadow-warden-ai.com';
@@ -56,7 +56,7 @@ export function translatePage(html, route, lang, catalog) {
     if (next === out) throw new Error(`i18n: ${lang}${route}: could not set ${what} — BaseLayout markup changed?`);
     out = next;
   };
-  must(/<html lang="en"/, `<html lang="${lang}"`, 'html[lang]');
+  must(/<html lang="en"/, `<html lang="${lang}"${RTL.includes(lang) ? ' dir="rtl"' : ''}`, 'html[lang]');
   must(`<link rel="canonical" href="${enUrl}"`, `<link rel="canonical" href="${url}"`, 'canonical');
   must(`<meta property="og:url" content="${enUrl}"`, `<meta property="og:url" content="${url}"`, 'og:url');
   must('<meta property="og:locale" content="en_US"', `<meta property="og:locale" content="${OG_LOCALE[lang]}"`, 'og:locale');
@@ -65,6 +65,8 @@ export function translatePage(html, route, lang, catalog) {
   // Current language in the switcher.
   must(/(data-lang-link="en"[^>]*?) aria-current="true"/, '$1', 'switcher (en)');
   must(new RegExp(`(data-lang-link="${lang}")`), '$1 aria-current="true"', `switcher (${lang})`);
+  // The switcher's closed state names the page's language.
+  must(/(data-lang-current[^>]*>)English</, `$1${LOCALE_NAMES[lang]}<`, 'switcher label');
   // The markdown twin is English; a French page must not point at it as itself.
   // (Optional: not every route has a twin.)
   out = out.replace(/<link rel="alternate" type="text\/markdown"[^>]*>/, '');

@@ -11,10 +11,13 @@
 // text). What is never touched: <script>, <style>, <code>, <pre>, <kbd>,
 // <samp>, <textarea>, <svg>, and anything under translate="no".
 
-export const LOCALES = ['en', 'fr', 'de', 'es', 'it'];
-export const TRANSLATED = ['fr', 'de', 'es', 'it'];
-export const LOCALE_NAMES = { en: 'English', fr: 'Français', de: 'Deutsch', es: 'Español', it: 'Italiano' };
-export const OG_LOCALE = { en: 'en_US', fr: 'fr_FR', de: 'de_DE', es: 'es_ES', it: 'it_IT' };
+export const LOCALES = ['en', 'fr', 'de', 'es', 'it', 'pt', 'pl', 'ru', 'zh', 'ja', 'ar'];
+export const TRANSLATED = LOCALES.filter((l) => l !== 'en');
+export const RTL = ['ar'];
+export const LOCALE_NAMES = { en: 'English', fr: 'Français', de: 'Deutsch', es: 'Español', it: 'Italiano',
+  pt: 'Português', pl: 'Polski', ru: 'Русский', zh: '中文', ja: '日本語', ar: 'العربية' };
+export const OG_LOCALE = { en: 'en_US', fr: 'fr_FR', de: 'de_DE', es: 'es_ES', it: 'it_IT',
+  pt: 'pt_BR', pl: 'pl_PL', ru: 'ru_RU', zh: 'zh_CN', ja: 'ja_JP', ar: 'ar_AR' };
 
 // Routes that exist in every locale. Adding one means translating every string
 // `node i18n/extract.mjs` lists for it, in all four catalogs.
