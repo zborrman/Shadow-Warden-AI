@@ -2,6 +2,13 @@
 
 export const LS_STORE = 'shadowwarden';
 
+/**
+ * Paid checkout switch. The variant IDs below are placeholders and the store
+ * URL answered 404 on 2026-12-01, so no page may link a buyer to it. Set to
+ * true only after a real store and real variant IDs have been tested.
+ */
+export const CHECKOUT_OPEN: boolean = false;
+
 /** Variant IDs (not product IDs) — each billing period is a separate variant */
 export const VARIANT_IDS: Record<string, { monthly?: string; annual?: string; once?: string }> = {
   starter:           { once:    '100001' },          // free tier, direct link

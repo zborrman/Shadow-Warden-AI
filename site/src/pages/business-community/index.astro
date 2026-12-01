@@ -200,7 +200,7 @@ const archFedBy = (id: string) => archEdges.filter(([, to]) => to === id).map(([
 
         <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-5 stagger-grid">
           {modules.map(m => (
-            <a href={`/business-community#${m.id}`}
+            <a href={`#${m.id}`} data-module={m.id} data-ids={m.ids.join(',')} data-title={m.title} data-desc={m.desc}
                class="rounded-2xl p-6 module-card block"
                style={`background:var(--sw-surf-1);text-decoration:none;--hover-border:${m.color}44`}>
               <div class="flex items-center justify-between mb-4">
@@ -438,16 +438,16 @@ const archFedBy = (id: string) => archEdges.filter(([, to]) => to === id).map(([
     cancelled:   { bg: 'rgba(100,116,139,0.1)', text: '#556072' },
   };
 
-  function renderResults(query) {
+  function renderResults(query, pick) {
     const q = query.toLowerCase().trim();
     if (!q) { results.innerHTML = ''; empty.classList.add('hidden'); chips.classList.remove('hidden'); return; }
     chips.classList.add('hidden');
-    const matched = features.filter(f =>
+    const matched = features.filter(pick || (f =>
       f.feature.toLowerCase().includes(q) ||
       f.description.toLowerCase().includes(q) ||
       f.id.toLowerCase().includes(q) ||
       (f.subcategory || '').toLowerCase().includes(q)
-    );
+    ));
     if (!matched.length) { results.innerHTML = ''; empty.classList.remove('hidden'); return; }
     empty.classList.add('hidden');
     results.innerHTML = matched.map(f => {
@@ -472,6 +472,31 @@ const archFedBy = (id: string) => archEdges.filter(([, to]) => to === id).map(([
     clearTimeout(debounce);
     debounce = setTimeout(() => renderResults(input.value), 120);
   });
+
+  // A module card (or a /business-community#id link) lists that module's features.
+  const cards = document.querySelectorAll('[data-module]');
+  function showModule(id) {
+    const card = [...cards].find(c => c.dataset.module === id);
+    if (!card) return;
+    const ids = card.dataset.ids.split(',').filter(Boolean);
+    const words = { pqc: 'quantum', docintel: 'document', compliance: 'compliance' };
+    input.value = card.dataset.title;
+    if (ids.length) renderResults(card.dataset.title, f => ids.includes(f.id));
+    else renderResults(words[id] || card.dataset.title);
+    // A module with no roadmap row still says what it is, never "nothing found".
+    if (!results.childElementCount) {
+      empty.classList.add('hidden');
+      const box = document.createElement('div');
+      box.className = 'rounded-xl px-5 py-4 text-[13px]';
+      box.style.cssText = 'border:1px solid var(--sw-border);color:var(--ink-2)';
+      box.textContent = card.dataset.desc;
+      results.append(box);
+    }
+    document.getElementById('search-section').scrollIntoView();
+  }
+  cards.forEach(c => c.addEventListener('click', e => { e.preventDefault(); history.replaceState(null, '', '#' + c.dataset.module); showModule(c.dataset.module); }));
+  window.addEventListener('hashchange', () => showModule(location.hash.slice(1)));
+  showModule(location.hash.slice(1));
 
   document.querySelectorAll('.search-chip').forEach(btn => {
     btn.addEventListener('click', () => {

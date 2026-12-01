@@ -159,7 +159,7 @@ const security = [
     <section aria-labelledby="flows" class="mb-16">
       <h2 id="flows" class="text-[22px] font-bold mb-6">How an order moves</h2>
       <div class="grid lg:grid-cols-2 gap-4">
-        <figure class="rounded-2xl border border-white/[0.07] p-6" style="background:rgba(var(--ink-rgb),0.02)">
+        <figure class="min-w-0 rounded-2xl border border-white/[0.07] p-6" style="background:rgba(var(--ink-rgb),0.02)">
           <figcaption class="text-[13px] font-bold mb-3">A person</figcaption>
           <pre class="text-[12px] leading-relaxed overflow-x-auto" style="color:var(--ink-2);font-family:'JetBrains Mono',monospace">{`Cart → shipping quote for the country
      → order request (contact details sealed)
@@ -171,7 +171,7 @@ const security = [
 Payment: the buyer pays the seller directly, through the seller's
 own link. The seller marks the order paid.`}</pre>
         </figure>
-        <figure class="rounded-2xl border border-white/[0.07] p-6" style="background:rgba(var(--ink-rgb),0.02)">
+        <figure class="min-w-0 rounded-2xl border border-white/[0.07] p-6" style="background:rgba(var(--ink-rgb),0.02)">
           <figcaption class="text-[13px] font-bold mb-3">An agent</figcaption>
           <pre class="text-[12px] leading-relaxed overflow-x-auto" style="color:var(--ink-2);font-family:'JetBrains Mono',monospace">{`UCP feed → offer (stock reserved 45 s)
   → passkey challenge for that offer

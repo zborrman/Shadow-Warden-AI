@@ -535,5 +535,13 @@
  "×1.00 when stable or under +15%; ×1.10 for a +15–30% spike; ×1.25 above +30%.": "×1,00 przy stabilności lub poniżej +15%; ×1,10 przy skoku +15–30%; ×1,25 powyżej +30%.",
  "“100% eco-friendly”: a broad environmental claim (FTC Green Guides, EU 2024/825)": "„w 100% ekologiczna”: ogólne twierdzenie środowiskowe (FTC Green Guides, UE 2024/825)",
  "“antibacterial”: a pesticidal claim that needs registration or proof (EPA/FIFRA)": "„antybakteryjna”: twierdzenie biobójcze wymagające rejestracji lub dowodu (EPA/FIFRA)",
- "◈ Marketplace ROI Estimator": "◈ Kalkulator ROI marketplace"
+ "◈ Marketplace ROI Estimator": "◈ Kalkulator ROI marketplace",
+ "Transparent pricing for every team size. Free, Individual and Business. Paid checkout is not open yet.": "Przejrzyste ceny dla zespołów każdej wielkości. Free, Individual i Business. Płatności online nie są jeszcze dostępne.",
+ "The Starter plan is free, no card required. Paid checkout is not open yet. Prices in USD.": "Plan Starter jest darmowy i nie wymaga karty. Płatności online nie są jeszcze dostępne. Ceny w USD.",
+ "Paid checkout is not open yet. No payment is taken on this site.": "Płatności online nie są jeszcze dostępne. Ta strona nie pobiera żadnych płatności.",
+ "The Starter plan is free and needs no card. Paid plans cannot be bought yet, so no paid trial is running.": "Plan Starter jest darmowy i nie wymaga karty. Płatnych planów nie można jeszcze kupić, więc nie trwa żaden płatny okres próbny.",
+ "Paid plans cannot be bought yet. Billing terms will be published before checkout opens.": "Płatnych planów nie można jeszcze kupić. Warunki rozliczeń zostaną opublikowane przed uruchomieniem płatności.",
+ "None yet: paid checkout is not open, and this site takes no payment.": "Na razie żadne: płatności online nie są uruchomione, a ta strona nie przyjmuje płatności.",
+ "There is no checkout yet, so this site collects no payment details.": "Nie ma jeszcze procesu płatności, więc ta strona nie zbiera danych płatniczych.",
+ "Paid checkout is not open yet.": "Płatności online nie są jeszcze dostępne."
 }

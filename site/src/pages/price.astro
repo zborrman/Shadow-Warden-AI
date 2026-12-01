@@ -1,7 +1,7 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 import LemonSqueezyCheckout from '../components/LemonSqueezyCheckout.astro';
-import { VARIANT_IDS, BILLING_PORTAL, checkoutUrl } from '../config/lemonsqueezy';
+import { VARIANT_IDS, BILLING_PORTAL, CHECKOUT_OPEN, checkoutUrl } from '../config/lemonsqueezy';
 import roadmapData from '../data/roadmap.json';
 
 const bl20 = roadmapData.find((r: any) => r.id === 'BL-20')!;
@@ -29,8 +29,8 @@ const tiers = [
     tint: 'rgba(16,185,129,0.08)',
     tag: null,
     highlight: false,
-    cta: 'Start Free Trial',
-    features: ['5,000 req / month','Full 9-layer pipeline','PII & Secret Redaction','Streamlit dashboard','Email support','14-day free trial'],
+    cta: 'Create a free account',
+    features: ['5,000 req / month','Full 9-layer pipeline','PII & Secret Redaction','Streamlit dashboard','Email support'],
     addons: ['XAI Reports add-on available'],
     missing: ['MasterAgent SOC','Evolution Engine'],
   },
@@ -43,8 +43,8 @@ const tiers = [
     tint: 'rgba(128,180,253,0.08)',
     tag: 'Teams',
     highlight: false,
-    cta: 'Start Free Trial',
-    features: ['15,000 req / month','Everything in Individual','Obsidian Plugin','Secrets Governance','3 communities × 10 members','180-day log retention','14-day free trial'],
+    cta: 'Create a free account',
+    features: ['15,000 req / month','Everything in Individual','Obsidian Plugin','Secrets Governance','3 communities × 10 members','180-day log retention'],
   },
 ];
 
@@ -68,7 +68,7 @@ const addons = [
 
 // Checkout URL per plan and billing period, read by the configurator script.
 const planUrls = Object.fromEntries(tiers.map(t => {
-  const v = VARIANT_IDS[t.key];
+  const v = CHECKOUT_OPEN ? VARIANT_IDS[t.key] : undefined;
   const url = (id: string) => id === 'contact' ? 'mailto:sales@shadow-warden-ai.com' : id ? checkoutUrl(id, { embed: true }) : '';
   return [t.key, { monthly: url(v?.monthly ?? v?.once ?? ''), annual: url(v?.annual ?? v?.once ?? '') }];
 }));
@@ -76,7 +76,7 @@ const planUrls = Object.fromEntries(tiers.map(t => {
 
 <BaseLayout
   title="Pricing — Shadow Warden AI"
-  description="Transparent pricing for every team size. Free, Individual and Business. 14-day trial, no card required."
+  description="Transparent pricing for every team size. Free, Individual and Business. Paid checkout is not open yet."
   markdown="/pricing.md"
 >
   <div class="pt-14" style="background:var(--sw-bg)">
@@ -86,7 +86,7 @@ const planUrls = Object.fromEntries(tiers.map(t => {
       <div class="mx-auto max-w-6xl px-4 lg:px-8">
         <h1 class="text-[clamp(28px,4vw,40px)] font-black tracking-tight mb-2" style="color:var(--ink-1)">Choose your plan</h1>
         <p class="text-[14px] mb-10" style="color:var(--ink-3)">
-          14-day trial on paid plans, no card required. Cancel anytime. Prices in USD.
+          The Starter plan is free, no card required. Paid checkout is not open yet. Prices in USD.
         </p>
 
         <div class="grid gap-8 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
@@ -140,7 +140,7 @@ const planUrls = Object.fromEntries(tiers.map(t => {
               <p class="text-[13px] mb-4" style="color:var(--ink-4)">Each add-on is its own subscription: added after the plan, cancelled on its own.</p>
               <div class="space-y-3">
                 {addons.map((a: any) => {
-                  const varId = VARIANT_IDS[a.key];
+                  const varId = CHECKOUT_OPEN ? VARIANT_IDS[a.key] : undefined;
                   const url = varId?.monthly ? checkoutUrl(varId.monthly, { embed: true }) : '';
                   const rank = ADDON_MIN_RANK[a.tier] ?? 1;
                   return (
@@ -213,7 +213,7 @@ const planUrls = Object.fromEntries(tiers.map(t => {
               <button type="button" id="cfg-cta" class="mt-4 w-full rounded-xl py-3 text-[14px] font-semibold text-white"
                       style="background:linear-gradient(135deg,#6366f1,#8b5cf6)"></button>
               <div id="cfg-addon-ctas" class="mt-3 space-y-2"></div>
-              <p class="mt-3 text-center text-[11px]" style="color:var(--ink-5)">Payments are processed by Lemon Squeezy.</p>
+              <p class="mt-3 text-center text-[11px]" style="color:var(--ink-5)">Paid checkout is not open yet. No payment is taken on this site.</p>
             </div>
             <p class="text-center text-[12px]" style="color:var(--ink-4)">
               Questions? <a href="/contact" style="color:var(--acc-violet)">Contact us</a>
@@ -400,10 +400,10 @@ const planUrls = Object.fromEntries(tiers.map(t => {
         <h2 class="text-[20px] font-bold mb-8 text-center" style="color:var(--ink-1)">Frequently Asked Questions</h2>
         <div class="space-y-4">
           {[
-            { q: 'Do you offer a free trial?', a: '14 days on Individual and Community Business — no credit card required.' },
-            { q: 'Can I upgrade or downgrade?', a: 'Yes. Upgrades are immediate; downgrades take effect at the next billing date. Managed through the Lemon Squeezy Customer Portal.' },
-            { q: 'What payment methods do you accept?', a: 'All major credit/debit cards, and PayPal. Processed securely by Lemon Squeezy.' },
-            { q: 'Is my data safe during checkout?', a: 'All payments are handled by Lemon Squeezy (PCI-DSS Level 1). Shadow Warden AI never sees your card details.' },
+            { q: 'Do you offer a free trial?', a: 'The Starter plan is free and needs no card. Paid plans cannot be bought yet, so no paid trial is running.' },
+            { q: 'Can I upgrade or downgrade?', a: 'Paid plans cannot be bought yet. Billing terms will be published before checkout opens.' },
+            { q: 'What payment methods do you accept?', a: 'None yet: paid checkout is not open, and this site takes no payment.' },
+            { q: 'Is my data safe during checkout?', a: 'There is no checkout yet, so this site collects no payment details.' },
             { q: 'Can I get a refund?', a: '30-day money-back guarantee on all plans. Contact support@shadow-warden-ai.com.' },
             { q: 'What happens if I exceed my request limit?', a: 'Requests beyond the monthly limit of your plan are refused until the next billing period or an upgrade. No plan bills for overage.' },
           ].map(item => (
@@ -424,7 +424,7 @@ const planUrls = Object.fromEntries(tiers.map(t => {
 </BaseLayout>
 
 <!-- Lemon Squeezy checkout modal -->
-<LemonSqueezyCheckout />
+{CHECKOUT_OPEN && <LemonSqueezyCheckout />}
 
 <style>
   .cfg-h2 { display:block; font-size:18px; font-weight:700; color:var(--ink-1); margin-bottom:12px; }
@@ -754,15 +754,17 @@ const planUrls = Object.fromEntries(tiers.map(t => {
     $('cfg-basis')!.textContent = free ? 'No card, no charge.'
       : annual ? `Plan billed ${money(yearly)} once a year${addonsMonthly ? '; add-ons monthly' : ''}.`
       : 'Billed monthly.'
-    $('cfg-due-note')!.textContent = free ? 'The Starter plan is free.' : 'Paid plans start with a 14-day trial.'
+    $('cfg-due-note')!.textContent = free ? 'The Starter plan is free.' : 'Paid checkout is not open yet.'
 
     const cta = $('cfg-cta') as HTMLButtonElement
-    cta.textContent = free ? 'Create a free account' : `Start ${plan.dataset.name} trial`
-    cta.onclick = () => free
+    // No checkout URLs in the page means paid checkout is closed.
+    const closed = !Object.values(PLAN_URLS).some(u => u.monthly.includes('lemonsqueezy'))
+    cta.textContent = free || closed ? 'Create a free account' : `Start ${plan.dataset.name} trial`
+    cta.onclick = () => free || closed
       ? window.location.assign('https://portal.shadow-warden-ai.com/register/')
       : open(annual ? PLAN_URLS[plan.value]?.annual : PLAN_URLS[plan.value]?.monthly)
 
-    $('cfg-addon-ctas')!.replaceChildren(...picked.map(i => {
+    $('cfg-addon-ctas')!.replaceChildren(...picked.filter(i => i.dataset.url).map(i => {
       const b = document.createElement('button')
       b.type = 'button'
       b.className = 'w-full rounded-xl py-2 text-[12px] font-semibold'

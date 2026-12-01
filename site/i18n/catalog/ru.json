@@ -535,5 +535,13 @@
  "×1.00 when stable or under +15%; ×1.10 for a +15–30% spike; ×1.25 above +30%.": "×1,00 при стабильности или росте ниже +15%; ×1,10 при всплеске +15–30%; ×1,25 выше +30%.",
  "“100% eco-friendly”: a broad environmental claim (FTC Green Guides, EU 2024/825)": "«на 100% экологичная»: общее экологическое заявление (FTC Green Guides, ЕС 2024/825)",
  "“antibacterial”: a pesticidal claim that needs registration or proof (EPA/FIFRA)": "«антибактериальная»: заявление о пестицидном действии, требующее регистрации или доказательств (EPA/FIFRA)",
- "◈ Marketplace ROI Estimator": "◈ Калькулятор ROI маркетплейса"
+ "◈ Marketplace ROI Estimator": "◈ Калькулятор ROI маркетплейса",
+ "Transparent pricing for every team size. Free, Individual and Business. Paid checkout is not open yet.": "Прозрачные цены для команд любого размера. Free, Individual и Business. Онлайн-оплата пока не открыта.",
+ "The Starter plan is free, no card required. Paid checkout is not open yet. Prices in USD.": "Тариф Starter бесплатный, карта не нужна. Онлайн-оплата пока не открыта. Цены в USD.",
+ "Paid checkout is not open yet. No payment is taken on this site.": "Онлайн-оплата пока не открыта. Этот сайт не принимает никаких платежей.",
+ "The Starter plan is free and needs no card. Paid plans cannot be bought yet, so no paid trial is running.": "Тариф Starter бесплатный и не требует карты. Платные тарифы пока нельзя купить, поэтому платный пробный период не действует.",
+ "Paid plans cannot be bought yet. Billing terms will be published before checkout opens.": "Платные тарифы пока нельзя купить. Условия оплаты будут опубликованы до открытия оплаты.",
+ "None yet: paid checkout is not open, and this site takes no payment.": "Пока никакие: онлайн-оплата не открыта, и этот сайт не принимает платежи.",
+ "There is no checkout yet, so this site collects no payment details.": "Оформления оплаты пока нет, поэтому сайт не собирает платёжные данные.",
+ "Paid checkout is not open yet.": "Онлайн-оплата пока не открыта."
 }
