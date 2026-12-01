@@ -216,9 +216,9 @@ const hasContact=s=>LINK.test(s)||(s.match(/\+?\d[\d\s().-]{8,}\d/g)||[]).some(m
 // everyday phrases in which a listed brand name is an ordinary word
 const NOT_BRAND=/\b(?:apple[ -](?:cider|juice|vinegar|sauce|pie|flavou?r(?:ed)?|scent(?:ed)?|wood|slicer|corer)|(?:green|red) apples?(?![ -](?:watch|iphone|ipad|mac))|galaxy[ -](?:print|pattern|projector)|ninja[ -](?:costume|warrior)|pixel[ -]art)\b/g;
 // is the brand still named once every "compatible with <brand>" phrase is taken out?
-const bare=(txt,b,lead)=>new RegExp('(^|[^a-z])'+b+'([^a-z]|$)').test(txt.toLowerCase().replace(NOT_BRAND,' ').replace(new RegExp('(?:'+lead+')[^.;\n]{0,30}?'+b,'g'),' '));
+const bare=(txt,b,lead)=>new RegExp('(^|[^a-z])'+b+'([^a-z]|$)').test(txt.toLowerCase().replace(NOT_BRAND,' ').replace(new RegExp('(?:'+lead+')(?:(?!\\b(?:but|than)\\b)[^.;\n]){0,30}?'+b,'g'),' '));
 // "0,99", "1.299,50" and "1,299.50" all read as the seller meant them
-const money=v=>{if(/^\s*\d+(\.\d+)?e\+?\d+\s*$/i.test(v))return parseFloat(v);let s=String(v??'').replace(/[^\d.,-]/g,'');const c=s.lastIndexOf(','),d=s.lastIndexOf('.');s=c>d&&(d>=0||/,\d{1,2}$/.test(s))?s.replace(/\./g,'').replace(',','.'):s.replace(/,/g,'');return parseFloat(s)};
+const money=v=>{if(/^\s*\d+(\.\d+)?e\+?\d+\s*$/i.test(v))return parseFloat(v);let s=String(v??'').replace(/[^\d.,-]/g,'');const c=s.lastIndexOf(','),d=s.lastIndexOf('.');s=c>d&&(d>=0||/,\d{1,2}$/.test(s))?s.replace(/\./g,'').replace(',','.'):s.replace(/,/g,'');if(s.indexOf('.')!==s.lastIndexOf('.'))s=s.replace(/\./g,'');return parseFloat(s)};
 const GTIN_LEN={UPC:[12],EAN:[8,13],GTIN:[8,12,13,14]};
 const EMOJI=/\p{Extended_Pictographic}/u;
 
