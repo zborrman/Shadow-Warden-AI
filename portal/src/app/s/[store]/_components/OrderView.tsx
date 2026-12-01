@@ -162,7 +162,7 @@ export function OrderView({ id }: { id: string }) {
                 <span className="font-mono text-xs text-slate-400">
                   {i.qty} × {money(i.unit_minor, o.currency)}{i.unit ? ` / ${i.unit}` : ''}
                 </span>
-                <span className="w-24 text-right font-mono text-slate-100">{money(i.line_minor, o.currency)}</span>
+                <span className="w-24 text-end font-mono text-slate-100">{money(i.line_minor, o.currency)}</span>
               </li>
             ))}
           </ul>
@@ -190,7 +190,7 @@ export function OrderView({ id }: { id: string }) {
           <h2 className="text-sm font-bold text-slate-100">{t.history}</h2>
           <ol className="space-y-3">
             {o.history.map((h, n) => (
-              <li key={`${h.at}-${n}`} className="border-l-2 border-white/10 pl-3 text-sm">
+              <li key={`${h.at}-${n}`} className="border-s-2 border-white/10 ps-3 text-sm">
                 <p className="font-semibold text-slate-200">{t.statuses[h.status]}</p>
                 <p className="text-xs text-slate-400">
                   <time dateTime={h.at}>{at(h.at)}</time> · {h.by === 'buyer' ? t.byBuyer : t.bySeller}

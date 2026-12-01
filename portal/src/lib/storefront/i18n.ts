@@ -1,11 +1,14 @@
 /**
  * portal/src/lib/storefront/i18n.ts
  * Storefront UI strings. The storefront is the one surface that is not
- * English-only: buyers see it in EN/FR/DE/ES/IT (owner decision, M2M plan).
+ * English-only: buyers see it in EN/FR/DE/ES/IT (owner decision, M2M plan) and, since
+ * 2026-12-01, PL/PT/RU/ZH/JA/AR (Arabic right-to-left; catalogs in ./i18n-more).
  * Product names and descriptions come from the seller's own translations.
  */
 
-export const UI_LOCALES = ['en', 'fr', 'de', 'es', 'it'] as const
+import { pl, pt, ru, zh, ja, ar } from './i18n-more'
+
+export const UI_LOCALES = ['en', 'fr', 'de', 'es', 'it', 'pl', 'pt', 'ru', 'zh', 'ja', 'ar'] as const
 export type UiLocale = (typeof UI_LOCALES)[number]
 
 const en = {
@@ -500,7 +503,7 @@ const it: Dict = {
   },
 }
 
-const DICTS: Record<UiLocale, Dict> = { en, fr, de, es, it }
+const DICTS: Record<UiLocale, Dict> = { en, fr, de, es, it, pl, pt, ru, zh, ja, ar }
 
 export function isUiLocale(code: string | undefined | null): code is UiLocale {
   return !!code && (UI_LOCALES as readonly string[]).includes(code)

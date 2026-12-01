@@ -27,7 +27,7 @@ A client-side runtime translator, ~240 KB of dictionaries for one tool:
 | Portal tools (Listing Preflight, FraudScore in `portal/public/preflight/sim.html`) | **Yes — done in phase 1** | Interactive, signed-in, not indexed; the engine ships inside the tool |
 | Portal screens (`portal/src/app/*`) | Yes, with a catalog | Client app behind login; a typed `i18n` catalog per screen (the storefront's `lib/storefront/i18n.ts` pattern) beats DOM rewriting |
 | Public site (`site/`) | **No — use static locales** | Runtime rewriting is invisible to crawlers that run no JavaScript (most AI crawlers), gives no per-language URL or `hreflang`, and would ship megabytes of dictionaries to every visitor. Astro i18n routing (`/de/…`) with `hreflang` and per-locale markdown twins keeps SEO/GEO intact |
-| Storefront `/s/*` | Already EN/FR/DE/ES/IT | Extend the catalog, not the mechanism |
+| Storefront `/s/*` | EN/FR/DE/ES/IT, plus PL/PT/RU/ZH/JA/AR since 2026-12-01 (Arabic right-to-left) | Extend the catalog, not the mechanism |
 | SOC dashboard | Last, if at all | Operator tool, English is acceptable |
 
 ## Rules that hold in every language

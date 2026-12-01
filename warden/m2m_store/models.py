@@ -26,7 +26,8 @@ MINOR_DIGITS: dict[str, int] = {
 SETTLEMENT_CURRENCIES: frozenset[str] = frozenset({"USD"})
 
 # Storefront UI locales (owner decision 2026-11-03; CLAUDE.md Language Rule).
-STORE_LOCALES: frozenset[str] = frozenset({"en", "fr", "de", "es", "it"})
+STORE_LOCALES: frozenset[str] = frozenset(
+    {"en", "fr", "de", "es", "it", "pl", "pt", "ru", "zh", "ja", "ar"})
 
 
 def to_minor(amount: float | str | Decimal, currency: str) -> int:

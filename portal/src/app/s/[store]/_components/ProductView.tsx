@@ -23,7 +23,7 @@ export function ProductView({ product }: { product: FeedProduct }) {
   return (
     <div className="space-y-5">
       <Link href={`${base}/`} className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-slate-100">
-        <ArrowLeft className="h-4 w-4" aria-hidden />{t.backToCatalog}
+        <ArrowLeft className="h-4 w-4 rtl:rotate-180" aria-hidden />{t.backToCatalog}
       </Link>
 
       <div className="grid gap-6 lg:grid-cols-2">

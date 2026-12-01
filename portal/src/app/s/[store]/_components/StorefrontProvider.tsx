@@ -75,7 +75,7 @@ export function StorefrontProvider(
 
   return (
     <StorefrontContext.Provider value={value}>
-      <div lang={prefs.locale} className="contents">{children}</div>
+      <div lang={prefs.locale === 'zh' ? 'zh-Hans' : prefs.locale} dir={prefs.locale === 'ar' ? 'rtl' : 'ltr'} className="contents">{children}</div>
     </StorefrontContext.Provider>
   )
 }

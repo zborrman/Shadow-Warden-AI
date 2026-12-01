@@ -10,6 +10,12 @@
   UI (plan stage M4) ships in English, French, German, Spanish and Italian — EN is the
   source, FR/DE/ES/IT are translation catalogs of it. Nothing else on `site/`, `portal/`
   or `dashboard/` is in scope, and no other language may be added without the owner.
+  **Extended by the owner on 2026-12-01:** the storefront also ships in Polish, Portuguese,
+  Russian, Chinese (Simplified), Japanese and Arabic (right-to-left, `dir` set on the
+  storefront root). The catalogs are in `portal/src/lib/storefront/i18n-more.ts`, written
+  from the English source; `warden/tests/test_storefront_i18n.py` keeps all eleven on the
+  same keys and placeholders. They are machine-assisted drafts with no native-speaker
+  review yet. Every plan allows all eleven (`STORE_PLAN_LIMITS`).
 - **Multilingual programme (owner request 2026-11-27):** the owner asked for the whole
   project in foreign languages. Plan and order: `docs/i18n-plan.md`. Phase 1 (done): the
   Listing Preflight / FraudScore tool (`portal/public/preflight/sim.html`) ships its own

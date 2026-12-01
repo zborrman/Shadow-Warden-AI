@@ -27,7 +27,10 @@ from .security import PromptInjectionError, validate_content_string
 
 # One call per request, the cheapest capable model; priced in finops.rating.
 MODEL = "claude-haiku-4-5-20251001"
-LANGUAGES = {"fr": "French", "de": "German", "es": "Spanish", "it": "Italian"}
+LANGUAGES = {
+    "fr": "French", "de": "German", "es": "Spanish", "it": "Italian", "pl": "Polish",
+    "pt": "Portuguese", "ru": "Russian", "zh": "Simplified Chinese", "ja": "Japanese", "ar": "Arabic",
+}
 _SYSTEM = (
     "You translate e-commerce product text. Translate the product name and description "
     "from English into each requested language. Keep numbers, units, sizes, model names "
@@ -79,14 +82,14 @@ def translate_product(product_id: str, tenant_id: str, locales: list[str]) -> di
     """Draft translations of one product's name and description. Saves nothing."""
     wanted = [loc for loc in dict.fromkeys(locales) if loc in LANGUAGES]
     if not wanted:
-        raise sf.StoreInvalidError("choose at least one of fr, de, es, it")
+        raise sf.StoreInvalidError(f"choose at least one of {', '.join(LANGUAGES)}")
     product = sf._owned_product(product_id, tenant_id)
     _check_budget(tenant_id)
     source = json.dumps({"name": product.name, "description": product.description}, ensure_ascii=False)
     langs = ", ".join(f"{loc} ({LANGUAGES[loc]})" for loc in wanted)
     try:
         msg = _client().messages.create(
-            model=MODEL, max_tokens=4000, system=_SYSTEM,
+            model=MODEL, max_tokens=12000, system=_SYSTEM,
             messages=[{"role": "user", "content": f"Languages: {langs}\n<product>{source}</product>"}],
         )
     except AssistUnavailableError:

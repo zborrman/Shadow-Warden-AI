@@ -74,6 +74,7 @@ from warden.m2m_store import storefront as sf
 from warden.m2m_store.catalog import get_catalog
 from warden.m2m_store.inventory import OwnershipError, get_inventory
 from warden.m2m_store.models import (
+    STORE_LOCALES,
     CategoryIn,
     CategoryPatch,
     OfferRequest,
@@ -825,7 +826,7 @@ async def listing_lint_batch(body: ListingBatchIn, auth: AuthResult = OwnerDep):
 
 
 class TranslateIn(BaseModel):
-    locales: list[str] = Field(min_length=1, max_length=4)
+    locales: list[str] = Field(min_length=1, max_length=len(STORE_LOCALES) - 1)
 
 
 @router.post("/products/{product_id}/translate-draft", response_model=dict)

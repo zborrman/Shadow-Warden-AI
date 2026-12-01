@@ -109,7 +109,7 @@ export function CartView({ feed }: { feed: Feed }) {
                          className="h-9 w-20 rounded-lg border border-white/10 bg-dark-900 px-2 font-mono text-sm
                                     text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400" />
                 </label>
-                <span className="w-24 text-right font-mono text-sm text-slate-100">
+                <span className="w-24 text-end font-mono text-sm text-slate-100">
                   {l.unitMinor !== null ? money(l.unitMinor * l.qty, currency) : '—'}
                 </span>
                 <button type="button" onClick={() => cart.remove(l.id)} aria-label={`${t.remove}: ${name}`}
