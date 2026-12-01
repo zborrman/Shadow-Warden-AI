@@ -144,6 +144,31 @@ class TestLimits:
         assert r.json()["detail"]["limit"] == "locales"
         assert _store(client, "duo", locales=["en", "de"]).status_code == 201
 
+    def test_languages_can_be_changed_within_the_plan(self, client):
+        sid = _store(client).json()["id"]
+
+        def patch(locales, tenant="tenant-a"):
+            return client.patch(f"{API}/stores/{sid}", json={"locales": locales}, headers=_as(tenant))
+
+        assert patch(["en", "de"]).json()["locales"] == ["de", "en"]
+        r = patch(["en", "de", "fr"])
+        assert r.status_code == 403
+        assert r.json()["detail"]["limit"] == "locales"
+        assert patch([]).status_code == 422
+        assert patch(["en", "ru"]).status_code == 422
+        assert patch(["en"], tenant="tenant-b").status_code == 404
+        public = client.get(f"{API}/storefront/acme").json()
+        assert public["locales"] == ["de", "en"]
+
+    def test_a_downgraded_store_can_still_drop_a_language(self, client, monkeypatch):
+        from warden.billing import pricing
+        sid = _store(client, locales=["en", "de"]).json()["id"]
+        monkeypatch.setitem(pricing.STORE_PLAN_LIMITS["store_free"], "locales", 1)
+        url, who = f"{API}/stores/{sid}", _as("tenant-a")
+        assert client.patch(url, json={"name": "Renamed"}, headers=who).status_code == 200
+        assert client.patch(url, json={"locales": ["en"]}, headers=who).status_code == 200
+        assert client.patch(url, json={"locales": ["en", "de"]}, headers=who).status_code == 403
+
     def test_product_limit_is_exact(self, client, monkeypatch):
         from warden.billing import pricing
         monkeypatch.setitem(pricing.STORE_PLAN_LIMITS["store_free"], "products", 3)

@@ -6,6 +6,7 @@ import { Loader2, Save, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { CopyField, Panel, PanelActions, Row, Switch } from '@/components/ui/settings'
 import { LOCALES, errorMessage, storeApi, type Store } from '@/lib/storeApi'
+import { ChipSet } from './fields'
 
 export function SettingsTab({ store, onDeleted }: { store: Store; onDeleted: () => void }) {
   const qc = useQueryClient()
@@ -13,11 +14,17 @@ export function SettingsTab({ store, onDeleted }: { store: Store; onDeleted: () 
   const [description, setDescription] = useState(store.description)
   const [active, setActive] = useState(store.active)
   const [confirmSlug, setConfirmSlug] = useState('')
+  const [locales, setLocales] = useState(store.locales)
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['m2m-stores'] })
   const save = useMutation({
     mutationFn: () => storeApi.patchStore(store.id, { name: name.trim(), description: description.trim(), active }),
     onSuccess: () => { refresh(); toast.success('Saved') },
+    onError: e => toast.error(errorMessage(e)),
+  })
+  const saveLocales = useMutation({
+    mutationFn: () => storeApi.patchStore(store.id, { locales }),
+    onSuccess: s => { setLocales(s.locales); refresh(); toast.success('Languages saved') },
     onError: e => toast.error(errorMessage(e)),
   })
   const remove = useMutation({
@@ -27,6 +34,7 @@ export function SettingsTab({ store, onDeleted }: { store: Store; onDeleted: () 
   })
 
   const dirty = name.trim() !== store.name || description.trim() !== store.description || active !== store.active
+  const localesDirty = [...locales].sort().join() !== [...store.locales].sort().join()
   return (
     <div className="space-y-5">
       <form onSubmit={e => { e.preventDefault(); if (name.trim()) save.mutate() }}>
@@ -58,11 +66,22 @@ export function SettingsTab({ store, onDeleted }: { store: Store; onDeleted: () 
           <p className="text-sm text-slate-200">{store.currencies.join(', ')}
             <span className="text-slate-500"> · default {store.default_currency}</span></p>
         </Row>
-        <Row label="Languages" help="Storefront languages buyers can switch between.">
-          <p className="text-sm text-slate-200">
-            {store.locales.map(l => LOCALES.find(x => x.code === l)?.label ?? l).join(', ')}
-          </p>
+        <Row label="Languages"
+             help="With two or more, buyers get a language switcher. It translates the store's buttons and labels; add each product's translation in the product form.">
+          <ChipSet
+            legend="Storefront languages"
+            options={LOCALES.map(l => ({ value: l.code, label: l.label }))}
+            value={locales}
+            onChange={setLocales}
+            locked={store.locales.includes('en') ? ['en'] : []}
+          />
         </Row>
+        <PanelActions>
+          <Button type="button" disabled={!localesDirty || !locales.length || saveLocales.isPending}
+                  onClick={() => saveLocales.mutate()}>
+            {saveLocales.isPending ? <Loader2 className="animate-spin" /> : <Save />} Save languages
+          </Button>
+        </PanelActions>
       </Panel>
 
       <Panel title="Danger zone" tone="danger">

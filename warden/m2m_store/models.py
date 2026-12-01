@@ -216,6 +216,14 @@ class OrderRequest(BaseModel):
 _SLUG = r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$"
 
 
+def _check_locales(value: list[str]) -> list[str]:
+    codes = sorted({c.lower() for c in value})
+    bad = [c for c in codes if c not in STORE_LOCALES]
+    if bad or not codes:
+        raise ValueError(f"locales must be a non-empty subset of {sorted(STORE_LOCALES)}")
+    return codes
+
+
 class StoreIn(BaseModel):
     slug: str = Field(..., pattern=_SLUG)
     name: str = Field(..., min_length=1, max_length=120)
@@ -240,11 +248,7 @@ class StoreIn(BaseModel):
     @field_validator("locales")
     @classmethod
     def _locales(cls, value: list[str]) -> list[str]:
-        codes = sorted({c.lower() for c in value})
-        bad = [c for c in codes if c not in STORE_LOCALES]
-        if bad or not codes:
-            raise ValueError(f"locales must be a non-empty subset of {sorted(STORE_LOCALES)}")
-        return codes
+        return _check_locales(value)
 
     @model_validator(mode="after")
     def _default_listed(self) -> StoreIn:
@@ -257,6 +261,12 @@ class StorePatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=2000)
     active: bool | None = None
+    locales: list[str] | None = Field(default=None, max_length=len(STORE_LOCALES))
+
+    @field_validator("locales")
+    @classmethod
+    def _locales(cls, value: list[str] | None) -> list[str] | None:
+        return None if value is None else _check_locales(value)
 
 
 class PlanGrantIn(BaseModel):

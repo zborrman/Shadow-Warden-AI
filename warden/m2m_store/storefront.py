@@ -197,6 +197,15 @@ def list_stores(tenant_id: str) -> list[dict[str, Any]]:
 
 def patch_store(store_id: str, tenant_id: str, body: StorePatch) -> dict[str, Any]:
     fields = body.model_dump(exclude_none=True)
+    if "locales" in fields:
+        # Only adding a language is held to the plan: a store left over its limit
+        # by a downgrade keeps what it has and can still drop languages.
+        wanted = fields.pop("locales")
+        plan = plans.get_plan(tenant_id)
+        added = set(wanted) - set(get_store(store_id, tenant_id)["locales"])
+        if added and len(wanted) > plan.limit("locales"):
+            raise plans.PlanLimitError("locales", plan.limit("locales"), plan.plan)
+        fields["locales_json"] = json.dumps(wanted)
     if fields:
         if "active" in fields:
             fields["active"] = int(fields["active"])
