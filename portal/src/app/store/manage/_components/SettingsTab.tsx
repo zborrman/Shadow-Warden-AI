@@ -23,8 +23,9 @@ export function SettingsTab({ store, onDeleted }: { store: Store; onDeleted: () 
     onError: e => toast.error(errorMessage(e)),
   })
   const saveLocales = useMutation({
-    mutationFn: () => storeApi.patchStore(store.id, { locales }),
-    onSuccess: s => { setLocales(s.locales); refresh(); toast.success('Languages saved') },
+    mutationFn: (sent: string[]) => storeApi.patchStore(store.id, { locales: sent }),
+    // Take the server's order only if nothing was toggled while the save was in flight.
+    onSuccess: (s, sent) => { setLocales(now => (now === sent ? s.locales : now)); refresh(); toast.success('Languages saved') },
     onError: e => toast.error(errorMessage(e)),
   })
   const remove = useMutation({
@@ -73,12 +74,11 @@ export function SettingsTab({ store, onDeleted }: { store: Store; onDeleted: () 
             options={LOCALES.map(l => ({ value: l.code, label: l.label }))}
             value={locales}
             onChange={setLocales}
-            locked={store.locales.includes('en') ? ['en'] : []}
           />
         </Row>
         <PanelActions>
           <Button type="button" disabled={!localesDirty || !locales.length || saveLocales.isPending}
-                  onClick={() => saveLocales.mutate()}>
+                  onClick={() => saveLocales.mutate(locales)}>
             {saveLocales.isPending ? <Loader2 className="animate-spin" /> : <Save />} Save languages
           </Button>
         </PanelActions>

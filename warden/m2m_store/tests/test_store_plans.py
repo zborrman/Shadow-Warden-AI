@@ -169,6 +169,19 @@ class TestLimits:
         assert client.patch(url, json={"locales": ["en"]}, headers=who).status_code == 200
         assert client.patch(url, json={"locales": ["en", "de"]}, headers=who).status_code == 403
 
+    def test_a_stale_read_cannot_restore_a_language_over_the_limit(self, client, monkeypatch):
+        from warden.billing import pricing
+        from warden.m2m_store import storefront
+        sid = _store(client, locales=["en", "de"]).json()["id"]
+        monkeypatch.setitem(pricing.STORE_PLAN_LIMITS["store_free"], "locales", 1)
+        url, who = f"{API}/stores/{sid}", _as("tenant-a")
+        stale = storefront._stored_locales(sid, "tenant-a")
+        assert client.patch(url, json={"locales": ["en"]}, headers=who).status_code == 200
+        # A second worker that read before the removal re-sends the old list.
+        monkeypatch.setattr(storefront, "_stored_locales", lambda *_: stale)
+        assert client.patch(url, json={"locales": ["en", "de"]}, headers=who).status_code == 409
+        assert client.get(f"{API}/storefront/acme").json()["locales"] == ["en"]
+
     def test_product_limit_is_exact(self, client, monkeypatch):
         from warden.billing import pricing
         monkeypatch.setitem(pricing.STORE_PLAN_LIMITS["store_free"], "products", 3)

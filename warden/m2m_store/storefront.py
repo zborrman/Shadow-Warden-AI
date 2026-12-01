@@ -195,28 +195,47 @@ def list_stores(tenant_id: str) -> list[dict[str, Any]]:
     return [_store_row(r) for r in rows]
 
 
+def _stored_locales(store_id: str, tenant_id: str) -> str:
+    """The locales column exactly as stored, so a write can be conditional on it."""
+    with _db_lock, _conn() as con:
+        r = con.execute(
+            "SELECT locales_json FROM m2m_stores WHERE id=? AND tenant_id=? AND deleted_at=''",
+            (store_id, tenant_id),
+        ).fetchone()
+    if r is None:
+        raise StoreNotFoundError("store")
+    return r["locales_json"]
+
+
 def patch_store(store_id: str, tenant_id: str, body: StorePatch) -> dict[str, Any]:
+    guard = ""
+    guard_args: tuple[str, ...] = ()
     fields = body.model_dump(exclude_none=True)
     if "locales" in fields:
         # Only adding a language is held to the plan: a store left over its limit
         # by a downgrade keeps what it has and can still drop languages.
         wanted = fields.pop("locales")
         plan = plans.get_plan(tenant_id)
-        added = set(wanted) - set(get_store(store_id, tenant_id)["locales"])
+        seen = _stored_locales(store_id, tenant_id)
+        added = set(wanted) - set(json.loads(seen))
         if added and len(wanted) > plan.limit("locales"):
             raise plans.PlanLimitError("locales", plan.limit("locales"), plan.plan)
         fields["locales_json"] = json.dumps(wanted)
+        # The check above holds only for the list it read. `_db_lock` does not
+        # reach other workers, so the write itself requires that list.
+        guard, guard_args = " AND locales_json=?", (seen,)
     if fields:
         if "active" in fields:
             fields["active"] = int(fields["active"])
         sets = ", ".join(f"{k}=?" for k in fields)
         with _db_lock, _conn() as con:
             cur = con.execute(
-                f"UPDATE m2m_stores SET {sets} WHERE id=? AND tenant_id=? AND deleted_at=''",
-                (*fields.values(), store_id, tenant_id),
+                f"UPDATE m2m_stores SET {sets} WHERE id=? AND tenant_id=? AND deleted_at=''{guard}",
+                (*fields.values(), store_id, tenant_id, *guard_args),
             )
         if cur.rowcount != 1:
-            raise StoreNotFoundError("store")
+            get_store(store_id, tenant_id)  # raises 404 when it is gone or not theirs
+            raise StoreConflictError("the store's languages changed meanwhile; reload and retry")
     return get_store(store_id, tenant_id)
 
 
