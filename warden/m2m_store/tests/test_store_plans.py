@@ -117,7 +117,7 @@ class TestLimits:
         assert r.status_code == 200
         body = r.json()
         assert body["plan"] == "store_free" and body["source"] == "default"
-        assert body["limits"] == {"stores": 1, "products": 25, "locales": 2, "labels_month": 30}
+        assert body["limits"] == {"stores": 1, "products": 25, "locales": 5, "labels_month": 30}
         assert body["usage"] == {"stores": 0, "products": 0, "labels_month": 0}
         assert body["trial_available"] is True
 
@@ -138,13 +138,20 @@ class TestLimits:
         assert client.delete(f"{API}/stores/{sid}", headers=_as("tenant-a")).status_code == 204
         assert _store(client, "two").status_code == 201
 
-    def test_locales_beyond_the_plan_are_refused(self, client):
+    def test_every_storefront_language_is_open_on_the_free_plan(self, client):
+        assert _store(client, "all", locales=["en", "fr", "de", "es", "it"]).status_code == 201
+
+    def test_locales_beyond_the_plan_are_refused(self, client, monkeypatch):
+        from warden.billing import pricing
+        monkeypatch.setitem(pricing.STORE_PLAN_LIMITS["store_free"], "locales", 2)
         r = _store(client, "poly", locales=["en", "de", "fr"])
         assert r.status_code == 403
         assert r.json()["detail"]["limit"] == "locales"
         assert _store(client, "duo", locales=["en", "de"]).status_code == 201
 
-    def test_languages_can_be_changed_within_the_plan(self, client):
+    def test_languages_can_be_changed_within_the_plan(self, client, monkeypatch):
+        from warden.billing import pricing
+        monkeypatch.setitem(pricing.STORE_PLAN_LIMITS["store_free"], "locales", 2)
         sid = _store(client).json()["id"]
 
         def patch(locales, tenant="tenant-a"):
