@@ -56,9 +56,9 @@ taken, and the preventive measures that stop it happening again. Specific,
 factual, no blame on Amazon or buyers. No result can be promised.
 
 ## Tools in this workspace
-- Catalog check (Store Builder → Amazon → Catalog check): upload the Active
+- Catalog check (menu → Catalog Check): upload the Active
   Listings Report; barcodes and risky claims checked.
 - Listing check: live under a product's description.
 - Labels: FNSKU (Code 128) and barcode labels, A4/Letter sheets, rolls, ZPL.
-- Account health calculator (Store Builder → Amazon → Account health).
+- Account health calculator (menu → Account Health).
 - EU product safety (GPSR) fields on each product, shown on the storefront.

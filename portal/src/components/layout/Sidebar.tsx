@@ -8,8 +8,8 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
-  BarChart2, BookOpen, ChevronRight, ClipboardCheck, Code2, ExternalLink, Globe, Key,
-  LogOut, Menu, Moon, Settings, Store, Sun, Tag, X, HeartPulse } from 'lucide-react'
+  BarChart2, BookOpen, ChevronRight, ClipboardCheck, Code2, ExternalLink, FileSearch, Globe, Key,
+  LogOut, Menu, Moon, Settings, Store, Sun, Tag, X, HeartPulse, MessageCircleQuestion } from 'lucide-react'
 import { logout } from '@/lib/auth'
 import { useTheme } from '@/components/ui/ThemeProvider'
 
@@ -22,7 +22,9 @@ const SITE = 'https://www.shadow-warden-ai.com'
 // store's owner routes. Hub colours are the site's own.
 export const QUICK: Item[] = [
   { href: '/preflight/', label: 'Listing Preflight', icon: ClipboardCheck, badge: 'New' },
+  { href: '/catalog-check/', label: 'Catalog Check', icon: FileSearch },
   { href: '/account-health/', label: 'Account Health', icon: HeartPulse, badge: 'New' },
+  { href: '/assistant/', label: 'Ask the Assistant', icon: MessageCircleQuestion },
   { href: '/dashboard/', label: 'Overview', icon: BarChart2 },
 ]
 export const HUBS: Hub[] = [
