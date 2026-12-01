@@ -149,6 +149,8 @@ export function errorMessage(err: unknown): string {
   const e = err as { response?: { status?: number; data?: { detail?: unknown } }; message?: string }
   const detail = e?.response?.data?.detail
   if (typeof detail === 'string') return detail
+  const limit = detail as { error?: string; limit?: string; max?: number } | undefined
+  if (limit?.error === 'plan_limit') return `Your plan allows ${limit.max} ${limit.limit === 'locales' ? 'storefront languages' : limit.limit}.`
   if (Array.isArray(detail)) {
     return detail.map((d: { loc?: unknown[]; msg?: string }) =>
       `${(d.loc ?? []).slice(1).join('.')}: ${d.msg ?? ''}`.replace(/^: /, '')).join('; ')
@@ -168,7 +170,7 @@ export const storeApi = {
   listStores:   () => get<Store[]>('/stores'),
   createStore:  (body: Pick<Store, 'slug' | 'name' | 'description' | 'default_currency' | 'currencies' | 'locales'>) =>
     send<Store>('post', '/stores', body),
-  patchStore:   (id: string, body: Partial<Pick<Store, 'name' | 'description' | 'active'>>) =>
+  patchStore:   (id: string, body: Partial<Pick<Store, 'name' | 'description' | 'active' | 'locales'>>) =>
     send<Store>('patch', `/stores/${id}`, body),
   deleteStore:  (id: string) => del(`/stores/${id}`),
 
