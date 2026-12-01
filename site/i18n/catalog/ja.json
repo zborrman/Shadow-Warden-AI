@@ -535,5 +535,13 @@
  "×1.00 when stable or under +15%; ×1.10 for a +15–30% spike; ×1.25 above +30%.": "安定または+15%未満は×1.00、+15〜30%の急増は×1.10、+30%超は×1.25。",
  "“100% eco-friendly”: a broad environmental claim (FTC Green Guides, EU 2024/825)": "「100%エコ」：包括的な環境表示（FTC Green Guides、EU 2024/825）",
  "“antibacterial”: a pesticidal claim that needs registration or proof (EPA/FIFRA)": "「抗菌」：登録または根拠が必要な殺虫・抗菌効果の表示（EPA/FIFRA）",
- "◈ Marketplace ROI Estimator": "◈ マーケットプレイスROI試算"
+ "◈ Marketplace ROI Estimator": "◈ マーケットプレイスROI試算",
+ "Transparent pricing for every team size. Free, Individual and Business. Paid checkout is not open yet.": "あらゆる規模のチーム向けの分かりやすい料金。Free、Individual、Business。有料プランの決済はまだ開始していません。",
+ "The Starter plan is free, no card required. Paid checkout is not open yet. Prices in USD.": "Starter プランは無料で、カードは不要です。有料プランの決済はまだ開始していません。価格は米ドル表記です。",
+ "Paid checkout is not open yet. No payment is taken on this site.": "有料プランの決済はまだ開始していません。このサイトで料金を請求することはありません。",
+ "The Starter plan is free and needs no card. Paid plans cannot be bought yet, so no paid trial is running.": "Starter プランは無料で、カードは不要です。有料プランはまだ購入できないため、有料プランの試用も実施していません。",
+ "Paid plans cannot be bought yet. Billing terms will be published before checkout opens.": "有料プランはまだ購入できません。請求条件は決済の開始前に公開します。",
+ "None yet: paid checkout is not open, and this site takes no payment.": "現時点ではありません。決済はまだ開始しておらず、このサイトは支払いを受け付けていません。",
+ "There is no checkout yet, so this site collects no payment details.": "決済手続きはまだないため、このサイトが支払い情報を収集することはありません。",
+ "Paid checkout is not open yet.": "有料プランの決済はまだ開始していません。"
 }

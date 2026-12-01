@@ -35,8 +35,8 @@ add-on has not been purchased — the caller should check out.
 
 ## Buying
 
-Checkout is handled by Lemon Squeezy as merchant of record. Purchase of a paid
-plan is not yet validated end to end against the live payment rail; treat the
-published prices as the list, not as a completed purchase path.
+Paid checkout is not open yet: no paid plan can be bought and the site takes no
+payment. The published prices are the list, not a working purchase path. The
+Starter plan is free: https://portal.shadow-warden-ai.com/register
 
 - Human page, with the add-on cost calculator: <https://shadow-warden-ai.com/price>

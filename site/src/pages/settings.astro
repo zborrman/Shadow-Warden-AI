@@ -2,7 +2,7 @@
 import { PRODUCT } from '../data/product';
 import BaseLayout from '../layouts/BaseLayout.astro';
 import ConfirmModal from '../components/ConfirmModal.astro';
-import { BILLING_PORTAL } from '../config/lemonsqueezy';
+import { BILLING_PORTAL, CHECKOUT_OPEN } from '../config/lemonsqueezy';
 ---
 
 <BaseLayout
@@ -510,10 +510,12 @@ import { BILLING_PORTAL } from '../config/lemonsqueezy';
           <div class="settings-card mt-6 mb-4">
             <div class="flex items-start justify-between gap-4 mb-5">
               <h3 class="card-title">Current Plan</h3>
-              <a href={BILLING_PORTAL} target="_blank" rel="noopener"
-                 class="btn-secondary-sm flex-shrink-0 whitespace-nowrap">
-                Manage Subscription ↗
-              </a>
+              {CHECKOUT_OPEN && (
+                <a href={BILLING_PORTAL} target="_blank" rel="noopener"
+                   class="btn-secondary-sm flex-shrink-0 whitespace-nowrap">
+                  Manage Subscription ↗
+                </a>
+              )}
             </div>
 
             <div id="billing-loading" class="py-6 text-center text-[13px]" style="color:var(--ink-5)">
@@ -596,6 +598,7 @@ import { BILLING_PORTAL } from '../config/lemonsqueezy';
             </div>
           </div>
 
+          {CHECKOUT_OPEN && (
           <div class="settings-card" style="border-color:rgba(239,68,68,0.15)">
             <h3 class="card-title mb-2" style="color:var(--acc-red)">Cancel Subscription</h3>
             <p class="text-[12px] mb-4" style="color:var(--ink-4)">
@@ -607,6 +610,7 @@ import { BILLING_PORTAL } from '../config/lemonsqueezy';
               Cancel via Billing Portal ↗
             </a>
           </div>
+          )}
         </div>
 
         <!-- ── COMMERCE ── -->
@@ -897,10 +901,10 @@ import { BILLING_PORTAL } from '../config/lemonsqueezy';
               Classical Ed25519/X25519 remain active on all tiers.
             </p>
             <div class="flex gap-3 flex-wrap">
-              <a href="/price#enterprise" class="btn-primary-sm" style="background:linear-gradient(135deg,var(--acc-cyan),var(--acc-cyan))">
+              <a href="/price" class="btn-primary-sm" style="background:linear-gradient(135deg,var(--acc-cyan),var(--acc-cyan))">
                 See plans →
               </a>
-              <a href="/doc#pqc" class="btn-secondary-sm">PQC Documentation ↗</a>
+              <a href="/doc" class="btn-secondary-sm">PQC Documentation ↗</a>
             </div>
           </div>
 
@@ -1457,7 +1461,7 @@ import { BILLING_PORTAL } from '../config/lemonsqueezy';
 
   /* Mobile — stack sidebar on top */
   @media (max-width: 768px) {
-    .settings-shell { grid-template-columns: 1fr; }
+    .settings-shell { grid-template-columns: minmax(0, 1fr); }
     .settings-sidebar {
       position: static;
       height: auto;

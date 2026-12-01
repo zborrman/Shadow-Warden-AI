@@ -535,5 +535,13 @@
  "×1.00 when stable or under +15%; ×1.10 for a +15–30% spike; ×1.25 above +30%.": "×1.00 عند الاستقرار أو أقل من +15%؛ ×1.10 عند قفزة +15–30%؛ ×1.25 فوق +30%.",
  "“100% eco-friendly”: a broad environmental claim (FTC Green Guides, EU 2024/825)": "«صديق للبيئة 100%»: ادعاء بيئي عام (FTC Green Guides، الاتحاد الأوروبي 2024/825)",
  "“antibacterial”: a pesticidal claim that needs registration or proof (EPA/FIFRA)": "«مضاد للبكتيريا»: ادعاء مبيد حيوي يحتاج إلى تسجيل أو دليل (EPA/FIFRA)",
- "◈ Marketplace ROI Estimator": "◈ حاسبة عائد السوق"
+ "◈ Marketplace ROI Estimator": "◈ حاسبة عائد السوق",
+ "Transparent pricing for every team size. Free, Individual and Business. Paid checkout is not open yet.": "أسعار شفافة للفرق بكل أحجامها: Free وIndividual وBusiness. الدفع الإلكتروني غير متاح بعد.",
+ "The Starter plan is free, no card required. Paid checkout is not open yet. Prices in USD.": "خطة Starter مجانية ولا تتطلب بطاقة. الدفع الإلكتروني غير متاح بعد. الأسعار بالدولار الأمريكي.",
+ "Paid checkout is not open yet. No payment is taken on this site.": "الدفع الإلكتروني غير متاح بعد. لا يتم تحصيل أي مبلغ على هذا الموقع.",
+ "The Starter plan is free and needs no card. Paid plans cannot be bought yet, so no paid trial is running.": "خطة Starter مجانية ولا تتطلب بطاقة. لا يمكن شراء الخطط المدفوعة بعد، لذلك لا توجد حالياً فترة تجريبية مدفوعة.",
+ "Paid plans cannot be bought yet. Billing terms will be published before checkout opens.": "لا يمكن شراء الخطط المدفوعة بعد. ستُنشر شروط الفوترة قبل إتاحة الدفع.",
+ "None yet: paid checkout is not open, and this site takes no payment.": "لا توجد حتى الآن: الدفع الإلكتروني غير متاح وهذا الموقع لا يقبل أي مدفوعات.",
+ "There is no checkout yet, so this site collects no payment details.": "لا توجد عملية دفع بعد، لذلك لا يجمع هذا الموقع أي بيانات دفع.",
+ "Paid checkout is not open yet.": "الدفع الإلكتروني غير متاح بعد."
 }

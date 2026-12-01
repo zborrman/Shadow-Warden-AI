@@ -535,5 +535,13 @@
  "×1.00 when stable or under +15%; ×1.10 for a +15–30% spike; ×1.25 above +30%.": "×1,00 si es estable o inferior a +15 %; ×1,10 con un repunte de +15–30 %; ×1,25 por encima de +30 %.",
  "“100% eco-friendly”: a broad environmental claim (FTC Green Guides, EU 2024/825)": "«100 % ecológica»: una afirmación ambiental genérica (FTC Green Guides, UE 2024/825)",
  "“antibacterial”: a pesticidal claim that needs registration or proof (EPA/FIFRA)": "«antibacteriana»: una afirmación biocida que exige registro o prueba (EPA/FIFRA)",
- "◈ Marketplace ROI Estimator": "◈ Estimador de ROI del marketplace"
+ "◈ Marketplace ROI Estimator": "◈ Estimador de ROI del marketplace",
+ "Transparent pricing for every team size. Free, Individual and Business. Paid checkout is not open yet.": "Precios transparentes para equipos de cualquier tamaño. Free, Individual y Business. El pago en línea aún no está disponible.",
+ "The Starter plan is free, no card required. Paid checkout is not open yet. Prices in USD.": "El plan Starter es gratuito, sin tarjeta. El pago en línea aún no está disponible. Precios en USD.",
+ "Paid checkout is not open yet. No payment is taken on this site.": "El pago en línea aún no está disponible. En este sitio no se cobra ningún pago.",
+ "The Starter plan is free and needs no card. Paid plans cannot be bought yet, so no paid trial is running.": "El plan Starter es gratuito y no requiere tarjeta. Los planes de pago todavía no se pueden comprar, por lo que no hay ninguna prueba de pago en curso.",
+ "Paid plans cannot be bought yet. Billing terms will be published before checkout opens.": "Los planes de pago todavía no se pueden comprar. Las condiciones de facturación se publicarán antes de abrir el pago.",
+ "None yet: paid checkout is not open, and this site takes no payment.": "Ninguno por ahora: el pago en línea no está disponible y este sitio no acepta pagos.",
+ "There is no checkout yet, so this site collects no payment details.": "Todavía no hay proceso de pago, así que este sitio no recoge datos de pago.",
+ "Paid checkout is not open yet.": "El pago en línea aún no está disponible."
 }
