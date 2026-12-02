@@ -12,6 +12,7 @@ import {
   LogOut, Menu, Moon, Settings, Store, Sun, Tag, X, HeartPulse, MessageCircleQuestion } from 'lucide-react'
 import { logout } from '@/lib/auth'
 import { useTheme } from '@/components/ui/ThemeProvider'
+import { UI_LANGS, isLang, useUi } from '@/lib/ui-i18n'
 
 type Item = { href: string; label: string; icon: React.ElementType; badge?: string; external?: boolean }
 type Hub = { label: string; color: string; items: Item[] }
@@ -56,14 +57,15 @@ export function locate(path: string): { hub?: string; page?: string } {
 }
 
 function Row({ item, path, onNavigate }: { item: Item; path: string; onNavigate?: () => void }) {
+  const { t } = useUi()
   const Icon = item.icon
   const on = isOn(path, item)
   const cls = 'sw-item'
   const body = (
     <>
       <Icon className="sw-item__icon" width={16} height={16} strokeWidth={1.75} aria-hidden />
-      <span className="sw-item__label">{item.label}</span>
-      {item.badge && <span className="sw-badge">{item.badge}</span>}
+      <span className="sw-item__label">{t(item.label)}</span>
+      {item.badge && <span className="sw-badge">{t(item.badge)}</span>}
       {item.external && <ExternalLink className="sw-item__ext" width={12} height={12} aria-hidden />}
     </>
   )
@@ -73,6 +75,7 @@ function Row({ item, path, onNavigate }: { item: Item; path: string; onNavigate?
 }
 
 function Nav({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
+  const { t } = useUi()
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const isOpen = (h: Hub) => open[h.label] ?? true
   return (
@@ -85,9 +88,9 @@ function Nav({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
              style={{ ['--hub' as string]: h.color }}>
           <div className="sw-hub__head">
             <span className="sw-hub__link"><span className="sw-hub__mark" aria-hidden />
-              <span className="sw-hub__label">{h.label}</span></span>
+              <span className="sw-hub__label">{t(h.label)}</span></span>
             <button type="button" className="sw-hub__toggle" aria-expanded={isOpen(h)} aria-controls={`hub-${n}`}
-                    aria-label={`${h.label} section`} onClick={() => setOpen(o => ({ ...o, [h.label]: !isOpen(h) }))}>
+                    aria-label={t(h.label)} onClick={() => setOpen(o => ({ ...o, [h.label]: !isOpen(h) }))}>
               <ChevronRight width={14} height={14} strokeWidth={2} aria-hidden />
             </button>
           </div>
@@ -102,10 +105,24 @@ function Nav({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
   )
 }
 
+function LangPick({ lang, t, setLang }: { lang: string; t: (s: string) => string; setLang: (l: never) => void }) {
+  return (
+    <label className="sw-item sw-lang">
+      <Globe className="sw-item__icon" width={16} height={16} strokeWidth={1.75} aria-hidden />
+      <span className="sr-only">{t('Language')}</span>
+      <select value={lang} aria-label={t('Language')} className="sw-lang__select"
+              onChange={e => { if (isLang(e.target.value)) setLang(e.target.value as never) }}>
+        {UI_LANGS.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
+      </select>
+    </label>
+  )
+}
+
 export function Sidebar() {
   const path = usePathname() || '/'
   const router = useRouter()
   const { theme, toggle } = useTheme()
+  const { lang, t, setLang } = useUi()
   const [drawer, setDrawer] = useState(false)
 
   useEffect(() => { setDrawer(false) }, [path])
@@ -134,8 +151,8 @@ export function Sidebar() {
         </div>
 
         <div className="sw-side__cta">
-          <Link href="/preflight/" className="sw-cta">Check a listing</Link>
-          <button type="button" className="sw-iconbtn sw-only-mobile" aria-label={drawer ? 'Close menu' : 'Open menu'}
+          <Link href="/preflight/" className="sw-cta">{t('Check a listing')}</Link>
+          <button type="button" className="sw-iconbtn sw-only-mobile" aria-label={drawer ? t('Close menu') : t('Open menu')}
                   aria-controls="portal-drawer" aria-expanded={drawer} onClick={() => setDrawer(d => !d)}>
             {drawer ? <X width={18} height={18} aria-hidden /> : <Menu width={18} height={18} aria-hidden />}
           </button>
@@ -147,31 +164,33 @@ export function Sidebar() {
 
         <div className="sw-side__foot">
           <div className="sw-foot__row">
-            <button type="button" className="sw-item sw-theme" onClick={toggle} aria-label="Switch colour theme">
+            <button type="button" className="sw-item sw-theme" onClick={toggle} aria-label={t('Switch colour theme')}>
               <ThemeIcon className="sw-item__icon" width={16} height={16} strokeWidth={1.75} aria-hidden />
-              <span className="sw-item__label">{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
+              <span className="sw-item__label">{theme === 'dark' ? t('Light theme') : t('Dark theme')}</span>
             </button>
           </div>
+          <LangPick lang={lang} t={t} setLang={setLang as never} />
           <button type="button" className="sw-item sw-item--danger" onClick={signOut}>
             <LogOut className="sw-item__icon" width={16} height={16} strokeWidth={1.75} aria-hidden />
-            <span className="sw-item__label">Sign out</span>
+            <span className="sw-item__label">{t('Sign out')}</span>
           </button>
         </div>
       </header>
 
       {drawer && (
-        <div id="portal-drawer" className="sw-drawer" role="dialog" aria-modal="true" aria-label="Workspace menu"
+        <div id="portal-drawer" className="sw-drawer" role="dialog" aria-modal="true" aria-label={t('Workspace menu')}
              onClick={e => { if (e.target === e.currentTarget) setDrawer(false) }}>
           <div className="sw-drawer__panel">
             <Nav path={path} onNavigate={() => setDrawer(false)} />
             <div className="sw-drawer__foot">
+              <LangPick lang={lang} t={t} setLang={setLang as never} />
               <button type="button" className="sw-item" onClick={toggle}>
                 <ThemeIcon className="sw-item__icon" width={16} height={16} strokeWidth={1.75} aria-hidden />
-                <span className="sw-item__label">Switch theme</span>
+                <span className="sw-item__label">{t('Switch theme')}</span>
               </button>
               <button type="button" className="sw-item sw-item--danger" onClick={signOut}>
                 <LogOut className="sw-item__icon" width={16} height={16} strokeWidth={1.75} aria-hidden />
-                <span className="sw-item__label">Sign out</span>
+                <span className="sw-item__label">{t('Sign out')}</span>
               </button>
             </div>
           </div>

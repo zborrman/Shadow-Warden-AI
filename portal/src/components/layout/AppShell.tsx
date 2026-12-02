@@ -8,10 +8,12 @@ import { useRouter } from 'next/navigation'
 import { Toaster } from 'react-hot-toast'
 import { api, getAccessToken, setAccessToken } from '@/lib/api'
 import { Sidebar } from '@/components/layout/Sidebar'
+import { useUi } from '@/lib/ui-i18n'
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter()
   const [ready, setReady] = useState(false)
+  const { t } = useUi()
 
   useEffect(() => {
     if (getAccessToken()) { setReady(true); return }
@@ -25,7 +27,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <Sidebar />
       <div className="sw-main">
         <main id="main" className="pw-content">
-          {ready ? children : <p className="pw-loading" role="status">Loading your workspace…</p>}
+          {ready ? children : <p className="pw-loading" role="status">{t('Loading your workspace…')}</p>}
         </main>
       </div>
       <Toaster

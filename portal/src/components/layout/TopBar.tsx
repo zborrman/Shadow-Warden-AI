@@ -6,11 +6,13 @@ import { usePathname } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { locate } from '@/components/layout/Sidebar'
+import { useUi } from '@/lib/ui-i18n'
 
 const SITE = 'https://www.shadow-warden-ai.com'
 
 export function TopBar({ title }: { title: string }) {
   const path = usePathname() || '/'
+  const { t } = useUi()
   const { hub } = locate(path)
   const { data: me } = useQuery({
     queryKey: ['me'],
@@ -23,14 +25,14 @@ export function TopBar({ title }: { title: string }) {
     <div className="sw-topbar">
       <nav aria-label="Breadcrumb" className="sw-crumbs">
         <ol>
-          <li><Link href="/dashboard/">Workspace</Link></li>
-          {hub && <li><span className="sw-crumbs__sep" aria-hidden="true">/</span><span>{hub}</span></li>}
-          <li><span className="sw-crumbs__sep" aria-hidden="true">/</span><h1 aria-current="page" className="pw-crumb-title">{title}</h1></li>
+          <li><Link href="/dashboard/">{t('Workspace')}</Link></li>
+          {hub && <li><span className="sw-crumbs__sep" aria-hidden="true">/</span><span>{t(hub)}</span></li>}
+          <li><span className="sw-crumbs__sep" aria-hidden="true">/</span><h1 aria-current="page" className="pw-crumb-title">{title.startsWith('Store · ') ? `${t('Store')} · ${title.slice(8)}` : t(title)}</h1></li>
         </ol>
       </nav>
       <div className="sw-topbar__actions">
-        <a href={`${SITE}/doc`} className="sw-toplink" target="_blank" rel="noopener noreferrer">Docs</a>
-        <a href={`${SITE}/status`} className="sw-toplink" target="_blank" rel="noopener noreferrer">Status</a>
+        <a href={`${SITE}/doc`} className="sw-toplink" target="_blank" rel="noopener noreferrer">{t('Docs')}</a>
+        <a href={`${SITE}/status`} className="sw-toplink" target="_blank" rel="noopener noreferrer">{t('Status')}</a>
         <Link href="/settings/" className="pw-account" aria-label={`Account settings${name ? ` for ${name}` : ''}`}>
           <span className="pw-account__text">
             <span className="pw-account__name">{name || '…'}</span>
