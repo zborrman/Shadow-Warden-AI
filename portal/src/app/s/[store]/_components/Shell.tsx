@@ -60,7 +60,7 @@ function CartLink() {
                      focus-visible:ring-2 focus-visible:ring-brand-400">
       <ShoppingCart className="h-4 w-4" />
       {count > 0 && (
-        <span className="absolute -right-1.5 -top-1.5 min-w-[18px] rounded-full bg-brand-500 px-1 text-center
+        <span className="absolute -end-1.5 -top-1.5 min-w-[18px] rounded-full bg-brand-500 px-1 text-center
                          font-mono text-[10px] font-bold leading-[18px] text-dark-950">
           {count > 99 ? '99+' : count}
         </span>
@@ -162,7 +162,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </header>
 
       <div className="flex">
-        <aside className={cn('sticky top-14 hidden h-[calc(100vh-3.5rem)] shrink-0 flex-col border-r',
+        <aside className={cn('sticky top-14 hidden h-[calc(100vh-3.5rem)] shrink-0 flex-col border-e',
                              'border-white/[0.06] transition-[width] duration-200 md:flex',
                              collapsed ? 'w-[72px]' : 'w-[280px]')}
                style={{ transitionTimingFunction: 'cubic-bezier(0.23,1,0.32,1)' }}>
@@ -174,8 +174,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
                   className={cn('m-3 flex h-9 items-center gap-2 rounded-lg text-xs text-slate-400',
                                 'hover:bg-white/[0.04] hover:text-slate-200',
                                 collapsed ? 'justify-center' : 'px-3')}>
-            {collapsed ? <ChevronsRight className="h-4 w-4" />
-                       : <><ChevronsLeft className="h-4 w-4" />{t.collapseMenu}</>}
+            {collapsed ? <ChevronsRight className="h-4 w-4 rtl:rotate-180" />
+                       : <><ChevronsLeft className="h-4 w-4 rtl:rotate-180" />{t.collapseMenu}</>}
           </button>
         </aside>
 
@@ -186,7 +186,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <div className="fixed inset-0 z-40 md:hidden">
           <div className="absolute inset-0 bg-black/60" onClick={() => setDrawer(false)} aria-hidden />
           <div id="sf-drawer" role="dialog" aria-modal="true" aria-label={t.storeMenu}
-               className="absolute inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col border-r
+               className="absolute inset-y-0 start-0 flex w-[280px] max-w-[85vw] flex-col border-e
                           border-white/10 bg-dark-900">
             <div className="flex h-14 items-center justify-between border-b border-white/[0.06] px-3">
               <span className="truncate text-sm font-bold">{store.name}</span>

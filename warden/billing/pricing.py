@@ -193,10 +193,10 @@ LABELS_UNLIMITED: int = 1_000_000
 #     plans' everyday tool, so only the free plan is metered; "unlimited" is a
 #     ceiling no seller reaches, which keeps the ladder monotone.
 STORE_PLAN_LIMITS: dict[str, dict[str, int]] = {
-    "store_free":     {"stores": 1,  "products": 25,     "locales": 5, "labels_month": 30},
-    "store_seller":   {"stores": 1,  "products": 100,    "locales": 5, "labels_month": LABELS_UNLIMITED},
-    "store_business": {"stores": 3,  "products": 500,    "locales": 5, "labels_month": LABELS_UNLIMITED},
-    "store_fortress": {"stores": 10, "products": 5_000,  "locales": 5, "labels_month": LABELS_UNLIMITED},
+    "store_free":     {"stores": 1,  "products": 25,     "locales": 11, "labels_month": 30},
+    "store_seller":   {"stores": 1,  "products": 100,    "locales": 11, "labels_month": LABELS_UNLIMITED},
+    "store_business": {"stores": 3,  "products": 500,    "locales": 11, "labels_month": LABELS_UNLIMITED},
+    "store_fortress": {"stores": 10, "products": 5_000,  "locales": 11, "labels_month": LABELS_UNLIMITED},
 }
 
 STORE_DEFAULT_PLAN: str = "store_free"

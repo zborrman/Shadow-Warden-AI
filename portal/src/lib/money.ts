@@ -22,6 +22,12 @@ export const LOCALES: { code: string; label: string }[] = [
   { code: 'de', label: 'Deutsch' },
   { code: 'es', label: 'Español' },
   { code: 'it', label: 'Italiano' },
+  { code: 'pl', label: 'Polski' },
+  { code: 'pt', label: 'Português' },
+  { code: 'ru', label: 'Русский' },
+  { code: 'zh', label: '中文' },
+  { code: 'ja', label: '日本語' },
+  { code: 'ar', label: 'العربية' },
 ]
 export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024
@@ -53,7 +59,8 @@ export function formatMoney(amount: number, currency: string): string {
 export function formatPrice(amount: number, currency: string, locale: string): string {
   const digits = MINOR_DIGITS[currency] ?? 2
   try {
-    return new Intl.NumberFormat(locale, {
+    // Arabic digits stay Western so prices match the numbers elsewhere on the page.
+    return new Intl.NumberFormat(locale === 'ar' ? 'ar-u-nu-latn' : locale, {
       style: 'currency', currency, minimumFractionDigits: digits, maximumFractionDigits: digits,
     }).format(fromMinor(amount, currency) as unknown as number)
   } catch {

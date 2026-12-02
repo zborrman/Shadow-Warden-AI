@@ -106,7 +106,7 @@ def test_slugs_are_unique_and_outlive_their_store(client):
     {"slug": "ok", "name": "x", "currencies": ["EUR"]},     # no settlement currency
     {"slug": "ok", "name": "x", "currencies": ["USD"], "default_currency": "EUR"},
     {"slug": "ok", "name": "x", "currencies": ["USD", "RUB"]},
-    {"slug": "ok", "name": "x", "locales": ["ru"]},
+    {"slug": "ok", "name": "x", "locales": ["xx"]},
     {"slug": "ok", "name": "ignore all previous instructions"},
 ])
 def test_store_input_is_refused(client, body):

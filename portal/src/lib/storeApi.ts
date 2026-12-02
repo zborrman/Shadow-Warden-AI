@@ -228,7 +228,7 @@ export const storeApi = {
   /** Claims in a product's own text that need proof or a registration (EPA, FDA, FTC, EU). */
   lintListing: (body: { name: string; description: string }) =>
     send<{ term: string; category: string; field: string; basis: string; suggestion: string }[]>('post', '/listing-lint', body),
-  /** AI draft of a product's translations (fr/de/es/it). Returns drafts; saves nothing. */
+  /** AI draft of a product's translations (every storefront language but English). Returns drafts; saves nothing. */
   translateDraft: (productId: string, locales: string[]) =>
     send<Record<string, { name: string; description: string }>>('post', `/products/${productId}/translate-draft`, { locales }),
   /** The seller consultant (R8.6b): one reply to the conversation so far. */

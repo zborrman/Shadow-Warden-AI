@@ -109,10 +109,10 @@ export function Catalog({ feed }: { feed: Feed }) {
       <div className="flex flex-wrap items-center gap-3">
         <label className="relative min-w-[200px] flex-1 sm:max-w-sm">
           <span className="sr-only">{t.search}</span>
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+          <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
                   aria-hidden />
           <input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder={t.search}
-                 className="h-10 w-full rounded-lg border border-white/10 bg-dark-800 pl-9 pr-3 text-sm
+                 className="h-10 w-full rounded-lg border border-white/10 bg-dark-800 ps-9 pe-3 text-sm
                             text-slate-100 placeholder:text-slate-400 focus:outline-none
                             focus-visible:ring-2 focus-visible:ring-brand-400" />
         </label>

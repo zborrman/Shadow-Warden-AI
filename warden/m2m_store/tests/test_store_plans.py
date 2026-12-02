@@ -117,7 +117,7 @@ class TestLimits:
         assert r.status_code == 200
         body = r.json()
         assert body["plan"] == "store_free" and body["source"] == "default"
-        assert body["limits"] == {"stores": 1, "products": 25, "locales": 5, "labels_month": 30}
+        assert body["limits"] == {"stores": 1, "products": 25, "locales": 11, "labels_month": 30}
         assert body["usage"] == {"stores": 0, "products": 0, "labels_month": 0}
         assert body["trial_available"] is True
 
@@ -139,7 +139,7 @@ class TestLimits:
         assert _store(client, "two").status_code == 201
 
     def test_every_storefront_language_is_open_on_the_free_plan(self, client):
-        assert _store(client, "all", locales=["en", "fr", "de", "es", "it"]).status_code == 201
+        assert _store(client, "all", locales=sorted(__import__("warden.m2m_store.models", fromlist=["x"]).STORE_LOCALES)).status_code == 201
 
     def test_locales_beyond_the_plan_are_refused(self, client, monkeypatch):
         from warden.billing import pricing
@@ -162,7 +162,7 @@ class TestLimits:
         assert r.status_code == 403
         assert r.json()["detail"]["limit"] == "locales"
         assert patch([]).status_code == 422
-        assert patch(["en", "ru"]).status_code == 422
+        assert patch(["en", "xx"]).status_code == 422
         assert patch(["en"], tenant="tenant-b").status_code == 404
         public = client.get(f"{API}/storefront/acme").json()
         assert public["locales"] == ["de", "en"]
