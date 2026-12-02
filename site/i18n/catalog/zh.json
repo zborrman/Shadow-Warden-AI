@@ -543,5 +543,6 @@
  "Paid plans cannot be bought yet. Billing terms will be published before checkout opens.": "付费套餐暂时无法购买。开放结账之前会公布计费条款。",
  "None yet: paid checkout is not open, and this site takes no payment.": "暂无：付费结账尚未开放，本网站不接受任何付款。",
  "There is no checkout yet, so this site collects no payment details.": "目前还没有结账流程，因此本网站不收集任何支付信息。",
- "Paid checkout is not open yet.": "付费结账尚未开放。"
+ "Paid checkout is not open yet.": "付费结账尚未开放。",
+ "Agentic Store Builder": "Agentic Store Builder"
 }

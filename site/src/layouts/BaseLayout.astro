@@ -214,8 +214,10 @@ function isActive(href: string) {
 }
 // Quick links above the hubs. /sellers is the product (S0); the badge says
 // the page is new, not that anything about it is measured.
+const PORTAL_STORE = 'https://portal.shadow-warden-ai.com/store/manage/';
 const quickLinks: { label: string; href: string; badge?: string }[] = [
   { label: 'For Amazon sellers', href: '/sellers', badge: 'New' },
+  { label: 'Agentic Store Builder', href: PORTAL_STORE, badge: 'New' },
   { label: 'Docs',               href: '/doc' },
   { label: 'Pricing',            href: '/price' },
 ];
@@ -224,6 +226,7 @@ const quickLinks: { label: string; href: string; badge?: string }[] = [
 // sidebar costs no request). Unknown hrefs fall back to a dot.
 const ICONS: Record<string, string> = {
   '/sellers': '<path d="M3 9h18l-1.5 10.5a2 2 0 0 1-2 1.5h-11a2 2 0 0 1-2-1.5L3 9Z"/><path d="M8 9V7a4 4 0 0 1 8 0v2"/>',
+  'https://portal.shadow-warden-ai.com/store/manage/': '<path d="M3 9h18l-1.5 10.5a2 2 0 0 1-2 1.5h-11a2 2 0 0 1-2-1.5L3 9Z"/><path d="M8 9V7a4 4 0 0 1 8 0v2M12 12v5M9.5 14.5h5"/>',
   '/doc': '<path d="M4 19.5V5a2 2 0 0 1 2-2h13v16H6.5A2.5 2.5 0 0 0 4 21.5"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H19"/>',
   '/price': '<path d="M12.6 2.6 21.4 11.4a2 2 0 0 1 0 2.8l-7.2 7.2a2 2 0 0 1-2.8 0L2.6 12.6A2 2 0 0 1 2 11.2V4a2 2 0 0 1 2-2h7.2a2 2 0 0 1 1.4.6Z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
   '/cyber-security/security-pipeline': '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>',
