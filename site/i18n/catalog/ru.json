@@ -543,5 +543,6 @@
  "Paid plans cannot be bought yet. Billing terms will be published before checkout opens.": "Платные тарифы пока нельзя купить. Условия оплаты будут опубликованы до открытия оплаты.",
  "None yet: paid checkout is not open, and this site takes no payment.": "Пока никакие: онлайн-оплата не открыта, и этот сайт не принимает платежи.",
  "There is no checkout yet, so this site collects no payment details.": "Оформления оплаты пока нет, поэтому сайт не собирает платёжные данные.",
- "Paid checkout is not open yet.": "Онлайн-оплата пока не открыта."
+ "Paid checkout is not open yet.": "Онлайн-оплата пока не открыта.",
+ "Agentic Store Builder": "Agentic Store Builder"
 }

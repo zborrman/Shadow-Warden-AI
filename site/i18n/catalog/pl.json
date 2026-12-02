@@ -543,5 +543,6 @@
  "Paid plans cannot be bought yet. Billing terms will be published before checkout opens.": "Płatnych planów nie można jeszcze kupić. Warunki rozliczeń zostaną opublikowane przed uruchomieniem płatności.",
  "None yet: paid checkout is not open, and this site takes no payment.": "Na razie żadne: płatności online nie są uruchomione, a ta strona nie przyjmuje płatności.",
  "There is no checkout yet, so this site collects no payment details.": "Nie ma jeszcze procesu płatności, więc ta strona nie zbiera danych płatniczych.",
- "Paid checkout is not open yet.": "Płatności online nie są jeszcze dostępne."
+ "Paid checkout is not open yet.": "Płatności online nie są jeszcze dostępne.",
+ "Agentic Store Builder": "Agentic Store Builder"
 }

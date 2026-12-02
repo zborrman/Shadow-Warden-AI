@@ -543,5 +543,6 @@
  "Paid plans cannot be bought yet. Billing terms will be published before checkout opens.": "有料プランはまだ購入できません。請求条件は決済の開始前に公開します。",
  "None yet: paid checkout is not open, and this site takes no payment.": "現時点ではありません。決済はまだ開始しておらず、このサイトは支払いを受け付けていません。",
  "There is no checkout yet, so this site collects no payment details.": "決済手続きはまだないため、このサイトが支払い情報を収集することはありません。",
- "Paid checkout is not open yet.": "有料プランの決済はまだ開始していません。"
+ "Paid checkout is not open yet.": "有料プランの決済はまだ開始していません。",
+ "Agentic Store Builder": "Agentic Store Builder"
 }

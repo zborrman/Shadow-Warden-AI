@@ -21,6 +21,7 @@ const SITE = 'https://www.shadow-warden-ai.com'
 // Only screens a portal session can reach (2026-11-19 cut): /portal/* and the
 // store's owner routes. Hub colours are the site's own.
 export const QUICK: Item[] = [
+  { href: '/store/manage/', label: 'Agentic Store Builder', icon: Store, badge: 'New' },
   { href: '/preflight/', label: 'Listing Preflight', icon: ClipboardCheck, badge: 'New' },
   { href: '/catalog-check/', label: 'Catalog Check', icon: FileSearch },
   { href: '/account-health/', label: 'Account Health', icon: HeartPulse, badge: 'New' },
@@ -28,7 +29,6 @@ export const QUICK: Item[] = [
   { href: '/dashboard/', label: 'Overview', icon: BarChart2 },
 ]
 export const HUBS: Hub[] = [
-  { label: 'Sell', color: '#4d9cfc', items: [{ href: '/store/manage/', label: 'Store Builder', icon: Store }] },
   { label: 'Develop', color: '#fbbf24', items: [
     { href: '/api-keys/', label: 'API Keys', icon: Key },
     { href: '/sdk/', label: 'SDK & API', icon: Code2 },

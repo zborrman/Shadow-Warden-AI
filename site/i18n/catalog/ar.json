@@ -543,5 +543,6 @@
  "Paid plans cannot be bought yet. Billing terms will be published before checkout opens.": "لا يمكن شراء الخطط المدفوعة بعد. ستُنشر شروط الفوترة قبل إتاحة الدفع.",
  "None yet: paid checkout is not open, and this site takes no payment.": "لا توجد حتى الآن: الدفع الإلكتروني غير متاح وهذا الموقع لا يقبل أي مدفوعات.",
  "There is no checkout yet, so this site collects no payment details.": "لا توجد عملية دفع بعد، لذلك لا يجمع هذا الموقع أي بيانات دفع.",
- "Paid checkout is not open yet.": "الدفع الإلكتروني غير متاح بعد."
+ "Paid checkout is not open yet.": "الدفع الإلكتروني غير متاح بعد.",
+ "Agentic Store Builder": "Agentic Store Builder"
 }
