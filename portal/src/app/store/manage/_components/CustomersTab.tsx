@@ -1,4 +1,5 @@
 'use client'
+import { mailtoHref } from '@/lib/mailto'
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
@@ -158,7 +159,7 @@ function CustomerDetail({ id, storeId, panel }: { id: string; storeId: string; p
           {[k.postal_code, k.city].filter(Boolean).join(' ')}{k.region ? `, ${k.region}` : ''} · {c.country}
         </address>
         <p className="flex flex-wrap gap-x-4 gap-y-1 text-slate-300">
-          <a href={`mailto:${k.email}`} className="inline-flex items-center gap-1 hover:text-slate-100">
+          <a href={mailtoHref(k.email)} className="inline-flex items-center gap-1 hover:text-slate-100">
             <Mail className="h-3.5 w-3.5" aria-hidden />{k.email}</a>
           {k.phone && <a href={`tel:${k.phone}`} className="inline-flex items-center gap-1 hover:text-slate-100">
             <Phone className="h-3.5 w-3.5" aria-hidden />{k.phone}</a>}

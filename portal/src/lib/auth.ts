@@ -1,3 +1,4 @@
+import { queryClient } from '@/lib/queryClient'
 import { api, setAccessToken } from './api'
 
 export interface LoginResult {
@@ -54,6 +55,10 @@ export async function register(email: string, password: string, display_name?: s
 export async function logout() {
   await api.post('/auth/logout').catch(() => {})
   setAccessToken(null)
+  // Sign-out navigates inside the app, so the query cache would outlive the
+  // session: the next account to sign in on this tab would first be shown the
+  // previous seller's profile, stores and customers. Drop it with the token.
+  queryClient.clear()
 }
 
 export async function refreshSession(): Promise<boolean> {

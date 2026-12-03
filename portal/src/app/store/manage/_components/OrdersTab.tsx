@@ -1,4 +1,5 @@
 'use client'
+import { mailtoHref } from '@/lib/mailto'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
@@ -223,7 +224,7 @@ function OrderCard({ order: o, storeId, storeName, ownName }: {
               <p>{o.country}</p>
               <p className="flex items-center gap-1.5 pt-1">
                 <Mail className="h-3.5 w-3.5 text-slate-500" aria-hidden />
-                <a href={`mailto:${c.email}`} className="text-brand-400 hover:underline">{c.email}</a>
+                <a href={mailtoHref(c.email)} className="text-brand-400 hover:underline">{c.email}</a>
               </p>
               {c.phone && (
                 <p className="flex items-center gap-1.5">
