@@ -1,4 +1,4 @@
-﻿'use client'
+'use client'
 import { useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -6,6 +6,7 @@ import { completeTotp, login } from '@/lib/auth'
 import { AuthShell, ErrorNote, Spinner, detailOf, field, labelCls, primary, secondary, textLink } from '@/components/auth/AuthShell'
 import { PasswordField } from '@/components/auth/PasswordField'
 import { TotpEnroll } from '@/components/auth/TotpEnroll'
+import { useUi } from '@/lib/ui-i18n'
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 
@@ -18,12 +19,13 @@ export default function LoginPage() {
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const { t } = useUi()
 
   async function onSignin(e: React.FormEvent) {
     e.preventDefault()
     setError('')
-    if (!EMAIL.test(email.trim())) return setError('Enter a valid work email.')
-    if (!password) return setError('Enter your password.')
+    if (!EMAIL.test(email.trim())) return setError(t('Enter a valid work email.'))
+    if (!password) return setError(t('Enter your password.'))
     setBusy(true)
     try {
       const r = await login(email.trim(), password)
@@ -31,7 +33,7 @@ export default function LoginPage() {
       if ('requires_totp_setup' in r) { setSetupSession(r.setup_session); setPassword(''); return }
       router.replace('/dashboard/')
     } catch (err) {
-      setError(detailOf(err, 'Sign-in failed. Please try again.'))
+      setError(detailOf(err, t('Sign-in failed. Please try again.')))
     } finally {
       setBusy(false)
     }
@@ -40,13 +42,13 @@ export default function LoginPage() {
   async function onCode(e: React.FormEvent) {
     e.preventDefault()
     setError('')
-    if (code.length !== 6) return setError('Enter all 6 digits.')
+    if (code.length !== 6) return setError(t('Enter all 6 digits.'))
     setBusy(true)
     try {
       await completeTotp(totpSession, code)
       router.replace('/dashboard/')
     } catch (err) {
-      const msg = detailOf(err, 'That code did not work. Try the current one.')
+      const msg = detailOf(err, t('That code did not work. Try the current one.'))
       setError(msg)
       // An expired step-one session cannot be retried with another code.
       if (msg.includes('expired')) { setTotpSession(''); setCode('') }
@@ -63,20 +65,20 @@ export default function LoginPage() {
 
   if (totpSession) {
     return (
-      <AuthShell step="Step 2 of 2" title="Two-step verification"
-                 lead="Open your authenticator app and enter the current code for Shadow Warden.">
+      <AuthShell step={t('Step 2 of 2')} title={t('Two-step verification')}
+                 lead={t('Open your authenticator app and enter the current code for Shadow Warden.')}>
         {error && <ErrorNote>{error}</ErrorNote>}
         <form onSubmit={onCode} className="flex flex-col gap-4">
-          <label className={labelCls}>6-digit code from your authenticator app
+          <label className={labelCls}>{t('6-digit code from your authenticator app')}
             <input value={code} onChange={e => setCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
                    inputMode="numeric" autoComplete="one-time-code" autoFocus placeholder="000000"
                    className={`${field} min-h-[56px] font-mono text-[24px] tracking-[0.4em] text-center`} />
           </label>
           <button type="submit" disabled={busy || code.length !== 6} className={primary}>
-            {busy ? <Spinner /> : 'Verify and sign in'}
+            {busy ? <Spinner /> : t('Verify and sign in')}
           </button>
           <button type="button" onClick={() => { setTotpSession(''); setCode(''); setError('') }} className={secondary}>
-            Use a different account
+            {t('Use a different account')}
           </button>
         </form>
       </AuthShell>
@@ -84,24 +86,24 @@ export default function LoginPage() {
   }
 
   return (
-    <AuthShell step="Step 1 of 2" title="Sign in"
-               lead="Use your work email. A code from your authenticator app comes next."
-               footer={<p className="m-0 text-[14px] text-[#8b98a8]">New here? <Link href="/register/" className={textLink}>Create an account</Link></p>}>
-      <nav aria-label="Account" className="grid grid-cols-2 gap-1 p-1 rounded-lg border border-[#232c38] bg-[#151b23]">
-        <span aria-current="page" className="min-h-[40px] rounded-md bg-[#0d1117] text-[14px] font-semibold flex items-center justify-center shadow-sm">Sign in</span>
-        <Link href="/register/" className="min-h-[40px] rounded-md text-[14px] font-semibold text-[#8b98a8] flex items-center justify-center no-underline hover:text-[#e6edf3]">Create account</Link>
+    <AuthShell step={t('Step 1 of 2')} title={t('Sign in')}
+               lead={t('Use your work email. A code from your authenticator app comes next.')}
+               footer={<p className="m-0 text-[14px] text-[#8b98a8]">{t('New here?')} <Link href="/register/" className={textLink}>{t('Create an account')}</Link></p>}>
+      <nav aria-label={t('Account')} className="grid grid-cols-2 gap-1 p-1 rounded-lg border border-[#232c38] bg-[#151b23]">
+        <span aria-current="page" className="min-h-[40px] rounded-md bg-[#0d1117] text-[14px] font-semibold flex items-center justify-center shadow-sm">{t('Sign in')}</span>
+        <Link href="/register/" className="min-h-[40px] rounded-md text-[14px] font-semibold text-[#8b98a8] flex items-center justify-center no-underline hover:text-[#e6edf3]">{t('Create account')}</Link>
       </nav>
       {error && <ErrorNote>{error}</ErrorNote>}
       <form onSubmit={onSignin} className="flex flex-col gap-4" noValidate>
-        <label className={labelCls}>Work email
+        <label className={labelCls}>{t('Work email')}
           <input type="email" name="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)}
                  placeholder="you@company.com" className={field} />
         </label>
         <div className="flex flex-col gap-1">
-          <PasswordField label="Password" value={password} onChange={setPassword} autoComplete="current-password" id="pw-in" name="password" />
-          <Link href="/forgot-password/" className={`${textLink} text-[13px] self-end mt-1`}>Forgot password?</Link>
+          <PasswordField label={t('Password')} value={password} onChange={setPassword} autoComplete="current-password" id="pw-in" name="password" />
+          <Link href="/forgot-password/" className={`${textLink} text-[13px] self-end mt-1`}>{t('Forgot password?')}</Link>
         </div>
-        <button type="submit" disabled={busy} className={primary}>{busy ? <Spinner /> : 'Continue'}</button>
+        <button type="submit" disabled={busy} className={primary}>{busy ? <Spinner /> : t('Continue')}</button>
       </form>
     </AuthShell>
   )
