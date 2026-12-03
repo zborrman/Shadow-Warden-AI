@@ -16,7 +16,7 @@ const TYPES = [
   { name: 'Utility patent', protects: 'How the product works: its mechanism, structure or method',
     term: '20 years from the US filing date', apex: 'Yes' },
   { name: 'Design patent', protects: 'How the product looks: its shape and surface ornament',
-    term: '15 years from grant (applications filed on or after 13 May 2015)', apex: 'No — report it through Brand Registry' },
+    term: '15 years from grant if filed on or after 13 May 2015; 14 years if filed earlier', apex: 'No — use Amazon’s Report Infringement form' },
   { name: 'Provisional application', protects: 'Holds a filing date and lets you mark the product “Patent Pending”. Utility inventions only: there is no provisional application for a design.',
     term: '12 months, and it cannot be extended', apex: 'No' },
 ]
@@ -67,6 +67,7 @@ function TermEnd() {
             </select>
             <input id="term-from" type="date" className="input w-full" value={from} onChange={e => setFrom(e.target.value)} />
           </div>
+          {kind === 'design' && <p className="text-xs text-slate-400">{t('A design granted before 13 May 2015 is counted at 14 years. One granted later is counted at 15, but if it was filed before that date it is 14.')}</p>}
           {d && <p className="text-sm text-slate-200" role="status">
             {fmt(t('It ends no later than about {date}.'), { date: day(termEnd(kind, d)) })}
           </p>}

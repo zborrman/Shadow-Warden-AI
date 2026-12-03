@@ -29,9 +29,15 @@ export function provisionalDates(filed: Date) {
   return { due: addMonths(filed, 12), brief: addMonths(filed, 10) }
 }
 
-/** Latest end of term, before adjustments: utility 20 y from filing, design 15 y from grant. */
+/** Design applications filed on or after this day get 15 years from grant; earlier ones 14 (35 U.S.C. 173). */
+export const DESIGN_15Y_FROM = Date.UTC(2015, 4, 13)
+
+/** Latest end of term, before adjustments: utility 20 y from filing; design 14 or 15 y from grant.
+ *  Only the grant date is known for a design, so one granted before 2015-05-13 (necessarily filed
+ *  before it) is counted at 14 years; a later grant is counted at 15 and the screen says when it is 14. */
 export function termEnd(kind: 'utility' | 'design', from: Date): Date {
-  return addMonths(from, kind === 'utility' ? 240 : 180)
+  if (kind === 'utility') return addMonths(from, 240)
+  return addMonths(from, from.getTime() < DESIGN_15Y_FROM ? 168 : 180)
 }
 
 export const isoDay = (d: Date) => d.toISOString().slice(0, 10)

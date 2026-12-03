@@ -68,3 +68,10 @@ def test_no_verdict_or_promise_in_any_language():
 
 def test_csv_cells_cannot_run_as_formulas():
     assert r"/^[=+\-@\t\r]/.test(s)" in LIB
+
+
+def test_design_term_is_14_years_before_the_2015_change():
+    """35 U.S.C. 173: 15 years only for designs filed on or after 2015-05-13."""
+    assert "DESIGN_15Y_FROM = Date.UTC(2015, 4, 13)" in LIB
+    assert "from.getTime() < DESIGN_15Y_FROM ? 168 : 180" in LIB
+    assert "14 years if filed earlier" in PAGE

@@ -21,9 +21,10 @@ deadline, fees, and a first look at whether a product reads on someone else's cl
 | Provisional filing fee $325 / $130 / $65 (standard / small / micro), fee code 1005 | USPTO fee schedule, https://www.uspto.gov/learning-and-resources/fees-and-payment/uspto-fee-schedule |
 | Non-DOCX filing surcharge $430 / $172 / $86, fee code 1054 (the brief said $400) | same |
 | Utility term: 20 years from the US filing date | 35 U.S.C. 154(a)(2) |
-| Design term: 15 years from grant, for applications filed on or after 2015-05-13 | 35 U.S.C. 173 |
+| Design term: 15 years from grant for applications filed on or after 2015-05-13, 14 years before | 35 U.S.C. 173 |
 | Provisional: 12 months, utility only — no provisional for a design (the brief offered one) | 35 U.S.C. 119(e), 172 |
-| APEX: utility patents only; $4,000 deposit from each side, the winner's is returned; a seller who does not take part loses the listing | Amazon APEX programme, as reported by Harness IP, https://www.harnessip.com/news-and-awards/amazon-patent-evaluation-express-apex-a-cost-effective-alternative-to-litigation/ |
+| APEX: a valid US utility patent and a Brand Registry brand are required; $4,000 deposit from each side, the winner's is returned; sellers get three weeks to join, and a seller who does not take part has the listing removed | Amazon's programme page needs a Seller Central login, so three independent law-firm accounts: https://www.harnessip.com/news-and-awards/amazon-patent-evaluation-express-apex-a-cost-effective-alternative-to-litigation/ , https://www.patenttrademarkblog.com/what-is-amazon-apex/ , https://stockmanporopat.com/blog/amazon-apex-patent-evaluation |
+| Design patents: reported with Amazon's Report Infringement form, which is open to rights owners outside Brand Registry too | Amazon Report Infringement |
 | PatentsView API moved to the USPTO Open Data Portal on 2026-03-20 | https://www.uspto.gov/subscription-center/2026/patentsview-migrating-uspto-open-data-portal-march-20 |
 
 The brief's "APEX decision in about four months" is left out: no primary source was found.
@@ -52,7 +53,7 @@ like the other generated files.
   screen; fee figures and the source/check date present; the "not legal advice" line in all
   11 languages; no banned verdict words in any language.
 - Existing: `test_portal_ui_i18n.py` (11 strings per row, placeholders, unique keys).
-- `tsc --noEmit` and `next lint` on the portal.
+- `tsc --noEmit` on the portal (the portal has no lint config).
 - Playwright on the dev server: en, ru, ar (right-to-left), 375 px and desktop, light and
   dark; calculator, end date, claim chart, CSV download.
 - Claims: a row in `docs/capability-matrix.md`.
