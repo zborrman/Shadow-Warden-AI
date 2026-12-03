@@ -103,6 +103,9 @@ Preferences; portal dates (`formatWhen`) now follow the chosen language. "DELETE
 English (the server checks it).
 **Store Builder, part 1 (2026-12-03):** store list, new store, sections, store settings,
 categories and shipping (`portal/src/lib/i18n/store1.ts`).
-**Not yet translated:** products (with labels and the listing check), orders and customers. Those follow screen by screen. Machine-assisted drafts, no
+**Store Builder, part 2 (2026-12-03):** products, photos, GPSR fields, the listing check and
+labels (`portal/src/lib/i18n/store2.ts`); unit names in the unit picker, barcodes and the
+server's claim basis stay English.
+**Not yet translated:** orders, customers and the customer journal. Those follow screen by screen. Machine-assisted drafts, no
 native-speaker review; `warden/tests/test_portal_ui_i18n.py` keeps all languages on the
 same keys. Legal texts are not translated here.
