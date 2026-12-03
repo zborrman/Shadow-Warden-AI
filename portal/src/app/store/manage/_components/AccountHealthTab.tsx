@@ -5,6 +5,7 @@
 // defect-free orders that brings each rate back inside Amazon's published target.
 import { useState } from 'react'
 import { Panel, Row } from '@/components/ui/settings'
+import { fmt, useUi } from '@/lib/ui-i18n'
 
 type Metric = {
   id: string; name: string; window: string; target: number; higherIsBetter?: boolean
@@ -39,6 +40,7 @@ export function ordersNeeded(m: Metric, total: number, count: number): number {
 const pct = (v: number) => `${(v * 100).toFixed(2)}%`
 
 function MetricRow({ m }: { m: Metric }) {
+  const { lang, t: tr } = useUi()
   const [total, setTotal] = useState('')
   const [count, setCount] = useState('')
   const t = Number(total), c = Number(count)
@@ -49,25 +51,31 @@ function MetricRow({ m }: { m: Metric }) {
   const field = 'input w-full'
 
   return (
-    <Row label={m.name}
-         help={`Amazon's target: ${m.higherIsBetter ? 'above' : 'under'} ${pct(m.target)}, measured over ${m.window}.`}>
+    <Row label={tr(m.name)}
+         help={fmt(tr(m.higherIsBetter ? 'Amazon’s target: above {pct}, measured over {window}.'
+           : 'Amazon’s target: under {pct}, measured over {window}.'), { pct: pct(m.target), window: tr(m.window) })}>
       <div className="space-y-2">
         <div className="grid grid-cols-2 gap-2">
-          <label className="text-xs text-slate-400">{m.countLabel}
+          <label className="text-xs text-slate-400">{tr(m.countLabel)}
             <input className={field} inputMode="numeric" value={total} onChange={e => setTotal(e.target.value.replace(/\D/g, ''))} />
           </label>
-          <label className="text-xs text-slate-400">{m.badLabel}
+          <label className="text-xs text-slate-400">{tr(m.badLabel)}
             <input className={field} inputMode="numeric" value={count} onChange={e => setCount(e.target.value.replace(/\D/g, ''))} />
           </label>
         </div>
         {valid && (
           <p className={`text-sm ${ok ? 'text-emerald-300' : 'text-amber-200'}`} role="status">
-            Now {pct(rate)} — {ok ? 'inside the target.'
-              : `${need.toLocaleString('en-US')} more ${m.higherIsBetter ? 'shipments with valid tracking' : 'on-time, defect-free orders'} in the window bring it to ${pct(m.higherIsBetter ? (c + need) / (t + need) : c / (t + need))}.`}
+            {ok ? fmt(tr('Now {rate} — inside the target.'), { rate: pct(rate) })
+              : fmt(tr(m.higherIsBetter
+                  ? 'Now {rate} — {n} more shipments with valid tracking in the window bring it to {to}.'
+                  : 'Now {rate} — {n} more on-time, defect-free orders in the window bring it to {to}.'), {
+                rate: pct(rate), n: need.toLocaleString(lang),
+                to: pct(m.higherIsBetter ? (c + need) / (t + need) : c / (t + need)),
+              })}
           </p>
         )}
         {total !== '' && count !== '' && !valid && (
-          <p className="text-xs text-red-400" role="alert">Whole numbers, and the second cannot be larger than the first.</p>
+          <p className="text-xs text-red-400" role="alert">{tr('Whole numbers, and the second cannot be larger than the first.')}</p>
         )}
       </div>
     </Row>
@@ -75,19 +83,17 @@ function MetricRow({ m }: { m: Metric }) {
 }
 
 export function AccountHealthTab() {
+  const { t } = useUi()
   return (
     <div className="space-y-5">
-      <Panel title="Amazon account health">
+      <Panel title={t('Amazon account health')}>
         <p className="px-5 py-4 text-sm text-slate-300">
-          Copy the figures from Seller Central → Performance → Account Health. We do the arithmetic here, in your
-          browser; nothing is sent to us or read from Amazon.
+          {t('Copy the figures from Seller Central → Performance → Account Health. We do the arithmetic here, in your browser; nothing is sent to us or read from Amazon.')}
         </p>
         {METRICS.map(m => <MetricRow key={m.id} m={m} />)}
       </Panel>
       <p className="text-xs text-slate-500">
-        This is arithmetic on your numbers, not a prediction of Amazon&apos;s decisions. Old defects also leave the
-        window as it rolls forward, and Amazon may treat a defect differently from how it is counted here. The targets
-        are those Amazon publishes for professional sellers.
+        {t('This is arithmetic on your numbers, not a prediction of Amazon’s decisions. Old defects also leave the window as it rolls forward, and Amazon may treat a defect differently from how it is counted here. The targets are those Amazon publishes for professional sellers.')}
       </p>
     </div>
   )

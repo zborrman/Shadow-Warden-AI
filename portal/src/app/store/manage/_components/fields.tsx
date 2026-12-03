@@ -1,4 +1,5 @@
 'use client'
+import { useUi } from '@/lib/ui-i18n'
 import { useId } from 'react'
 import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react'
 import clsx from 'clsx'
@@ -59,6 +60,7 @@ export function ChipSet({ legend, options, value, onChange, locked = [] }: {
   onChange: (next: string[]) => void
   locked?: string[]
 }) {
+  const { t } = useUi()
   return (
     <fieldset className="space-y-1.5">
       <legend className="text-xs font-semibold text-slate-400 mb-1.5">{legend}</legend>
@@ -72,7 +74,7 @@ export function ChipSet({ legend, options, value, onChange, locked = [] }: {
               type="button"
               aria-pressed={on}
               disabled={fixed}
-              title={fixed ? 'Required' : undefined}
+              title={fixed ? t('Required') : undefined}
               onClick={() => onChange(on ? value.filter(v => v !== o.value) : [...value, o.value])}
               className={clsx(
                 'rounded-lg border px-3 py-1.5 text-xs font-medium transition-[border-color,background-color,color]',

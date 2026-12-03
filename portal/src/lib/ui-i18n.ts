@@ -7,6 +7,16 @@
 import { Fragment, createElement, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { ROW_LANGS, type Rows } from './i18n/rows'
 import { AUTH_ROWS } from './i18n/auth'
+import { HEALTH_ROWS } from './i18n/health'
+import { CATALOG_ROWS } from './i18n/catalog'
+import { ASSISTANT_ROWS } from './i18n/assistant'
+import { OVERVIEW_ROWS } from './i18n/overview'
+import { KEYS_ROWS } from './i18n/keys'
+import { SDK_ROWS } from './i18n/sdk'
+import { SETTINGS_ROWS } from './i18n/settings'
+import { STORE1_ROWS } from './i18n/store1'
+import { STORE2_ROWS } from './i18n/store2'
+import { STORE3_ROWS } from './i18n/store3'
 
 export const UI_LANGS = [
   ['en', 'English'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['it', 'Italiano'],
@@ -86,6 +96,16 @@ export const CATALOG: Record<string, Partial<Record<UiLang, string>>> = Object.f
   ...ORDER.map((en, i) => [en, Object.fromEntries(
     (Object.keys(COLS) as Exclude<UiLang, 'en'>[]).map(l => [l, COLS[l][i]]))] as const),
   ...fromRows(AUTH_ROWS),
+  ...fromRows(HEALTH_ROWS),
+  ...fromRows(CATALOG_ROWS),
+  ...fromRows(ASSISTANT_ROWS),
+  ...fromRows(OVERVIEW_ROWS),
+  ...fromRows(KEYS_ROWS),
+  ...fromRows(SDK_ROWS),
+  ...fromRows(SETTINGS_ROWS),
+  ...fromRows(STORE1_ROWS),
+  ...fromRows(STORE2_ROWS),
+  ...fromRows(STORE3_ROWS),
 ])
 
 export function isLang(v: unknown): v is UiLang {
@@ -97,6 +117,11 @@ export function readLang(): UiLang {
 }
 export function translate(lang: UiLang, en: string): string {
   return (lang !== 'en' && CATALOG[en]?.[lang]) || en
+}
+
+/** A translated sentence with {name} slots filled by plain values. */
+export function fmt(text: string, vars: Record<string, string | number>): string {
+  return text.replace(/\{(\w+)\}/g, (all, k: string) => (k in vars ? String(vars[k]) : all))
 }
 
 /** A translated sentence with {name} slots filled by elements (links, buttons). */

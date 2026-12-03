@@ -804,7 +804,9 @@ lab.innerHTML=`<span class="vh">Language<\/span><select id="lang" aria-label="La
 nav.appendChild(lab);
 lab.querySelector('select').addEventListener('change',e=>setLang(e.target.value));
 let start='en';
-try{start=localStorage.getItem('pf-lang')||''}catch(e){}
+// The portal passes its own language as ?lang=xx (the sandboxed frame has no storage).
+start=new URLSearchParams(location.search).get('lang')||'';if(!LANGS.some(x=>x[0]===start))start='';
+if(!start){try{start=localStorage.getItem('pf-lang')||''}catch(e){}}
 if(!start){const n=(navigator.language||'en').slice(0,2).toLowerCase();start=LANGS.some(x=>x[0]===n)?n:'en'}
 obs.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:ATTRS});
 setLang(start);

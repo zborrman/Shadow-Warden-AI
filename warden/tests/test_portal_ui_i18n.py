@@ -86,6 +86,6 @@ def test_screen_copy_keeps_estimate_not_verdict():
     """SP-06: the sample-data note must say 'not Amazon's decision' in every language."""
     row = next(r for _, r in _rows() if r[0].startswith("'Sample data."))
     assert all("Amazon" in s or "亚马逊" in s for s in row)
-    banned = re.compile(r"guarantee|garant|гаранти|保证|保証|ضمان|prevent", re.I)
+    banned = re.compile(r"guarantee|garant|гаранти|保证|保証|ضمان|\bprevent(s|ed|ing)?\b", re.I)  # \b: Italian "preventivo" is a quote
     for _, r in _rows():
         assert not any(banned.search(s) for s in r), r[0]

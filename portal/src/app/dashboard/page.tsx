@@ -5,6 +5,7 @@ import { TopBar } from '@/components/layout/TopBar'
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from 'recharts'
+import { fmt, useUi } from '@/lib/ui-i18n'
 import { Shield, ShieldOff, Activity, AlertTriangle, TrendingUp } from 'lucide-react'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -22,12 +23,13 @@ function StatCard({
   label: string; value: string | number; icon: React.ElementType
   color: string; sub?: string
 }) {
+  const { lang } = useUi()
   return (
     <div className="card-glow p-5">
       <div className="flex items-start justify-between">
         <div>
           <p className="text-sm text-slate-400">{label}</p>
-          <p className="text-3xl font-bold text-white mt-1">{value.toLocaleString()}</p>
+          <p className="text-3xl font-bold text-white mt-1">{value.toLocaleString(lang)}</p>
           {sub && <p className="text-xs text-slate-500 mt-1">{sub}</p>}
         </div>
         <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${color}`}>
@@ -42,13 +44,14 @@ function StatCard({
 function ChartTooltip({ active, payload, label }: {
   active?: boolean; payload?: { name: string; value: number; color: string }[]; label?: string
 }) {
+  const { t } = useUi()
   if (!active || !payload?.length) return null
   return (
     <div className="bg-dark-800 border border-white/10 rounded-xl p-3 text-xs shadow-xl">
       <p className="text-slate-400 mb-2">{label}</p>
       {payload.map(p => (
         <p key={p.name} style={{ color: p.color }} className="flex gap-2 justify-between">
-          <span className="capitalize">{p.name}</span>
+          <span className="capitalize">{t(p.name)}</span>
           <span className="font-semibold">{p.value}</span>
         </p>
       ))}
@@ -64,6 +67,7 @@ function RiskBar({ dist, total }: { dist: Summary['risk_dist']; total: number })
     { key: 'high',   label: 'High',   color: 'bg-red-500'   },
     { key: 'block',  label: 'Block',  color: 'bg-red-700'   },
   ] as const
+  const { lang, t } = useUi()
 
   return (
     <div className="space-y-3">
@@ -73,8 +77,8 @@ function RiskBar({ dist, total }: { dist: Summary['risk_dist']; total: number })
         return (
           <div key={key}>
             <div className="flex justify-between text-xs mb-1.5">
-              <span className="text-slate-400">{label}</span>
-              <span className="text-slate-300 font-medium">{count.toLocaleString()} <span className="text-slate-500">({pct}%)</span></span>
+              <span className="text-slate-400">{t(label)}</span>
+              <span className="text-slate-300 font-medium">{count.toLocaleString(lang)} <span className="text-slate-500">({pct}%)</span></span>
             </div>
             <div className="h-1.5 bg-white/[0.05] rounded-full overflow-hidden">
               <div className={`h-full ${color} rounded-full transition-all duration-700`} style={{ width: `${pct}%` }} />
@@ -104,6 +108,7 @@ export default function DashboardPage() {
   const blockRate = summary && summary.total > 0
     ? Math.round((summary.blocked / summary.total) * 100)
     : 0
+  const { t } = useUi()
 
   return (
     <>
@@ -112,10 +117,10 @@ export default function DashboardPage() {
 
         {/* Stat cards */}
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-          <StatCard label="Total Requests"  value={summary?.total   ?? '—'} icon={Activity}     color="bg-brand-400/10 text-brand-400"  sub="last 30 days" />
-          <StatCard label="Allowed"         value={summary?.allowed ?? '—'} icon={Shield}        color="bg-green-500/10 text-green-400"  sub={`${100 - blockRate}% pass rate`} />
-          <StatCard label="Blocked"         value={summary?.blocked ?? '—'} icon={ShieldOff}     color="bg-red-500/10 text-red-400"      sub={`${blockRate}% block rate`} />
-          <StatCard label="Threats Flagged" value={flags.reduce((s, f) => s + f.count, 0)} icon={AlertTriangle} color="bg-amber-500/10 text-amber-400" sub="unique signals" />
+          <StatCard label={t('Total Requests')}  value={summary?.total   ?? '—'} icon={Activity}     color="bg-brand-400/10 text-brand-400"  sub={t('last 30 days')} />
+          <StatCard label={t('Allowed')}         value={summary?.allowed ?? '—'} icon={Shield}        color="bg-green-500/10 text-green-400"  sub={fmt(t('{n}% pass rate'), { n: 100 - blockRate })} />
+          <StatCard label={t('Blocked')}         value={summary?.blocked ?? '—'} icon={ShieldOff}     color="bg-red-500/10 text-red-400"      sub={fmt(t('{n}% block rate'), { n: blockRate })} />
+          <StatCard label={t('Threats Flagged')} value={flags.reduce((s, f) => s + f.count, 0)} icon={AlertTriangle} color="bg-amber-500/10 text-amber-400" sub={t('unique signals')} />
         </div>
 
         {/* Chart + Risk dist */}
@@ -124,8 +129,8 @@ export default function DashboardPage() {
           <div className="xl:col-span-2 card p-5">
             <div className="flex items-center justify-between mb-5">
               <div>
-                <h2 className="font-semibold text-white">Request Volume</h2>
-                <p className="text-xs text-slate-500 mt-0.5">Last 30 days</p>
+                <h2 className="font-semibold text-white">{t('Request Volume')}</h2>
+                <p className="text-xs text-slate-500 mt-0.5">{t('Last 30 days')}</p>
               </div>
               <TrendingUp className="w-4 h-4 text-brand-400" />
             </div>
@@ -152,7 +157,7 @@ export default function DashboardPage() {
                   <YAxis tick={{ fill: '#64748b', fontSize: 11 }} tickLine={false} axisLine={false} />
                   <Tooltip content={<ChartTooltip />} />
                   <Legend wrapperStyle={{ fontSize: 12 }}
-                    formatter={(v: string) => <span style={{ color: 'var(--ink-3)' }}>{v}</span>} />
+                    formatter={(v: string) => <span style={{ color: 'var(--ink-3)' }}>{t(v)}</span>} />
                   <Area type="monotone" dataKey="allowed" stroke="#2563eb" strokeWidth={2} fill="url(#gAllowed)" name="allowed" />
                   <Area type="monotone" dataKey="blocked" stroke="#ef4444" strokeWidth={2} fill="url(#gBlocked)" name="blocked" />
                 </AreaChart>
@@ -162,7 +167,7 @@ export default function DashboardPage() {
 
           {/* Risk distribution */}
           <div className="card p-5">
-            <h2 className="font-semibold text-white mb-5">Risk Distribution</h2>
+            <h2 className="font-semibold text-white mb-5">{t('Risk Distribution')}</h2>
             {loadS ? (
               <div className="h-40 flex items-center justify-center">
                 <div className="w-6 h-6 border-2 border-brand-400 border-t-transparent rounded-full animate-spin" />
@@ -177,7 +182,7 @@ export default function DashboardPage() {
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
           {flags.length > 0 && (
             <div className="xl:col-span-2 card p-5">
-              <h2 className="font-semibold text-white mb-4">Top Threat Signals</h2>
+              <h2 className="font-semibold text-white mb-4">{t('Top Threat Signals')}</h2>
               <div className="space-y-2">
                 {flags.map(f => (
                   <div key={f.flag} className="flex items-center justify-between py-2 border-b border-white/[0.04] last:border-0">
