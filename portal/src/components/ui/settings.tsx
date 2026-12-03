@@ -73,12 +73,13 @@ export function SectionNav<T extends string>({ label, groups, current, onSelect 
   current: T
   onSelect: (id: T) => void
 }) {
+  const { t } = useUi()
   return (
-    <nav aria-label={label} className="shrink-0 md:w-48">
+    <nav aria-label={t(label)} className="shrink-0 md:w-48">
       <div className="flex gap-4 overflow-x-auto md:block">
         {groups.map(g => (
           <div key={g.group} className="md:mb-4">
-            <p className="mb-1 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{g.group}</p>
+            <p className="mb-1 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{t(g.group)}</p>
             <ul className="flex gap-0.5 md:block md:space-y-0.5">
               {g.items.map(({ id, label: text, icon: Icon }) => (
                 <li key={id}>
@@ -86,7 +87,7 @@ export function SectionNav<T extends string>({ label, groups, current, onSelect 
                           className={clsx('flex w-full items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-sm transition-colors',
                             current === id ? 'bg-brand-400/10 font-medium text-slate-100'
                                            : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200')}>
-                    <Icon className="h-4 w-4" aria-hidden /> {text}
+                    <Icon className="h-4 w-4" aria-hidden /> {t(text)}
                   </button>
                 </li>
               ))}

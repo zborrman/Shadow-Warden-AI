@@ -1,4 +1,5 @@
 'use client'
+import { fmt, useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
@@ -22,6 +23,7 @@ export function CategoriesTab({ store }: { store: Store }) {
   const qc = useQueryClient()
   const tree = useCategories(store.id)
   const flat = flatten(tree.data ?? [])
+  const { t } = useUi()
   const [name, setName] = useState('')
   const [slug, setSlug] = useState('')
   const [parent, setParent] = useState('')
@@ -31,16 +33,16 @@ export function CategoriesTab({ store }: { store: Store }) {
     mutationFn: () => storeApi.createCategory(store.id, {
       name: name.trim(), slug, parent_id: parent, position: flat.length,
     }),
-    onSuccess: () => { setName(''); setSlug(''); refresh(); toast.success('Category added') },
+    onSuccess: () => { setName(''); setSlug(''); refresh(); toast.success(t('Category added')) },
     onError: e => toast.error(errorMessage(e)),
   })
   const remove = useMutation({
     mutationFn: storeApi.deleteCategory,
-    onSuccess: () => { refresh(); toast.success('Category deleted') },
+    onSuccess: () => { refresh(); toast.success(t('Category deleted')) },
     onError: e => toast.error(errorMessage(e)),
   })
 
-  const slugError = slug && !SLUG_RE.test(slug) ? 'Lowercase letters, digits and hyphens.' : undefined
+  const slugError = slug && !SLUG_RE.test(slug) ? t('Lowercase letters, digits and hyphens.') : undefined
   // A parent at depth 4 would put the new category at depth 5, one past the limit.
   const parents = flat.filter(([, d]) => d < MAX_DEPTH - 1)
 
@@ -51,7 +53,7 @@ export function CategoriesTab({ store }: { store: Store }) {
         className="grid gap-4 rounded-xl border border-white/10 bg-dark-800 p-4 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end"
       >
         <TextInput
-          label="Name"
+          label={t('Name')}
           value={name}
           onChange={e => {
             setName(e.target.value)
@@ -60,21 +62,21 @@ export function CategoriesTab({ store }: { store: Store }) {
           maxLength={120}
           required
         />
-        <TextInput label="Slug" value={slug} onChange={e => setSlug(e.target.value.toLowerCase())}
+        <TextInput label={t('Slug')} value={slug} onChange={e => setSlug(e.target.value.toLowerCase())}
                    error={slugError} spellCheck={false} required />
-        <SelectInput label="Parent" value={parent} onChange={e => setParent(e.target.value)}>
-          <option value="">Top level</option>
+        <SelectInput label={t('Parent')} value={parent} onChange={e => setParent(e.target.value)}>
+          <option value="">{t('Top level')}</option>
           {parents.map(([c, d]) => <option key={c.id} value={c.id}>{'— '.repeat(d)}{c.name}</option>)}
         </SelectInput>
         <Button type="submit" disabled={!name.trim() || !slug || Boolean(slugError) || create.isPending}>
-          {create.isPending ? <Loader2 className="animate-spin" /> : <Plus />} Add
+          {create.isPending ? <Loader2 className="animate-spin" /> : <Plus />} {t('Add')}
         </Button>
       </form>
 
-      {tree.isLoading && <p className="text-sm text-slate-500">Loading categories…</p>}
+      {tree.isLoading && <p className="text-sm text-slate-500">{t('Loading categories…')}</p>}
       {tree.isError && <p className="text-sm text-red-400" role="alert">{errorMessage(tree.error)}</p>}
       {tree.data && flat.length === 0 && (
-        <EmptyState title="No categories" body={`Group products into a tree up to ${MAX_DEPTH} levels deep.`} />
+        <EmptyState title={t('No categories')} body={fmt(t('Group products into a tree up to {n} levels deep.'), { n: MAX_DEPTH })} />
       )}
       {flat.length > 0 && (
         <ul className="divide-y divide-white/[0.06] rounded-xl border border-white/10 bg-dark-800">
@@ -86,9 +88,9 @@ export function CategoriesTab({ store }: { store: Store }) {
                 variant="ghost"
                 size="icon-sm"
                 aria-label={`Delete ${c.name}`}
-                title={c.children.length ? 'Delete its subcategories first' : 'Delete'}
+                title={c.children.length ? t('Delete its subcategories first') : t('Delete')}
                 disabled={c.children.length > 0 || remove.isPending}
-                onClick={() => { if (confirm(`Delete category "${c.name}"?`)) remove.mutate(c.id) }}
+                onClick={() => { if (confirm(fmt(t('Delete category "{name}"?'), { name: c.name }))) remove.mutate(c.id) }}
               >
                 <Trash2 />
               </Button>

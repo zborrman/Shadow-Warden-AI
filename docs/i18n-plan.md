@@ -101,6 +101,8 @@ is sent in the chosen language, so the reply comes in it too.
 **Settings (2026-12-03):** `portal/src/lib/i18n/settings.ts`, plus a Language row under
 Preferences; portal dates (`formatWhen`) now follow the chosen language. "DELETE" stays
 English (the server checks it).
-**Not yet translated:** the bodies of the store builder. Those follow screen by screen. Machine-assisted drafts, no
+**Store Builder, part 1 (2026-12-03):** store list, new store, sections, store settings,
+categories and shipping (`portal/src/lib/i18n/store1.ts`).
+**Not yet translated:** products (with labels and the listing check), orders and customers. Those follow screen by screen. Machine-assisted drafts, no
 native-speaker review; `warden/tests/test_portal_ui_i18n.py` keeps all languages on the
 same keys. Legal texts are not translated here.

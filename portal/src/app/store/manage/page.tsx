@@ -1,4 +1,5 @@
 'use client'
+import { fmt, useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
@@ -16,6 +17,7 @@ export default function StoreManagePage() {
   const [selected, setSelected] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const stores = useQuery({ queryKey: ['m2m-stores'], queryFn: storeApi.listStores })
+  const { t } = useUi()
 
   const current = stores.data?.find(s => s.id === selected)
   if (current) {
@@ -33,13 +35,13 @@ export default function StoreManagePage() {
       <div className="mx-auto w-full max-w-4xl p-4 sm:p-6 space-y-6">
         <header className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-slate-100">Your stores</h2>
+            <h2 className="text-base font-bold text-slate-100">{t('Your stores')}</h2>
             <p className="text-sm text-slate-500">
-              A store has its own address, currencies, languages, categories and shipping zones.
+              {t('A store has its own address, currencies, languages, categories and shipping zones.')}
             </p>
           </div>
           {!creating && (
-            <Button onClick={() => setCreating(true)}><Plus /> New store</Button>
+            <Button onClick={() => setCreating(true)}><Plus /> {t('New store')}</Button>
           )}
         </header>
 
@@ -50,15 +52,15 @@ export default function StoreManagePage() {
           />
         )}
 
-        {stores.isLoading && <p className="text-sm text-slate-500">Loading stores…</p>}
+        {stores.isLoading && <p className="text-sm text-slate-500">{t('Loading stores…')}</p>}
         {stores.isError && (
           <p className="text-sm text-red-400" role="alert">{errorMessage(stores.error)}</p>
         )}
         {stores.data && stores.data.length === 0 && !creating && (
           <EmptyState
-            title="No stores yet"
-            body="Create your first store to start adding products."
-            action={<Button onClick={() => setCreating(true)}><Plus /> New store</Button>}
+            title={t('No stores yet')}
+            body={t('Create your first store to start adding products.')}
+            action={<Button onClick={() => setCreating(true)}><Plus /> {t('New store')}</Button>}
           />
         )}
         {stores.data && stores.data.length > 0 && (
@@ -77,7 +79,7 @@ export default function StoreManagePage() {
                     <span className="block truncate font-mono text-xs text-slate-500">/s/{s.slug}</span>
                   </span>
                   <span className={s.active ? 'text-xs text-emerald-400' : 'text-xs text-slate-500'}>
-                    {s.active ? 'Active' : 'Hidden'}
+                    {s.active ? t('Active') : t('Hidden')}
                   </span>
                   <ChevronRight className="h-4 w-4 text-slate-600" />
                 </button>
@@ -99,12 +101,13 @@ function CreateStore({ onCancel, onCreated }: { onCancel: () => void; onCreated:
   const [currencies, setCurrencies] = useState<string[]>([SETTLEMENT_CURRENCY])
   const [defaultCurrency, setDefaultCurrency] = useState(SETTLEMENT_CURRENCY)
   const [locales, setLocales] = useState<string[]>(['en'])
+  const { t } = useUi()
 
   const suggested = name.toLowerCase().normalize('NFKD').replace(/[^\w\s-]/g, '')
     .trim().replace(/[\s_]+/g, '-').replace(/-+/g, '-').slice(0, 40).replace(/^-|-$/g, '')
   const effectiveSlug = slugTouched ? slug : suggested
   const slugError = effectiveSlug && !SLUG_RE.test(effectiveSlug)
-    ? 'Lowercase letters, digits and hyphens; 1–40 characters, not starting or ending with a hyphen.'
+    ? t('Lowercase letters, digits and hyphens; 1–40 characters, not starting or ending with a hyphen.')
     : undefined
 
   const create = useMutation({
@@ -115,7 +118,7 @@ function CreateStore({ onCancel, onCreated }: { onCancel: () => void; onCreated:
     }),
     onSuccess: s => {
       qc.invalidateQueries({ queryKey: ['m2m-stores'] })
-      toast.success('Store created')
+      toast.success(t('Store created'))
       onCreated(s)
     },
     onError: e => toast.error(errorMessage(e)),
@@ -127,45 +130,45 @@ function CreateStore({ onCancel, onCreated }: { onCancel: () => void; onCreated:
       onSubmit={e => { e.preventDefault(); if (valid) create.mutate() }}
       className="rounded-xl border border-white/10 bg-dark-800 p-4 sm:p-6 space-y-5"
     >
-      <h3 className="text-sm font-bold text-slate-100">New store</h3>
+      <h3 className="text-sm font-bold text-slate-100">{t('New store')}</h3>
       <div className="grid gap-4 sm:grid-cols-2">
-        <TextInput label="Name" value={name} onChange={e => setName(e.target.value)} maxLength={120} required autoFocus />
+        <TextInput label={t('Name')} value={name} onChange={e => setName(e.target.value)} maxLength={120} required autoFocus />
         <TextInput
-          label="Address"
+          label={t('Address')}
           value={effectiveSlug}
           onChange={e => { setSlugTouched(true); setSlug(e.target.value.toLowerCase()) }}
-          hint={`Storefront at /s/${effectiveSlug || 'your-store'}. It cannot be changed later.`}
+          hint={fmt(t('Storefront at /s/{slug}. It cannot be changed later.'), { slug: effectiveSlug || t('your-store') })}
           error={slugError}
           spellCheck={false}
           required
         />
       </div>
-      <TextArea label="Description" value={description} onChange={e => setDescription(e.target.value)} maxLength={2000} />
+      <TextArea label={t('Description')} value={description} onChange={e => setDescription(e.target.value)} maxLength={2000} />
       <ChipSet
-        legend="Currencies"
+        legend={t('Currencies')}
         options={CURRENCIES.map(c => ({ value: c, label: c }))}
         value={currencies}
         onChange={setCurrencies}
         locked={[SETTLEMENT_CURRENCY]}
       />
       <p className="-mt-3 text-xs text-slate-500">
-        USD is always on: agent orders settle in it. Each product gets its own price per currency; nothing is converted.
+        {t('USD is always on: agent orders settle in it. Each product gets its own price per currency; nothing is converted.')}
       </p>
       <div className="grid gap-4 sm:grid-cols-2">
-        <SelectInput label="Default currency" value={defaultCurrency} onChange={e => setDefaultCurrency(e.target.value)}>
+        <SelectInput label={t('Default currency')} value={defaultCurrency} onChange={e => setDefaultCurrency(e.target.value)}>
           {currencies.map(c => <option key={c} value={c}>{c}</option>)}
         </SelectInput>
       </div>
       <ChipSet
-        legend="Storefront languages"
+        legend={t('Storefront languages')}
         options={LOCALES.map(l => ({ value: l.code, label: l.label }))}
         value={locales}
         onChange={setLocales}
       />
       <div className="flex justify-end gap-2 pt-1">
-        <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button type="button" variant="ghost" onClick={onCancel}>{t('Cancel')}</Button>
         <Button type="submit" disabled={!valid || create.isPending}>
-          {create.isPending && <Loader2 className="animate-spin" />} Create store
+          {create.isPending && <Loader2 className="animate-spin" />} {t('Create store')}
         </Button>
       </div>
     </form>

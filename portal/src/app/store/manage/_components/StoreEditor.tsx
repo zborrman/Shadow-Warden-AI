@@ -1,4 +1,5 @@
 'use client'
+import { useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
 import { ArrowLeft, FolderTree, Inbox, Package, Settings2, Truck, Users } from 'lucide-react'
 import type { Store } from '@/lib/storeApi'
@@ -29,6 +30,7 @@ const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.El
 
 export function StoreEditor({ store, onBack }: { store: Store; onBack: () => void }) {
   const [tab, setTab] = useState<TabId>('products')
+  const { t } = useUi()
   const title = GROUPS.flatMap(g => g.items).find(i => i.id === tab)?.label
 
   return (
@@ -38,12 +40,12 @@ export function StoreEditor({ store, onBack }: { store: Store; onBack: () => voi
           onClick={onBack}
           className="inline-flex items-center gap-1.5 text-sm text-slate-400 transition-colors hover:text-slate-200"
         >
-          <ArrowLeft className="h-4 w-4" /> All stores
+          <ArrowLeft className="h-4 w-4" /> {t('All stores')}
         </button>
         <span className="font-mono text-xs text-slate-500">/s/{store.slug}</span>
         {!store.active && (
           <span className="rounded-md border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-xs text-amber-300">
-            Hidden from buyers
+            {t('Hidden from buyers')}
           </span>
         )}
       </div>
@@ -51,7 +53,7 @@ export function StoreEditor({ store, onBack }: { store: Store; onBack: () => voi
       <div className="flex flex-col gap-6 md:flex-row">
         <SectionNav label="Store sections" groups={GROUPS} current={tab} onSelect={setTab} />
         <div className="min-w-0 flex-1 space-y-4">
-          <h2 className="text-lg font-semibold text-slate-100">{title}</h2>
+          <h2 className="text-lg font-semibold text-slate-100">{title && t(title)}</h2>
           {tab === 'products'   && <ProductsTab store={store} />}
           {tab === 'orders'     && <OrdersTab store={store} />}
           {tab === 'customers'  && <CustomersTab store={store} />}
