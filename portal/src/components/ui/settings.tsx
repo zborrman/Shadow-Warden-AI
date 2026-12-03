@@ -2,6 +2,7 @@
 // The portal's settings layout: a panel with an uppercase header and labelled
 // rows (label + help on the left, control on the right). Used by Settings and
 // the Store Builder so every configuration screen reads the same way.
+import { useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
 import clsx from 'clsx'
 import { Check, Copy } from 'lucide-react'
@@ -52,10 +53,11 @@ export function Switch({ checked, onChange, label }: { checked: boolean; onChang
 
 export function CopyField({ value, label }: { value: string; label: string }) {
   const [copied, setCopied] = useState(false)
+  const { t } = useUi()
   return (
     <div className="relative">
       <input value={value} readOnly aria-label={label} className="input pr-10 font-mono text-xs opacity-70" />
-      <button type="button" aria-label={`Copy ${label}`}
+      <button type="button" aria-label={`${t('Copy')} ${label}`}
               onClick={() => { navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 1500) }}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200">
         {copied ? <Check className="h-3.5 w-3.5 text-green-400" /> : <Copy className="h-3.5 w-3.5" />}
