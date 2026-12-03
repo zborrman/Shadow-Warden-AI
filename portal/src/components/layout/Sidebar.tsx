@@ -9,7 +9,7 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
   BarChart2, BookOpen, ChevronRight, ClipboardCheck, Code2, ExternalLink, FileSearch, Globe, Key,
-  LogOut, Menu, Moon, Settings, Store, Sun, Tag, X, HeartPulse, MessageCircleQuestion } from 'lucide-react'
+  LogOut, Menu, Moon, Scale, Settings, Store, Sun, Tag, X, HeartPulse, MessageCircleQuestion } from 'lucide-react'
 import { logout } from '@/lib/auth'
 import { useTheme } from '@/components/ui/ThemeProvider'
 import { UI_LANGS, isLang, useUi } from '@/lib/ui-i18n'
@@ -26,6 +26,7 @@ export const QUICK: Item[] = [
   { href: '/preflight/', label: 'Listing Preflight', icon: ClipboardCheck, badge: 'New' },
   { href: '/catalog-check/', label: 'Catalog Check', icon: FileSearch },
   { href: '/account-health/', label: 'Account Health', icon: HeartPulse, badge: 'New' },
+  { href: '/patent/', label: 'US Patents', icon: Scale, badge: 'New' },
   { href: '/assistant/', label: 'Ask the Assistant', icon: MessageCircleQuestion },
   { href: '/dashboard/', label: 'Overview', icon: BarChart2 },
 ]
