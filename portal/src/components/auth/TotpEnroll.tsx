@@ -49,7 +49,7 @@ export function TotpEnroll({ setupSession, step, lead, onDone }: {
           {setup ? (
             <>
               <div className="shrink-0 bg-white p-2 rounded">
-                <QRCodeSVG value={setup.otpauth_uri} size={112} aria-label={t('Scan with an authenticator app')} />
+                <QRCodeSVG value={setup.otpauth_uri} size={112} aria-label={t('QR code for your authenticator app')} />
               </div>
               <div className="flex flex-col gap-1.5 min-w-0">
                 <span className="text-[14px] font-semibold">{t('Scan with an authenticator app')}</span>
