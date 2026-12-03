@@ -61,7 +61,7 @@ export function assistantError(err: Error | undefined): string {
   try {
     const detail = (JSON.parse(err.message) as { detail?: unknown }).detail
     if (detail && typeof detail === 'object' && (detail as { error?: string }).error === 'ai_budget') {
-      return "This month's AI allowance on your plan is used up."
+      return 'This month’s AI allowance on your plan is used up.'
     }
     if (typeof detail === 'string') return detail
   } catch {
