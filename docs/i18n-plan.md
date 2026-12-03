@@ -96,6 +96,7 @@ from English sources and stay English; the downloaded CSV stays English.
 **Assistant (2026-12-03):** from `portal/src/lib/i18n/assistant.ts`; a starter question
 is sent in the chosen language, so the reply comes in it too.
 **Overview (2026-12-03):** `portal/src/lib/i18n/overview.ts`; gateway flag names stay as sent.
-**Not yet translated:** the bodies of the store builder, settings, API keys and SDK. Those follow screen by screen. Machine-assisted drafts, no
+**API Keys (2026-12-03):** `portal/src/lib/i18n/keys.ts`; code samples stay as they are.
+**Not yet translated:** the bodies of the store builder, settings and SDK. Those follow screen by screen. Machine-assisted drafts, no
 native-speaker review; `warden/tests/test_portal_ui_i18n.py` keeps all languages on the
 same keys. Legal texts are not translated here.
