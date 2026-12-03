@@ -9,7 +9,7 @@ deadline, fees, and a first look at whether a product reads on someone else's cl
 | Asked for | Decision | Why |
 |---|---|---|
 | Menu entry + screen | **Ships** at `/patent/`, menu `QUICK`, like Account Health | A new portal screen inside the R8 seller-tools exemption (`CLAUDE.md`, Feature Freeze) |
-| Patent search through the PatentsView API | **Deferred** — the screen links out to Google Patents and USPTO Patent Public Search instead | Feature Freeze: "no new providers or integrations". The brief's endpoint is also gone: PatentsView moved to the USPTO Open Data Portal on 2026-03-20 |
+| Patent search through the PatentsView API | **Approved by the owner on 2026-12-03, waiting for an API key.** Until then the screen links out to Google Patents and USPTO Patent Public Search | The Feature Freeze was lifted for this one integration. PatentsView is offline since 2026-03-20; its successor on the USPTO Open Data Portal answers at `api.uspto.gov/api/v1/patent/applications/search` (401 without a key, probed 2026-12-03). Its docs render only with JavaScript, so field names get verified with a real key before any code ships |
 | AI drafting of a provisional specification and claims | **Deferred** | Legal drafting; SP-06 (risk, never a verdict). If it comes, it goes through `m2m_store/assist.py` (drafts only, plan budget, screening) |
 | DOCX export (37 CFR 1.52 layout) | **Deferred** | New dependency; the screen does not draft a specification |
 | `arch-geo-mcp` MCP server and slash commands | **Not built here** | A separate tool, not part of the seller product; nothing in this repo |

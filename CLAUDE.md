@@ -49,6 +49,14 @@ Exempt: security fixes, work that a numbered phase of the launch programme calls
 for, and repairs to something already shipped. When declining work under this
 rule, name the rule — do not silently narrow the scope.
 
+**USPTO patent-search exemption (owner, 2026-12-03).** The "no new providers or
+integrations" rule is lifted for **one** integration: a read-only search of the USPTO Open
+Data Portal (`api.uspto.gov`) behind the US Patents screen (R8.5e). The key lives on the
+gateway only (`USPTO_ODP_API_KEY`), never in the browser; the call goes through an existing
+router under the seller's portal session. Nothing else is exempted by it. Not built yet:
+the old PatentsView API is offline since 2026-03-20, and the ODP field names cannot be
+verified without a key (a USPTO.gov account with MFA).
+
 **Seller-protection exemption (owner, 2026-11-24).** Phases S0–S5 of
 `docs/seller-protection-programme.md` are exempt, and so is R8 (store CRM, GTIN,
 labels — lifted by the owner on 2026-11-12, recorded here for the first time).
