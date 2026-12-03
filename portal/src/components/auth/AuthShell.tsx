@@ -1,8 +1,10 @@
+'use client'
 // Sign-in, sign-up and password pages share one frame (design: canvas
 // "вход и регистрация", variant 5 "Pulse"): the sales-detector preview on the
 // left, the form on the right. The preview is sample data and says so.
 import type { ReactNode } from 'react'
 import Link from 'next/link'
+import { UI_LANGS, isLang, useUi } from '@/lib/ui-i18n'
 
 const BARS = [58, 70, 80, 62, 48, 32, 24, 20, 28, 44, 64, 82, 90, 84, 76, 80, 86, 92, 98, 90, 74, 60, 42, 30,
   24, 20, 26, 40, 60, 78, 88, 92, 86, 82, 90, 94, 96, 88]
@@ -15,16 +17,17 @@ const FEED = [
 ]
 
 function PulseArt() {
+  const { t } = useUi()
   return (
     <section aria-label="Amazon Sales Detector preview"
              className="hidden lg:flex flex-col gap-8 flex-1 min-w-0 px-16 py-14 border-r border-[#232c38]">
       <div className="flex flex-col gap-3 max-w-[580px]">
         <span className="flex items-center gap-2 font-mono text-[12px] font-medium tracking-[0.12em] uppercase text-[#00c2ff]">
           <span aria-hidden="true" className="w-2 h-2 rounded-full bg-[#3ddc97] shadow-[0_0_0_4px_rgba(61,220,151,.18)]" />
-          Amazon Sales Detector · watching
+          {t('Amazon Sales Detector · watching')}
         </span>
         <h2 className="m-0 text-[44px] leading-[50px] font-semibold tracking-[-0.02em] text-[#e6edf3]">
-          Your store&apos;s pulse, read every hour.
+          {t('Your store’s pulse, read every hour.')}
         </h2>
       </div>
 
@@ -43,14 +46,14 @@ function PulseArt() {
         {FEED.map((f, i) => (
           <li key={f.t} className={`grid grid-cols-[64px_1fr_auto] gap-4 items-center px-4 py-3.5 ${i < FEED.length - 1 ? 'border-b border-[#232c38]' : ''}`}>
             <span className="font-mono text-[12px] text-[#8b98a8]">{f.t}</span>
-            <span className="text-[14px] leading-5 text-[#e6edf3]">{f.text}</span>
+            <span className="text-[14px] leading-5 text-[#e6edf3]">{t(f.text)}</span>
             <span className="font-mono text-[11px] tracking-[0.06em] px-2 py-0.5 rounded-sm" style={{ color: f.fg, background: f.bg }}>{f.tag}</span>
           </li>
         ))}
       </ol>
 
       <p className="mt-auto mb-0 text-[13px] leading-5 text-[#8b98a8]">
-        Sample data. Flags are estimates from the reports you upload, not Amazon&apos;s decision.
+        {t('Sample data. Flags are estimates from the reports you upload, not Amazon’s decision.')}
       </p>
     </section>
   )
@@ -59,15 +62,23 @@ function PulseArt() {
 export function AuthShell({ step, title, lead, children, footer }: {
   step: string; title: string; lead?: ReactNode; children: ReactNode; footer?: ReactNode
 }) {
+  const { lang, t, setLang } = useUi()
   return (
     <div translate="no" className="min-h-screen flex bg-[#07090c] text-[#e6edf3] font-sans">
       <PulseArt />
       <main className="flex-1 lg:flex-none lg:w-[520px] flex flex-col justify-center bg-[#0d1117] px-6 sm:px-10 py-12">
         <div className="w-full max-w-[400px] mx-auto flex flex-col gap-6">
-          <Link href="/" className="flex items-center gap-2.5 no-underline text-[#e6edf3]">
-            <span aria-hidden="true" className="w-[22px] h-[22px] rounded-[3px] bg-[#00c2ff] inline-block" />
-            <span className="font-mono font-bold text-[17px]">Shadow Warden</span>
-          </Link>
+          <div className="flex items-center justify-between gap-3">
+            <Link href="/" className="flex items-center gap-2.5 no-underline text-[#e6edf3]">
+              <span aria-hidden="true" className="w-[22px] h-[22px] rounded-[3px] bg-[#00c2ff] inline-block" />
+              <span className="font-mono font-bold text-[17px]">Shadow Warden</span>
+            </Link>
+            <select value={lang} aria-label={t('Language')}
+                    onChange={e => { if (isLang(e.target.value)) setLang(e.target.value) }}
+                    className="min-h-[36px] px-2 rounded-md border border-[#232c38] bg-[#07090c] text-[13px] text-[#e6edf3] cursor-pointer focus:outline-none focus:border-[#00c2ff]">
+              {UI_LANGS.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
+            </select>
+          </div>
           <div>
             <p className="m-0 mb-1.5 font-mono text-[12px] font-medium tracking-[0.08em] uppercase text-[#8b98a8]">{step}</p>
             <h1 className="m-0 text-[28px] leading-9 font-semibold tracking-[-0.01em]">{title}</h1>
@@ -76,7 +87,7 @@ export function AuthShell({ step, title, lead, children, footer }: {
           {children}
           {footer}
           <p className="m-0 pt-4 border-t border-[#232c38] text-[12px] leading-[18px] text-[#8b98a8]">
-            Shadow Warden never asks for your Amazon password. Your data stays in the EU.
+            {t('Shadow Warden never asks for your Amazon password. Your data stays in the EU.')}
           </p>
         </div>
       </main>

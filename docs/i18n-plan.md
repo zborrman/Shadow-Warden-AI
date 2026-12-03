@@ -85,8 +85,10 @@ A client-side runtime translator, ~240 KB of dictionaries for one tool:
 eleven languages (en, fr, de, es, it, pt, pl, ru, zh, ja, ar; Arabic sets `dir=rtl`):
 menu, section names, breadcrumb, top bar, screen titles, theme and sign-out. A picker
 sits in the sidebar foot; the choice is kept on the device. English is the key, so a
-label without an entry reads in English. **Not yet translated:** the bodies of the
-screens (store builder, catalog check, account health, assistant, settings, API keys,
-login/register). Those follow screen by screen. Machine-assisted drafts, no
+label without an entry reads in English. **Sign-in screens (2026-12-03):** login, sign-up,
+password reset and authenticator setup, from `portal/src/lib/i18n/auth.ts` (one row per
+English string, with its own picker on the page; server error messages stay English).
+**Not yet translated:** the bodies of the store builder, catalog check, account health,
+assistant, settings and API keys. Those follow screen by screen. Machine-assisted drafts, no
 native-speaker review; `warden/tests/test_portal_ui_i18n.py` keeps all languages on the
 same keys. Legal texts are not translated here.

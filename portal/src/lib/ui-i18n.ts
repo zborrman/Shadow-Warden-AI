@@ -4,7 +4,9 @@
 // new label never shows blank. Covers the menu, breadcrumb, top bar and screen
 // titles only - the bodies of the screens are still English. Machine-assisted
 // drafts, no native-speaker review yet. The language is kept on this device.
-import { useCallback, useEffect, useState } from 'react'
+import { Fragment, createElement, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { ROW_LANGS, type Rows } from './i18n/rows'
+import { AUTH_ROWS } from './i18n/auth'
 
 export const UI_LANGS = [
   ['en', 'English'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['it', 'Italiano'],
@@ -76,9 +78,15 @@ const COLS: Record<Exclude<UiLang, 'en'>, string[]> = {
     'جارٍ تحميل مساحة عملك…', 'اللغة', 'المتجر']),
 }
 
-export const CATALOG: Record<string, Partial<Record<UiLang, string>>> = Object.fromEntries(
-  ORDER.map((en, i) => [en, Object.fromEntries(
-    (Object.keys(COLS) as Exclude<UiLang, 'en'>[]).map(l => [l, COLS[l][i]]))]))
+const fromRows = (rows: Rows) => rows.map(([en, ...v]) =>
+  [en, Object.fromEntries(ROW_LANGS.map((l, i) => [l, v[i]]))] as const)
+
+// Screen catalogs (lib/i18n/*.ts) are rows; the chrome above is columns.
+export const CATALOG: Record<string, Partial<Record<UiLang, string>>> = Object.fromEntries([
+  ...ORDER.map((en, i) => [en, Object.fromEntries(
+    (Object.keys(COLS) as Exclude<UiLang, 'en'>[]).map(l => [l, COLS[l][i]]))] as const),
+  ...fromRows(AUTH_ROWS),
+])
 
 export function isLang(v: unknown): v is UiLang {
   return typeof v === 'string' && UI_LANGS.some(([c]) => c === v)
@@ -89,6 +97,14 @@ export function readLang(): UiLang {
 }
 export function translate(lang: UiLang, en: string): string {
   return (lang !== 'en' && CATALOG[en]?.[lang]) || en
+}
+
+/** A translated sentence with {name} slots filled by elements (links, buttons). */
+export function fill(text: string, parts: Record<string, ReactNode>): ReactNode {
+  return createElement(Fragment, null, ...text.split(/(\{\w+\})/).map((seg, i) => {
+    const m = /^\{(\w+)\}$/.exec(seg)
+    return createElement(Fragment, { key: i }, m && m[1] in parts ? parts[m[1]] : seg)
+  }))
 }
 
 /** Current language, a translator, and a setter. Also sets lang/dir on <html>. */
