@@ -16,6 +16,7 @@ import { SDK_ROWS } from './i18n/sdk'
 import { SETTINGS_ROWS } from './i18n/settings'
 import { STORE1_ROWS } from './i18n/store1'
 import { STORE2_ROWS } from './i18n/store2'
+import { STORE3_ROWS } from './i18n/store3'
 
 export const UI_LANGS = [
   ['en', 'English'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['it', 'Italiano'],
@@ -104,6 +105,7 @@ export const CATALOG: Record<string, Partial<Record<UiLang, string>>> = Object.f
   ...fromRows(SETTINGS_ROWS),
   ...fromRows(STORE1_ROWS),
   ...fromRows(STORE2_ROWS),
+  ...fromRows(STORE3_ROWS),
 ])
 
 export function isLang(v: unknown): v is UiLang {

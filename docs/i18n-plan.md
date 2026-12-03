@@ -106,6 +106,11 @@ categories and shipping (`portal/src/lib/i18n/store1.ts`).
 **Store Builder, part 2 (2026-12-03):** products, photos, GPSR fields, the listing check and
 labels (`portal/src/lib/i18n/store2.ts`); unit names in the unit picker, barcodes and the
 server's claim basis stay English.
-**Not yet translated:** orders, customers and the customer journal. Those follow screen by screen. Machine-assisted drafts, no
+**Store Builder, part 3 (2026-12-03):** order requests, customers and the journal
+(`portal/src/lib/i18n/store3.ts`). Every money sentence keeps "this platform does not process
+or hold payments", and drafts are still sent from the seller's own email (SP-03).
+All signed-in portal screens now have their own text in the eleven languages. Still English:
+server error and claim-basis text, barcode errors, unit names in the unit picker, and
+the labels/CSV files the portal generates. Those follow screen by screen. Machine-assisted drafts, no
 native-speaker review; `warden/tests/test_portal_ui_i18n.py` keeps all languages on the
 same keys. Legal texts are not translated here.
