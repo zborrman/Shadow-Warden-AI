@@ -78,3 +78,15 @@ A client-side runtime translator, ~240 KB of dictionaries for one tool:
   `dir="rtl"` and the mirrored rules live in `site/src/styles/global.css`, because
   `shell.css` is a byte copy shared with the portal.
 - Who reviews translations of claims and legal pages.
+
+## Portal chrome (2026-12-02, owner request)
+
+`portal/src/lib/ui-i18n.ts` translates the signed-in portal's frame into the same
+eleven languages (en, fr, de, es, it, pt, pl, ru, zh, ja, ar; Arabic sets `dir=rtl`):
+menu, section names, breadcrumb, top bar, screen titles, theme and sign-out. A picker
+sits in the sidebar foot; the choice is kept on the device. English is the key, so a
+label without an entry reads in English. **Not yet translated:** the bodies of the
+screens (store builder, catalog check, account health, assistant, settings, API keys,
+login/register). Those follow screen by screen. Machine-assisted drafts, no
+native-speaker review; `warden/tests/test_portal_ui_i18n.py` keeps all languages on the
+same keys. Legal texts are not translated here.
