@@ -1,4 +1,5 @@
 'use client'
+import { mailtoHref } from '@/lib/mailto'
 import { fmt, useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -104,7 +105,7 @@ function Entry({ entry: e, storeId, customerId, email, onChange }: {
   }
 
   const draft = e.status === 'DRAFT'
-  const mailto = `mailto:${email}?subject=${encodeURIComponent(e.subject)}&body=${encodeURIComponent(e.body)}`
+  const mailto = mailtoHref(email, { subject: e.subject, body: e.body })
   return (
     <li className="rounded-lg border border-white/10 p-3 text-sm">
       <div className="mb-1 flex items-center gap-2 text-xs text-slate-400">
