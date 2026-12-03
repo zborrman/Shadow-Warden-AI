@@ -8,6 +8,7 @@ import { Fragment, createElement, useCallback, useEffect, useState, type ReactNo
 import { ROW_LANGS, type Rows } from './i18n/rows'
 import { AUTH_ROWS } from './i18n/auth'
 import { HEALTH_ROWS } from './i18n/health'
+import { CATALOG_ROWS } from './i18n/catalog'
 
 export const UI_LANGS = [
   ['en', 'English'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['it', 'Italiano'],
@@ -88,6 +89,7 @@ export const CATALOG: Record<string, Partial<Record<UiLang, string>>> = Object.f
     (Object.keys(COLS) as Exclude<UiLang, 'en'>[]).map(l => [l, COLS[l][i]]))] as const),
   ...fromRows(AUTH_ROWS),
   ...fromRows(HEALTH_ROWS),
+  ...fromRows(CATALOG_ROWS),
 ])
 
 export function isLang(v: unknown): v is UiLang {

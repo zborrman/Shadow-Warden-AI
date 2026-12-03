@@ -90,7 +90,9 @@ password reset and authenticator setup, from `portal/src/lib/i18n/auth.ts` (one 
 English string, with its own picker on the page; server error messages stay English).
 **Account Health (2026-12-03):** the calculator, from
 `portal/src/lib/i18n/health.ts`; the Seller Central menu path stays in English.
-**Not yet translated:** the bodies of the store builder, catalog check, assistant,
-settings and API keys. Those follow screen by screen. Machine-assisted drafts, no
+**Catalog Check (2026-12-03):** from `portal/src/lib/i18n/catalog.ts`; counts read
+"Label: {n}" so no plural forms are needed. The claim basis and barcode errors come
+from English sources and stay English; the downloaded CSV stays English.
+**Not yet translated:** the bodies of the store builder, assistant, settings and API keys. Those follow screen by screen. Machine-assisted drafts, no
 native-speaker review; `warden/tests/test_portal_ui_i18n.py` keeps all languages on the
 same keys. Legal texts are not translated here.

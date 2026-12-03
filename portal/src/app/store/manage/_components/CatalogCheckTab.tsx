@@ -9,9 +9,19 @@ import { Button } from '@/components/ui'
 import { Panel } from '@/components/ui/settings'
 import { checkGtin } from '@/lib/gtin'
 import { errorMessage, storeApi } from '@/lib/storeApi'
+import { fill, fmt, translate, useUi, type UiLang } from '@/lib/ui-i18n'
 
 type Row = Record<string, string>
-type Issue = { sku: string; name: string; kind: string; detail: string }
+type Lint = { term: string; field: string; basis: string; suggestion: string }
+type Issue = { sku: string; name: string; kind: string; detail: string; lint?: Lint }
+
+/** The finding in words. The CSV keeps English (lang 'en'); the screen uses the chosen language. */
+function describe(lang: UiLang, l: Lint): string {
+  const t = (s: string) => translate(lang, s)
+  const head = fmt(t(l.field === 'description' ? '"{term}" in the description — {basis}' : '"{term}" in the name — {basis}'),
+    { term: l.term, basis: l.basis })
+  return l.suggestion ? `${head} ${fmt(t('Try "{suggestion}".'), { suggestion: l.suggestion })}` : head
+}
 
 /** Tab- or comma-separated text into rows keyed by lower-case header. Handles quoted fields. */
 export function parseTable(text: string): Row[] {
@@ -55,13 +65,14 @@ export function CatalogCheckTab() {
   const [rows, setRows] = useState(0)
   const [issues, setIssues] = useState<Issue[] | null>(null)
   const [error, setError] = useState('')
+  const { lang, t } = useUi()
 
   async function run(f: File) {
     setFile(f.name); setBusy(true); setError(''); setIssues(null)
     try {
       const data = parseTable(await f.text())
-      if (data.length === 0) throw new Error('No rows found. Upload a tab- or comma-separated export with a header row.')
-      if (data.length > 2000) throw new Error('Up to 2,000 rows at a time. Split the file and check each part.')
+      if (data.length === 0) throw new Error(t('No rows found. Upload a tab- or comma-separated export with a header row.'))
+      if (data.length > 2000) throw new Error(t('Up to 2,000 rows at a time. Split the file and check each part.'))
       setRows(data.length)
       const found: Issue[] = []
       const items = data.map(r => ({
@@ -77,8 +88,7 @@ export function CatalogCheckTab() {
       })
       const lint = await storeApi.lintListings(items.map(i => ({ name: i.name.slice(0, 500), description: i.description.slice(0, 8000) })))
       lint.forEach((row, i) => row.forEach(f => found.push({
-        sku: items[i].sku, name: items[i].name, kind: 'Claim',
-        detail: `"${f.term}" in the ${f.field} — ${f.basis}${f.suggestion ? ` Try "${f.suggestion}".` : ''}`,
+        sku: items[i].sku, name: items[i].name, kind: 'Claim', detail: describe('en', f), lint: f,
       })))
       setIssues(found)
     } catch (e) {
@@ -98,43 +108,42 @@ export function CatalogCheckTab() {
   const affected = new Set(issues?.map(i => i.sku || i.name)).size
   return (
     <div className="space-y-5">
-      <Panel title="Catalog check">
+      <Panel title={t('Catalog check')}>
         <div className="space-y-3 px-5 py-4 text-sm text-slate-300">
           <p>
-            Upload your listings export: in Seller Central, <b>Reports → Inventory Reports → Active Listings Report</b>,
-            or a product CSV from Shopify or your shop. We check barcodes (GS1 check digit) and flag claims in titles and
-            descriptions that need proof or a registration.
+            {fill(t('Upload your listings export: in Seller Central, {path}, or a product CSV from Shopify or your shop. We check barcodes (GS1 check digit) and flag claims in titles and descriptions that need proof or a registration.'),
+              { path: <b>Reports → Inventory Reports → Active Listings Report</b> })}
           </p>
           <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-white/15 px-4 py-2 text-sm text-slate-100 hover:border-white/30">
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" aria-hidden />}
-            {file || 'Choose a .txt, .tsv or .csv file'}
+            {file || t('Choose a .txt, .tsv or .csv file')}
             <input type="file" accept=".txt,.tsv,.csv,text/plain,text/csv" className="sr-only" disabled={busy}
                    onChange={e => { const f = e.target.files?.[0]; if (f) run(f) }} />
           </label>
           <p className="text-xs text-slate-500">
-            The file is read in your browser; only titles and descriptions are sent to the text check. Not checked here:
-            FNSKU labels, images, and EU product-safety details, which this export does not contain.
+            {t('The file is read in your browser; only titles and descriptions are sent to the text check. Not checked here: FNSKU labels, images, and EU product-safety details, which this export does not contain.')}
           </p>
           {error && <p className="text-sm text-red-400" role="alert">{error}</p>}
         </div>
       </Panel>
 
       {issues && (
-        <Panel title="Result">
+        <Panel title={t('Result')}>
           <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
             <p className={`text-sm ${issues.length ? 'text-amber-200' : 'text-emerald-300'}`} role="status">
-              {rows} {rows === 1 ? 'product' : 'products'} checked ·{' '}
-              {issues.length ? `${issues.length} issues in ${affected} ${affected === 1 ? 'product' : 'products'}` : 'no issues found'}
+              {fmt(t('Products checked: {n}'), { n: rows.toLocaleString(lang) })} ·{' '}
+              {issues.length ? fmt(t('Issues: {n}, in products: {m}'), { n: issues.length.toLocaleString(lang), m: affected.toLocaleString(lang) })
+                : t('No issues found')}
             </p>
-            {issues.length > 0 && <Button size="sm" variant="outline" onClick={download}><FileDown /> Download CSV</Button>}
+            {issues.length > 0 && <Button size="sm" variant="outline" onClick={download}><FileDown /> {t('Download CSV')}</Button>}
           </div>
           {issues.length > 0 && (
             <ul className="divide-y divide-white/[0.06]">
               {issues.slice(0, 200).map((i, n) => (
                 <li key={n} className="px-5 py-3 text-sm">
-                  <p className="text-slate-100"><span className="mr-2 rounded bg-white/10 px-1.5 py-0.5 text-[11px]">{i.kind}</span>
+                  <p className="text-slate-100"><span className="mr-2 rounded bg-white/10 px-1.5 py-0.5 text-[11px]">{t(i.kind)}</span>
                     {i.name || i.sku}{i.sku && i.name ? <span className="text-slate-500"> · {i.sku}</span> : null}</p>
-                  <p className="mt-1 text-xs text-slate-400">{i.detail}</p>
+                  <p className="mt-1 text-xs text-slate-400">{i.lint ? describe(lang, i.lint) : i.detail}</p>
                 </li>
               ))}
             </ul>
