@@ -1,4 +1,5 @@
 'use client'
+import { fill, fmt, useUi } from '@/lib/ui-i18n'
 // SDK & API — how to call the gateway with a key from API Keys. Only what a
 // portal key can do today and what the published SDKs actually expose
 // (sdk/python, sdk/typescript): /filter, /filter/batch, /health. Colours come
@@ -64,29 +65,31 @@ const METHOD_CLS: Record<string, string> = {
 
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [done, setDone] = useState(false)
+  const { t } = useUi()
   return (
     <button type="button" aria-label={label}
             onClick={() => navigator.clipboard.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1600) })}
             className="inline-flex min-h-[30px] items-center gap-1.5 rounded-md border border-[rgba(255,255,255,0.16)] px-2.5 text-xs font-semibold text-[#cbd5e1] transition-colors hover:border-[rgba(255,255,255,0.32)] hover:text-[#f8fafc]">
       {done ? <Check className="h-3.5 w-3.5 text-[#6ee7b7]" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
-      {done ? 'Copied' : 'Copy'}
+      {done ? t('Copied') : t('Copy')}
     </button>
   )
 }
 
 export default function SDKPage() {
   const [tab, setTab] = useState(TABS[0].id)
-  const ex = TABS.find(t => t.id === tab)!
+  const ex = TABS.find(x => x.id === tab)!
+  const { t } = useUi()
 
   return (
     <>
       <TopBar title="SDK & API" />
       <div className="mx-auto w-full max-w-[960px] space-y-8 px-[clamp(16px,3vw,40px)] py-8">
         <header className="space-y-2">
-          <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.09em] text-[var(--ink-4)]">Develop</p>
-          <h2 className="text-[28px] font-bold leading-tight tracking-[-0.02em] text-[var(--ink-1)]">SDK &amp; API</h2>
+          <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.09em] text-[var(--ink-4)]">{t('Develop')}</p>
+          <h2 className="text-[28px] font-bold leading-tight tracking-[-0.02em] text-[var(--ink-1)]">{t('SDK & API')}</h2>
           <p className="max-w-[62ch] text-[15px] leading-relaxed text-[var(--ink-3)]">
-            Screen text through the same filter the workspace uses: a key from API Keys, one call, a verdict back.
+            {t('Screen text through the same filter the workspace uses: a key from API Keys, one call, a verdict back.')}
           </p>
         </header>
 
@@ -101,8 +104,8 @@ export default function SDKPage() {
             const body = (
               <>
                 <span>
-                  <span className="block text-sm font-semibold text-[var(--ink-1)]">{l.label}</span>
-                  <span className="mt-0.5 block text-[13px] text-[var(--ink-4)]">{l.note}</span>
+                  <span className="block text-sm font-semibold text-[var(--ink-1)]">{t(l.label)}</span>
+                  <span className="mt-0.5 block text-[13px] text-[var(--ink-4)]">{t(l.note)}</span>
                 </span>
                 <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--acc-blue)]" aria-hidden />
               </>
@@ -114,30 +117,30 @@ export default function SDKPage() {
         </div>
 
         <section aria-labelledby="examples" className="overflow-hidden rounded-xl border border-[var(--sw-border-strong)] bg-[var(--sw-surf-1)] shadow-[var(--sw-shadow-sm)]">
-          <h3 id="examples" className="sr-only">Examples</h3>
-          <div role="tablist" aria-label="Language" className="flex gap-1 border-b border-[var(--sw-border)] px-3">
-            {TABS.map(t => (
-              <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}
+          <h3 id="examples" className="sr-only">{t('Examples')}</h3>
+          <div role="tablist" aria-label={t('Language')} className="flex gap-1 border-b border-[var(--sw-border)] px-3">
+            {TABS.map(x => (
+              <button key={x.id} type="button" role="tab" aria-selected={tab === x.id} onClick={() => setTab(x.id)}
                       className={`-mb-px min-h-[44px] border-b-2 px-3 text-[13px] font-semibold transition-colors ${
-                        tab === t.id ? 'border-[var(--acc-blue)] text-[var(--acc-blue)]' : 'border-transparent text-[var(--ink-4)] hover:text-[var(--ink-1)]'}`}>
-                {t.label}
+                        tab === x.id ? 'border-[var(--acc-blue)] text-[var(--acc-blue)]' : 'border-transparent text-[var(--ink-4)] hover:text-[var(--ink-1)]'}`}>
+                {x.label}
               </button>
             ))}
           </div>
           <div className="space-y-4 p-5" role="tabpanel">
             <div>
-              <p className="mb-2 font-mono text-[11px] font-semibold uppercase tracking-[0.09em] text-[var(--ink-4)]">Install</p>
+              <p className="mb-2 font-mono text-[11px] font-semibold uppercase tracking-[0.09em] text-[var(--ink-4)]">{t('Install')}</p>
               <div className="flex items-center justify-between gap-3 rounded-lg bg-[#0b1220] px-4 py-2.5">
                 <code className="overflow-x-auto whitespace-nowrap font-mono text-[13px] text-[#a5f3c4]">{ex.install}</code>
-                <CopyButton text={ex.install} label="Copy install command" />
+                <CopyButton text={ex.install} label={t('Copy install command')} />
               </div>
             </div>
             <div>
-              <p className="mb-2 font-mono text-[11px] font-semibold uppercase tracking-[0.09em] text-[var(--ink-4)]">Example</p>
+              <p className="mb-2 font-mono text-[11px] font-semibold uppercase tracking-[0.09em] text-[var(--ink-4)]">{t('Example')}</p>
               <div className="overflow-hidden rounded-lg bg-[#0b1220]">
                 <div className="flex items-center justify-between border-b border-[rgba(255,255,255,0.1)] px-4 py-2">
                   <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-[#94a3b8]">{ex.label}</span>
-                  <CopyButton text={ex.code} label={`Copy ${ex.label} example`} />
+                  <CopyButton text={ex.code} label={fmt(t('Copy {name} example'), { name: ex.label })} />
                 </div>
                 <pre className="overflow-x-auto px-4 py-4 font-mono text-[12.5px] leading-relaxed text-[#e2e8f0]">{ex.code}</pre>
               </div>
@@ -146,13 +149,13 @@ export default function SDKPage() {
         </section>
 
         <section aria-labelledby="endpoints" className="space-y-3">
-          <h3 id="endpoints" className="text-lg font-bold text-[var(--ink-1)]">Endpoints</h3>
+          <h3 id="endpoints" className="text-lg font-bold text-[var(--ink-1)]">{t('Endpoints')}</h3>
           <div className="overflow-hidden rounded-xl border border-[var(--sw-border-strong)] bg-[var(--sw-surf-1)]">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-[var(--sw-border)] text-left">
                   {['Method', 'Path', 'What it does', 'Key'].map(h => (
-                    <th key={h} scope="col" className="px-4 py-2.5 font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-4)]">{h}</th>
+                    <th key={h} scope="col" className="px-4 py-2.5 font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-4)]">{t(h)}</th>
                   ))}
                 </tr>
               </thead>
@@ -161,16 +164,19 @@ export default function SDKPage() {
                   <tr key={`${e.method} ${e.path}`} className="border-b border-[var(--sw-border)] last:border-0">
                     <td className="px-4 py-3"><span className={`rounded px-2 py-0.5 font-mono text-[11px] font-bold ${METHOD_CLS[e.method]}`}>{e.method}</span></td>
                     <td className="px-4 py-3 font-mono text-[13px] text-[var(--ink-1)]">{e.path}</td>
-                    <td className="px-4 py-3 text-[13px] text-[var(--ink-3)]">{e.desc}</td>
-                    <td className="px-4 py-3 text-[13px] text-[var(--ink-3)]">{e.auth ? 'X-API-Key' : 'None'}</td>
+                    <td className="px-4 py-3 text-[13px] text-[var(--ink-3)]">{t(e.desc)}</td>
+                    <td className="px-4 py-3 text-[13px] text-[var(--ink-3)]">{e.auth ? 'X-API-Key' : t('None')}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
           <p className="text-[13px] text-[var(--ink-4)]">
-            Base URL <code className="font-mono text-[var(--ink-1)]">{BASE_URL}</code>. Every call except <code className="font-mono">/health</code> needs
-            an <code className="font-mono">X-API-Key</code> header; the key decides the account, so never send a tenant in the body.
+            {fill(t('Base URL {url}. Every call except {health} needs an {header} header; the key decides the account, so never send a tenant in the body.'), {
+              url: <code className="font-mono text-[var(--ink-1)]">{BASE_URL}</code>,
+              health: <code className="font-mono">/health</code>,
+              header: <code className="font-mono">X-API-Key</code>,
+            })}
           </p>
         </section>
       </div>
