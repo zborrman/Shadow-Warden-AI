@@ -85,8 +85,32 @@ A client-side runtime translator, ~240 KB of dictionaries for one tool:
 eleven languages (en, fr, de, es, it, pt, pl, ru, zh, ja, ar; Arabic sets `dir=rtl`):
 menu, section names, breadcrumb, top bar, screen titles, theme and sign-out. A picker
 sits in the sidebar foot; the choice is kept on the device. English is the key, so a
-label without an entry reads in English. **Not yet translated:** the bodies of the
-screens (store builder, catalog check, account health, assistant, settings, API keys,
-login/register). Those follow screen by screen. Machine-assisted drafts, no
+label without an entry reads in English. **Sign-in screens (2026-12-03):** login, sign-up,
+password reset and authenticator setup, from `portal/src/lib/i18n/auth.ts` (one row per
+English string, with its own picker on the page; server error messages stay English).
+**Account Health (2026-12-03):** the calculator, from
+`portal/src/lib/i18n/health.ts`; the Seller Central menu path stays in English.
+**Catalog Check (2026-12-03):** from `portal/src/lib/i18n/catalog.ts`; counts read
+"Label: {n}" so no plural forms are needed. The claim basis and barcode errors come
+from English sources and stay English; the downloaded CSV stays English.
+**Assistant (2026-12-03):** from `portal/src/lib/i18n/assistant.ts`; a starter question
+is sent in the chosen language, so the reply comes in it too.
+**Overview (2026-12-03):** `portal/src/lib/i18n/overview.ts`; gateway flag names stay as sent.
+**API Keys (2026-12-03):** `portal/src/lib/i18n/keys.ts`; code samples stay as they are.
+**SDK & API (2026-12-03):** `portal/src/lib/i18n/sdk.ts`; code, paths and headers stay as they are.
+**Settings (2026-12-03):** `portal/src/lib/i18n/settings.ts`, plus a Language row under
+Preferences; portal dates (`formatWhen`) now follow the chosen language. "DELETE" stays
+English (the server checks it).
+**Store Builder, part 1 (2026-12-03):** store list, new store, sections, store settings,
+categories and shipping (`portal/src/lib/i18n/store1.ts`).
+**Store Builder, part 2 (2026-12-03):** products, photos, GPSR fields, the listing check and
+labels (`portal/src/lib/i18n/store2.ts`); unit names in the unit picker, barcodes and the
+server's claim basis stay English.
+**Store Builder, part 3 (2026-12-03):** order requests, customers and the journal
+(`portal/src/lib/i18n/store3.ts`). Every money sentence keeps "this platform does not process
+or hold payments", and drafts are still sent from the seller's own email (SP-03).
+All signed-in portal screens now have their own text in the eleven languages. Still English:
+server error and claim-basis text, barcode errors, unit names in the unit picker, and
+the labels/CSV files the portal generates. Those follow screen by screen. Machine-assisted drafts, no
 native-speaker review; `warden/tests/test_portal_ui_i18n.py` keeps all languages on the
 same keys. Legal texts are not translated here.

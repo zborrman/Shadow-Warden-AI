@@ -1,4 +1,5 @@
 'use client'
+import { fill, fmt, useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
@@ -17,6 +18,7 @@ interface ApiKey {
 
 // ── Copy button ───────────────────────────────────────────────────────────────
 function CopyButton({ text }: { text: string }) {
+  const { t } = useUi()
   const [copied, setCopied] = useState(false)
   function copy() {
     navigator.clipboard.writeText(text)
@@ -26,7 +28,7 @@ function CopyButton({ text }: { text: string }) {
   return (
     <button onClick={copy} className="btn-secondary px-3 py-1.5 text-xs">
       {copied ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Copy className="w-3.5 h-3.5" />}
-      {copied ? 'Copied' : 'Copy'}
+      {copied ? t('Copied') : t('Copy')}
     </button>
   )
 }
@@ -42,6 +44,7 @@ function CreateKeyModal({ onClose, onCreated }: {
   onClose: () => void
   onCreated: (key: string) => void
 }) {
+  const { t } = useUi()
   const qc = useQueryClient()
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<z.input<typeof schema>, unknown, Form>({
     resolver: zodResolver(schema),
@@ -59,31 +62,31 @@ function CreateKeyModal({ onClose, onCreated }: {
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
       <div className="card w-full max-w-md p-6">
         <div className="flex items-center justify-between mb-5">
-          <h2 className="font-semibold text-white">Create API Key</h2>
+          <h2 className="font-semibold text-white">{t('Create API Key')}</h2>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-200"><X className="w-5 h-5" /></button>
         </div>
         <form onSubmit={handleSubmit(d => mut.mutateAsync(d))} className="space-y-4">
           <div>
-            <label className="label">Label</label>
-            <input {...register('label')} className="input" placeholder="Production, Staging…" />
+            <label className="label">{t('Label')}</label>
+            <input {...register('label')} className="input" placeholder={t('Production, Staging…')} />
             {errors.label && <p className="text-red-400 text-xs mt-1">{errors.label.message}</p>}
           </div>
           <div>
-            <label className="label">Rate limit <span className="text-slate-500 font-normal">(req/min)</span></label>
+            <label className="label">{t('Rate limit')} <span className="text-slate-500 font-normal">{t('(req/min)')}</span></label>
             <input {...register('rate_limit')} type="number" className="input" />
             {errors.rate_limit && <p className="text-red-400 text-xs mt-1">{errors.rate_limit.message}</p>}
           </div>
           {mut.isError && (
             <p className="text-red-400 text-sm flex items-center gap-1">
-              <AlertTriangle className="w-4 h-4" /> Failed to create key.
+              <AlertTriangle className="w-4 h-4" /> {t('Failed to create key.')}
             </p>
           )}
           <div className="flex gap-3 pt-1">
-            <button type="button" onClick={onClose} className="btn-secondary flex-1">Cancel</button>
+            <button type="button" onClick={onClose} className="btn-secondary flex-1">{t('Cancel')}</button>
             <button type="submit" disabled={isSubmitting || mut.isPending} className="btn-primary flex-1">
               {(isSubmitting || mut.isPending)
                 ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                : 'Create Key'}
+                : t('Create Key')}
             </button>
           </div>
         </form>
@@ -94,6 +97,7 @@ function CreateKeyModal({ onClose, onCreated }: {
 
 // ── New key reveal modal ──────────────────────────────────────────────────────
 function RevealModal({ apiKey, onClose }: { apiKey: string; onClose: () => void }) {
+  const { t } = useUi()
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
       <div className="card w-full max-w-md p-6">
@@ -102,8 +106,8 @@ function RevealModal({ apiKey, onClose }: { apiKey: string; onClose: () => void 
             <Key className="w-5 h-5 text-green-400" />
           </div>
           <div>
-            <h2 className="font-semibold text-white">API Key Created</h2>
-            <p className="text-xs text-slate-400">Save this now — it will only be shown once</p>
+            <h2 className="font-semibold text-white">{t('API Key Created')}</h2>
+            <p className="text-xs text-slate-400">{t('Save this now — it will only be shown once')}</p>
           </div>
         </div>
         <div className="bg-dark-900 border border-white/10 rounded-xl p-4 font-mono text-sm text-brand-400 break-all mb-4">
@@ -111,7 +115,7 @@ function RevealModal({ apiKey, onClose }: { apiKey: string; onClose: () => void 
         </div>
         <div className="flex gap-3">
           <CopyButton text={apiKey} />
-          <button onClick={onClose} className="btn-primary flex-1">I've saved it</button>
+          <button onClick={onClose} className="btn-primary flex-1">{t('I’ve saved it')}</button>
         </div>
       </div>
     </div>
@@ -120,6 +124,7 @@ function RevealModal({ apiKey, onClose }: { apiKey: string; onClose: () => void 
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 export default function ApiKeysPage() {
+  const { t, lang } = useUi()
   const qc = useQueryClient()
   const [showCreate, setShowCreate] = useState(false)
   const [newKey, setNewKey]         = useState<string | null>(null)
@@ -143,11 +148,12 @@ export default function ApiKeysPage() {
         <div className="flex items-center justify-between">
           <div>
             <p className="text-slate-400 text-sm">
-              Use these keys in the <code className="text-brand-400 bg-brand-400/10 px-1 rounded">X-API-Key</code> header to authenticate requests.
+              {fill(t('Use these keys in the {header} header to authenticate requests.'),
+                { header: <code className="text-brand-400 bg-brand-400/10 px-1 rounded">X-API-Key</code> })}
             </p>
           </div>
           <button onClick={() => setShowCreate(true)} className="btn-primary shrink-0">
-            <Plus className="w-4 h-4" /> New Key
+            <Plus className="w-4 h-4" /> {t('New Key')}
           </button>
         </div>
 
@@ -160,20 +166,20 @@ export default function ApiKeysPage() {
           ) : keys.length === 0 ? (
             <div className="py-16 text-center">
               <Key className="w-10 h-10 text-slate-600 mx-auto mb-3" />
-              <p className="text-slate-400">No API keys yet</p>
+              <p className="text-slate-400">{t('No API keys yet')}</p>
               <button onClick={() => setShowCreate(true)} className="btn-primary mt-4 mx-auto">
-                <Plus className="w-4 h-4" /> Create your first key
+                <Plus className="w-4 h-4" /> {t('Create your first key')}
               </button>
             </div>
           ) : (
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-white/[0.06] text-xs text-slate-500 uppercase tracking-wider">
-                  <th className="text-left px-5 py-3">Label</th>
-                  <th className="text-left px-5 py-3">Key</th>
-                  <th className="text-left px-5 py-3">Rate limit</th>
-                  <th className="text-left px-5 py-3">Status</th>
-                  <th className="text-left px-5 py-3">Created</th>
+                  <th className="text-left px-5 py-3">{t('Label')}</th>
+                  <th className="text-left px-5 py-3">{t('Key')}</th>
+                  <th className="text-left px-5 py-3">{t('Rate limit')}</th>
+                  <th className="text-left px-5 py-3">{t('Status')}</th>
+                  <th className="text-left px-5 py-3">{t('Created')}</th>
                   <th className="px-5 py-3" />
                 </tr>
               </thead>
@@ -182,26 +188,26 @@ export default function ApiKeysPage() {
                   <tr key={k.id} className="border-b border-white/[0.04] last:border-0 hover:bg-white/[0.02] transition-colors">
                     <td className="px-5 py-3.5 font-medium text-white">{k.label}</td>
                     <td className="px-5 py-3.5 font-mono text-brand-400 text-xs">{k.key_prefix}</td>
-                    <td className="px-5 py-3.5 text-slate-300">{k.rate_limit} req/min</td>
+                    <td className="px-5 py-3.5 text-slate-300">{fmt(t('{n} req/min'), { n: k.rate_limit })}</td>
                     <td className="px-5 py-3.5">
                       {k.active
-                        ? <span className="badge-active">Active</span>
-                        : <span className="badge-revoked">Revoked</span>}
+                        ? <span className="badge-active">{t('Active')}</span>
+                        : <span className="badge-revoked">{t('Revoked')}</span>}
                     </td>
                     <td className="px-5 py-3.5 text-slate-400">
-                      {new Date(k.created_at).toLocaleDateString()}
+                      {new Date(k.created_at).toLocaleDateString(lang)}
                     </td>
                     <td className="px-5 py-3.5 text-right">
                       {k.active && (
                         <button
                           onClick={() => {
-                            if (confirm(`Revoke key "${k.label}"? This cannot be undone.`))
+                            if (confirm(fmt(t('Revoke key "{label}"? This cannot be undone.'), { label: k.label })))
                               revokeMut.mutate(k.id)
                           }}
                           className="btn-danger"
                           disabled={revokeMut.isPending}
                         >
-                          <Trash2 className="w-3.5 h-3.5" /> Revoke
+                          <Trash2 className="w-3.5 h-3.5" /> {t('Revoke')}
                         </button>
                       )}
                     </td>
@@ -214,7 +220,7 @@ export default function ApiKeysPage() {
 
         {/* Usage code example */}
         <div className="card p-5">
-          <h3 className="text-sm font-semibold text-white mb-3">Quick start</h3>
+          <h3 className="text-sm font-semibold text-white mb-3">{t('Quick start')}</h3>
           <pre className="bg-dark-900 rounded-xl p-4 text-xs text-slate-300 overflow-x-auto">
 {`curl -X POST https://api.shadow-warden-ai.com/filter \\
   -H "Content-Type: application/json" \\

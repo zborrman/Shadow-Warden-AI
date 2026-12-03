@@ -1,5 +1,6 @@
 'use client'
 import { mailtoHref } from '@/lib/mailto'
+import { fmt, readLang, useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
@@ -44,15 +45,15 @@ const ACTION: Partial<Record<OrderRequestStatus, string>> = {
 }
 
 // Neither move can be undone, and the buyer sees the result at once.
-function confirmText(next: OrderRequestStatus, o: SellerOrderRequest): string | null {
+function confirmText(next: OrderRequestStatus, o: SellerOrderRequest, t: (s: string) => string): string | null {
   const total = formatMoney(o.total_minor, o.currency)
   if (next === 'PAID') {
-    return `Mark this order as paid? Do this only once ${total} has reached you. The buyer will see it as confirmed by you, and it cannot be undone.`
+    return fmt(t('Mark this order as paid? Do this only once {total} has reached you. The buyer will see it as confirmed by you, and it cannot be undone.'), { total })
   }
   if (next === 'CANCELLED') {
     return o.status === 'PAID'
-      ? `Cancel this paid order? The items go back into stock and the buyer is told. Refunding ${total} is up to you: this platform does not hold the payment. This cannot be undone.`
-      : 'Cancel this order? The items go back into stock and the buyer is told. This cannot be undone.'
+      ? fmt(t('Cancel this paid order? The items go back into stock and the buyer is told. Refunding {total} is up to you: this platform does not hold the payment. This cannot be undone.'), { total })
+      : t('Cancel this order? The items go back into stock and the buyer is told. This cannot be undone.')
   }
   return null
 }
@@ -69,10 +70,11 @@ const FILTERS: { value: '' | OrderRequestStatus; label: string }[] = [
 const when = (iso: string) => {
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? iso
-    : new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(d)
+    : new Intl.DateTimeFormat(readLang() === 'en' ? 'en-GB' : readLang(), { dateStyle: 'medium', timeStyle: 'short' }).format(d)
 }
 
 export function OrdersTab({ store }: { store: Store }) {
+  const { t, lang } = useUi()
   const [status, setStatus] = useState<'' | OrderRequestStatus>('')
   const orders = useQuery({
     queryKey: ['m2m-order-requests', store.id, status],
@@ -86,7 +88,7 @@ export function OrdersTab({ store }: { store: Store }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <div role="group" aria-label="Filter by status" className="flex flex-wrap gap-1">
+        <div role="group" aria-label={t('Filter by status')} className="flex flex-wrap gap-1">
           {FILTERS.map(f => (
             <button key={f.value || 'all'} type="button" aria-pressed={status === f.value}
                     onClick={() => setStatus(f.value)}
@@ -96,20 +98,18 @@ export function OrdersTab({ store }: { store: Store }) {
                         ? 'border-brand-500/50 bg-brand-500/10 text-slate-100'
                         : 'border-white/10 text-slate-400 hover:text-slate-200',
                     )}>
-              {f.label}
+              {t(f.label)}
             </button>
           ))}
         </div>
         <Button variant="ghost" size="sm" className="ml-auto" onClick={() => orders.refetch()}
                 disabled={orders.isFetching}>
-          <RefreshCw className={clsx(orders.isFetching && 'animate-spin')} /> Refresh
+          <RefreshCw className={clsx(orders.isFetching && 'animate-spin')} /> {t('Refresh')}
         </Button>
       </div>
 
       <p className="text-xs text-slate-500">
-        Buyers send order requests from your storefront. Nothing has been paid: accept a request, add your own
-        payment link or put your bank details in a note, and mark it paid once the money reaches you. This platform
-        does not process or hold payments. Accepting takes the items out of stock.
+        {t('Buyers send order requests from your storefront. Nothing has been paid: accept a request, add your own payment link or put your bank details in a note, and mark it paid once the money reaches you. This platform does not process or hold payments. Accepting takes the items out of stock.')}
       </p>
 
       {orders.isLoading ? (
@@ -118,8 +118,8 @@ export function OrdersTab({ store }: { store: Store }) {
         <p className="text-sm text-red-400" role="alert">{errorMessage(orders.error)}</p>
       ) : !orders.data?.length ? (
         <EmptyState
-          title={status ? `No ${LABEL[status].toLowerCase()} requests` : 'No order requests yet'}
-          body={`Requests appear here when a buyer sends one from /s/${store.slug}.`}
+          title={status ? t('No requests with this status') : t('No order requests yet')}
+          body={fmt(t('Requests appear here when a buyer sends one from /s/{slug}.'), { slug: store.slug })}
         />
       ) : (
         <ul className="space-y-3">
@@ -133,6 +133,7 @@ export function OrdersTab({ store }: { store: Store }) {
 function OrderCard({ order: o, storeId, storeName, ownName }: {
   order: SellerOrderRequest; storeId: string; storeName: string; ownName: Map<string, string>
 }) {
+  const { t, lang } = useUi()
   const qc = useQueryClient()
   const [open, setOpen] = useState(o.status === 'PENDING_MERCHANT')
   const [note, setNote] = useState('')
@@ -144,7 +145,7 @@ function OrderCard({ order: o, storeId, storeName, ownName }: {
     onSuccess: updated => {
       setNote('')
       qc.invalidateQueries({ queryKey: ['m2m-order-requests', storeId] })
-      toast.success(`Request ${LABEL[updated.status].toLowerCase()}`)
+      toast.success(fmt(t('Request {status}'), { status: lang === 'en' ? LABEL[updated.status].toLowerCase() : t(LABEL[updated.status]) }))
     },
     onError: e => {
       // 409/422: the buyer cancelled or stock ran out meanwhile; show the current state.
@@ -159,12 +160,12 @@ function OrderCard({ order: o, storeId, storeName, ownName }: {
       <button type="button" onClick={() => setOpen(v => !v)} aria-expanded={open} aria-controls={panel}
               className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 p-4 text-left">
         <span className={clsx('rounded-md border px-2 py-0.5 text-xs font-semibold', TONE[o.status])}>
-          {LABEL[o.status]}
+          {t(LABEL[o.status])}
         </span>
         <span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-100">{c.name}</span>
         <span className="font-mono text-sm text-slate-100">{formatMoney(o.total_minor, o.currency)}</span>
         <span className="w-full text-xs text-slate-500 sm:w-auto">
-          {when(o.created_at)} · {o.items.reduce((n, i) => n + i.qty, 0)} items · {o.country}
+          {when(o.created_at)} · {fmt(t('Items: {n}'), { n: o.items.reduce((n, i) => n + i.qty, 0) })} · {o.country}
         </span>
         <ChevronDown className={clsx('h-4 w-4 text-slate-500 transition-transform', open && 'rotate-180')} aria-hidden />
       </button>
@@ -173,7 +174,7 @@ function OrderCard({ order: o, storeId, storeName, ownName }: {
         <div id={panel} className="grid gap-4 border-t border-white/[0.06] p-4 md:grid-cols-2">
           <div className="space-y-3">
             <table className="w-full text-sm">
-              <caption className="sr-only">Items</caption>
+              <caption className="sr-only">{t('Items')}</caption>
               <tbody className="divide-y divide-white/[0.06]">
                 {o.items.map(i => (
                   <tr key={i.product_id}>
@@ -192,22 +193,22 @@ function OrderCard({ order: o, storeId, storeName, ownName }: {
               </tbody>
             </table>
             <dl className="space-y-1 text-sm">
-              <div className="flex justify-between"><dt className="text-slate-400">Subtotal</dt>
+              <div className="flex justify-between"><dt className="text-slate-400">{t('Subtotal')}</dt>
                 <dd className="font-mono">{formatMoney(o.subtotal_minor, o.currency)}</dd></div>
-              <div className="flex justify-between"><dt className="text-slate-400">Shipping</dt>
+              <div className="flex justify-between"><dt className="text-slate-400">{t('Shipping')}</dt>
                 <dd className="font-mono">{formatMoney(o.shipping_minor, o.currency)}</dd></div>
               <div className="flex justify-between border-t border-white/[0.06] pt-1 font-semibold">
-                <dt>Total</dt><dd className="font-mono">{formatMoney(o.total_minor, o.currency)}</dd></div>
+                <dt>{t('Total')}</dt><dd className="font-mono">{formatMoney(o.total_minor, o.currency)}</dd></div>
               {o.duty_estimate_minor > 0 && (
                 <div className="flex justify-between text-xs text-slate-500">
-                  <dt>Import duty estimate (buyer pays, not in total)</dt>
+                  <dt>{t('Import duty estimate (buyer pays, not in total)')}</dt>
                   <dd className="font-mono">≈ {formatMoney(o.duty_estimate_minor, o.currency)}</dd></div>
               )}
             </dl>
             <ol className="space-y-1 text-xs text-slate-500">
               {o.history.map((h, n) => (
                 <li key={`${h.at}-${n}`}>
-                  <span className="text-slate-300">{LABEL[h.status]}</span> · {when(h.at)} · {h.by}
+                  <span className="text-slate-300">{t(LABEL[h.status])}</span> · {when(h.at)} · {h.by}
                   {h.note && <span className="block whitespace-pre-line text-slate-400">{h.note}</span>}
                 </li>
               ))}
@@ -232,7 +233,7 @@ function OrderCard({ order: o, storeId, storeName, ownName }: {
                   <a href={`tel:${c.phone.replace(/[^\d+]/g, '')}`} className="hover:underline">{c.phone}</a>
                 </p>
               )}
-              <p className="pt-1 text-xs text-slate-500">Buyer time zone: {o.buyer_tz} · language: {o.locale}</p>
+              <p className="pt-1 text-xs text-slate-500">{fmt(t('Buyer time zone: {tz} · language: {lang}'), { tz: o.buyer_tz, lang: o.locale })}</p>
             </address>
             {o.note && (
               <blockquote className="whitespace-pre-line rounded-lg border border-white/10 bg-dark-900 p-3 text-sm text-slate-300">
@@ -251,11 +252,11 @@ function OrderCard({ order: o, storeId, storeName, ownName }: {
                   reference: o.id.slice(0, 8).toUpperCase(),
                   items: o.items.map(i => `${i.qty} x ${i.name}`).join(', '),
                 }).save(`shipping-label-${o.id.slice(0, 8)}.pdf`)}>
-                  <FileDown /> Shipping label (100 × 150 mm)
+                  <FileDown /> {t('Shipping label (100 × 150 mm)')}
                 </Button>
                 {hasNonLatin1(`${c.name} ${c.address_line1} ${c.address_line2} ${c.city} ${c.region}`) && (
                   <p className="mt-1 text-xs text-amber-300">
-                    This address uses letters outside the Latin alphabet; the PDF prints them as “?”. Write the label by hand.
+                    {t('This address uses letters outside the Latin alphabet; the PDF prints them as “?”. Write the label by hand.')}
                   </p>
                 )}
               </div>
@@ -264,7 +265,7 @@ function OrderCard({ order: o, storeId, storeName, ownName }: {
             {moves.length > 0 && (
               <div className="space-y-2 border-t border-white/[0.06] pt-3">
                 <label className="block text-xs font-semibold text-slate-400" htmlFor={`${panel}-note`}>
-                  Note to the buyer (optional, shown on their request page)
+                  {t('Note to the buyer (optional, shown on their request page)')}
                 </label>
                 <textarea id={`${panel}-note`} value={note} onChange={e => setNote(e.target.value)} maxLength={500}
                           rows={2}
@@ -274,11 +275,11 @@ function OrderCard({ order: o, storeId, storeName, ownName }: {
                   {moves.map((m, n) => (
                     <Button key={m} size="sm" variant={n === 0 ? 'primary' : 'outline'} disabled={answer.isPending}
                             onClick={() => {
-                              const question = confirmText(m, o)
+                              const question = confirmText(m, o, t)
                               if (!question || window.confirm(question)) answer.mutate(m)
                             }}>
                       {answer.isPending && answer.variables === m && <Loader2 className="animate-spin" />}
-                      {ACTION[m] ?? LABEL[m]}
+                      {t(ACTION[m] ?? LABEL[m])}
                     </Button>
                   ))}
                 </div>
@@ -292,6 +293,7 @@ function OrderCard({ order: o, storeId, storeName, ownName }: {
 }
 
 function PaymentLink({ order: o, storeId }: { order: SellerOrderRequest; storeId: string }) {
+  const { t } = useUi()
   const qc = useQueryClient()
   const [url, setUrl] = useState(o.payment_url)
   const id = `order-${o.id}-pay`
@@ -301,7 +303,7 @@ function PaymentLink({ order: o, storeId }: { order: SellerOrderRequest; storeId
     onSuccess: updated => {
       setUrl(updated.payment_url)
       qc.invalidateQueries({ queryKey: ['m2m-order-requests', storeId] })
-      toast.success(updated.payment_url ? 'Payment link saved' : 'Payment link removed')
+      toast.success(updated.payment_url ? t('Payment link saved') : t('Payment link removed'))
     },
     onError: e => toast.error(errorMessage(e)),
   })
@@ -310,7 +312,7 @@ function PaymentLink({ order: o, storeId }: { order: SellerOrderRequest; storeId
     <form className="space-y-2 border-t border-white/[0.06] pt-3"
           onSubmit={e => { e.preventDefault(); save.mutate() }}>
       <label className="block text-xs font-semibold text-slate-400" htmlFor={id}>
-        Your payment link (the buyer sees it on their request page)
+        {t('Your payment link (the buyer sees it on their request page)')}
       </label>
       <div className="flex gap-2">
         <input id={id} type="url" inputMode="url" value={url} onChange={e => setUrl(e.target.value)} maxLength={500}
@@ -319,12 +321,11 @@ function PaymentLink({ order: o, storeId }: { order: SellerOrderRequest; storeId
                           focus:border-brand-500 focus:outline-none" />
         <Button type="submit" size="sm" variant="outline"
                 disabled={save.isPending || url.trim() === o.payment_url}>
-          {save.isPending && <Loader2 className="animate-spin" />} Save
+          {save.isPending && <Loader2 className="animate-spin" />} {t('Save')}
         </Button>
       </div>
       <p className="text-xs text-slate-500">
-        Stripe, PayPal, Revolut, Wise or Square. The amount is set on their side: make sure it matches this order&apos;s
-        total, {formatMoney(o.total_minor, o.currency)}.
+        {fmt(t('Stripe, PayPal, Revolut, Wise or Square. The amount is set on their side: make sure it matches this order’s total, {total}.'), { total: formatMoney(o.total_minor, o.currency) })}
       </p>
     </form>
   )

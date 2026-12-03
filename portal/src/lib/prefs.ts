@@ -2,6 +2,7 @@
 // Display preferences, kept on this device (localStorage), like the theme.
 // They change how dates read in the portal; nothing is sent to the server.
 import { useCallback, useEffect, useState } from 'react'
+import { readLang } from './ui-i18n'
 
 export interface Prefs {
   /** IANA zone, e.g. "Asia/Jerusalem". Empty: the browser's own zone. */
@@ -43,7 +44,9 @@ export function usePrefs(): [Prefs, (p: Partial<Prefs>) => void] {
 export function formatWhen(iso: string, withTime = false, prefs: Prefs = readPrefs()): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
-  return new Intl.DateTimeFormat('en-GB', {
+  // Dates follow the portal language; English keeps the day-month-year order it always had.
+  const lang = readLang()
+  return new Intl.DateTimeFormat(lang === 'en' ? 'en-GB' : lang, {
     dateStyle: 'medium',
     ...(withTime ? { timeStyle: 'short', hour12: prefs.hour12 } : {}),
     ...(prefs.timeZone ? { timeZone: prefs.timeZone } : {}),

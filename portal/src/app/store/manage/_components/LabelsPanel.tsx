@@ -1,4 +1,5 @@
 'use client'
+import { fmt, useUi } from '@/lib/ui-i18n'
 import { useMemo, useState } from 'react'
 import { FileCode2, FileDown, X } from 'lucide-react'
 import { Button } from '@/components/ui'
@@ -30,6 +31,7 @@ const download = (data: Blob, name: string) => {
 export function LabelsPanel({ store, products, onClose }: {
   store: Store; products: StoreProduct[]; onClose: () => void
 }) {
+  const { t } = useUi()
   const [kind, setKind] = useState<LabelKind>('gtin')
   const code = (p: StoreProduct) => (kind === 'fnsku' ? p.fnsku : p.gtin)
   // Products that have the code start at one copy; the rest start at zero.
@@ -49,7 +51,7 @@ export function LabelsPanel({ store, products, onClose }: {
     } catch (e) {
       const d = (e as { response?: { status?: number; data?: { detail?: { limit?: string; max?: number } } } }).response
       setLimitNote(d?.status === 403 && d.data?.detail?.limit === 'labels_month'
-        ? `Your plan prints ${d.data.detail.max} labels a month, and this would go past it. A paid plan prints without a monthly limit.`
+        ? fmt(t('Your plan prints {max} labels a month, and this would go past it. A paid plan prints without a monthly limit.'), { max: d.data.detail.max ?? '' })
         : errorMessage(e))
     } finally {
       setBusy(false)
@@ -72,9 +74,9 @@ export function LabelsPanel({ store, products, onClose }: {
   return (
     <section className="space-y-4 rounded-xl border border-white/10 bg-dark-800 p-4 sm:p-6" aria-labelledby="labels-title">
       <div className="flex items-center justify-between">
-        <h3 id="labels-title" className="text-sm font-bold text-slate-100">Print labels</h3>
+        <h3 id="labels-title" className="text-sm font-bold text-slate-100">{t('Print labels')}</h3>
         <button type="button" onClick={onClose} className="inline-flex items-center gap-1 text-sm text-slate-400 hover:text-slate-200">
-          <X className="h-4 w-4" aria-hidden /> Close
+          <X className="h-4 w-4" aria-hidden /> {t('Close')}
         </button>
       </div>
 
@@ -82,14 +84,14 @@ export function LabelsPanel({ store, products, onClose }: {
         { name: 'label-layout', options: LAYOUTS, value: layout, set: (v: string) => setLayout(v as LabelLayout), title: 'Label size' },
       ].map(group => (
         <fieldset key={group.name} className={`grid gap-2 ${group.options.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
-          <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">{group.title}</legend>
+          <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">{t(group.title)}</legend>
           {group.options.map(o => (
             <label key={o.id} className={`cursor-pointer rounded-lg border p-3 text-sm ${group.value === o.id
               ? 'border-brand-500/60 bg-brand-500/10' : 'border-white/10 hover:border-white/20'}`}>
               <input type="radio" name={group.name} className="sr-only" checked={group.value === o.id}
                      onChange={() => group.set(o.id)} />
-              <span className="block font-medium text-slate-100">{o.label}</span>
-              <span className="block text-xs text-slate-400">{o.hint}</span>
+              <span className="block font-medium text-slate-100">{t(o.label)}</span>
+              <span className="block text-xs text-slate-400">{t(o.hint)}</span>
             </label>
           ))}
         </fieldset>
@@ -98,7 +100,7 @@ export function LabelsPanel({ store, products, onClose }: {
       {kind === 'gtin' && (
         <label className="flex items-center gap-2 text-sm text-slate-300">
           <input type="checkbox" checked={withPrice} onChange={e => setWithPrice(e.target.checked)} className="h-4 w-4 accent-sky-500" />
-          Print the price ({store.default_currency})
+          {fmt(t('Print the price ({c})'), { c: store.default_currency })}
         </label>
       )}
 
@@ -107,9 +109,9 @@ export function LabelsPanel({ store, products, onClose }: {
           <li key={p.id} className="flex items-center gap-3 px-3 py-2 text-sm">
             <span className="min-w-0 flex-1 truncate text-slate-100">{p.name}</span>
             <span className="hidden font-mono text-xs text-slate-400 sm:inline">
-              {code(p) || (kind === 'fnsku' ? 'no FNSKU' : 'no barcode')}
+              {code(p) || (kind === 'fnsku' ? t('no FNSKU') : t('no barcode'))}
             </span>
-            <label className="sr-only" htmlFor={`copies-${p.id}`}>Copies of {p.name}</label>
+            <label className="sr-only" htmlFor={`copies-${p.id}`}>{fmt(t('Copies of {name}'), { name: p.name })}</label>
             <input id={`copies-${p.id}`} type="number" min={0} max={500} value={countOf(p)}
                    disabled={kind === 'fnsku' && !p.fnsku}
                    onChange={e => setCopies(c => ({ ...c, [`${kind}:${p.id}`]: Math.max(0, Math.min(500, Number(e.target.value) || 0)) }))}
@@ -120,34 +122,33 @@ export function LabelsPanel({ store, products, onClose }: {
 
       {kind === 'fnsku' && (
         <p className="text-xs text-slate-400">
-          Copy each FNSKU from Seller Central (Inventory → Print item labels) into the product. Since 1 January 2026
-          Amazon no longer labels items for you in the US; an unlabelled unit can be refused or lost without reimbursement.
+          {t('Copy each FNSKU from Seller Central (Inventory → Print item labels) into the product. Since 1 January 2026 Amazon no longer labels items for you in the US; an unlabelled unit can be refused or lost without reimbursement.')}
         </p>
       )}
       {nonLatin && (
         <p className="text-xs text-amber-300" role="note">
-          Some names use letters outside the Latin alphabet; the label prints those letters as “?”.
+          {t('Some names use letters outside the Latin alphabet; the label prints those letters as “?”.')}
         </p>
       )}
       {limitNote && <p className="text-sm text-amber-300" role="alert">{limitNote}</p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-slate-400">
-          {total} {total === 1 ? 'label' : 'labels'}
+          {fmt(t('Labels: {n}'), { n: total })}
           {layout !== 'roll-50x25' && total > 0 && (() => {
             const per = layout === 'a4-3x8' ? 24 : 30
             const n = Math.ceil(total / per)
-            return ` · ${n} ${n === 1 ? 'sheet' : 'sheets'}`
+            return ` · ${fmt(t('Sheets: {n}'), { n })}`
           })()}.
-          {kind === 'gtin' && ' Products without a barcode print with name and price only.'}
+          {kind === 'gtin' && ` ${t('Products without a barcode print with name and price only.')}`}
         </p>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={total === 0 || busy} title="2 × 1 in, 203 dpi, for Zebra-compatible printers"
+          <Button variant="outline" disabled={total === 0 || busy} title={t('2 × 1 in, 203 dpi, for Zebra-compatible printers')}
                   onClick={() => metered(() => download(new Blob([productLabelsZpl(items(), kind)], { type: 'text/plain' }), `${store.slug}-${kind}-labels.zpl`))}>
             <FileCode2 /> ZPL
           </Button>
           <Button disabled={total === 0 || busy}
                   onClick={() => metered(() => download(productLabelsPdf(items(), layout, kind).output('blob'), `${store.slug}-${kind}-labels.pdf`))}>
-            <FileDown /> Download PDF
+            <FileDown /> {t('Download PDF')}
           </Button>
         </div>
       </div>

@@ -2,6 +2,7 @@
 // The portal's settings layout: a panel with an uppercase header and labelled
 // rows (label + help on the left, control on the right). Used by Settings and
 // the Store Builder so every configuration screen reads the same way.
+import { useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
 import clsx from 'clsx'
 import { Check, Copy } from 'lucide-react'
@@ -52,10 +53,11 @@ export function Switch({ checked, onChange, label }: { checked: boolean; onChang
 
 export function CopyField({ value, label }: { value: string; label: string }) {
   const [copied, setCopied] = useState(false)
+  const { t } = useUi()
   return (
     <div className="relative">
       <input value={value} readOnly aria-label={label} className="input pr-10 font-mono text-xs opacity-70" />
-      <button type="button" aria-label={`Copy ${label}`}
+      <button type="button" aria-label={`${t('Copy')} ${label}`}
               onClick={() => { navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 1500) }}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200">
         {copied ? <Check className="h-3.5 w-3.5 text-green-400" /> : <Copy className="h-3.5 w-3.5" />}
@@ -71,12 +73,13 @@ export function SectionNav<T extends string>({ label, groups, current, onSelect 
   current: T
   onSelect: (id: T) => void
 }) {
+  const { t } = useUi()
   return (
-    <nav aria-label={label} className="shrink-0 md:w-48">
+    <nav aria-label={t(label)} className="shrink-0 md:w-48">
       <div className="flex gap-4 overflow-x-auto md:block">
         {groups.map(g => (
           <div key={g.group} className="md:mb-4">
-            <p className="mb-1 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{g.group}</p>
+            <p className="mb-1 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{t(g.group)}</p>
             <ul className="flex gap-0.5 md:block md:space-y-0.5">
               {g.items.map(({ id, label: text, icon: Icon }) => (
                 <li key={id}>
@@ -84,7 +87,7 @@ export function SectionNav<T extends string>({ label, groups, current, onSelect 
                           className={clsx('flex w-full items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-sm transition-colors',
                             current === id ? 'bg-brand-400/10 font-medium text-slate-100'
                                            : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200')}>
-                    <Icon className="h-4 w-4" aria-hidden /> {text}
+                    <Icon className="h-4 w-4" aria-hidden /> {t(text)}
                   </button>
                 </li>
               ))}
