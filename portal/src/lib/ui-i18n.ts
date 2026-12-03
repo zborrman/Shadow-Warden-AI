@@ -7,6 +7,7 @@
 import { Fragment, createElement, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { ROW_LANGS, type Rows } from './i18n/rows'
 import { AUTH_ROWS } from './i18n/auth'
+import { HEALTH_ROWS } from './i18n/health'
 
 export const UI_LANGS = [
   ['en', 'English'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['it', 'Italiano'],
@@ -86,6 +87,7 @@ export const CATALOG: Record<string, Partial<Record<UiLang, string>>> = Object.f
   ...ORDER.map((en, i) => [en, Object.fromEntries(
     (Object.keys(COLS) as Exclude<UiLang, 'en'>[]).map(l => [l, COLS[l][i]]))] as const),
   ...fromRows(AUTH_ROWS),
+  ...fromRows(HEALTH_ROWS),
 ])
 
 export function isLang(v: unknown): v is UiLang {
@@ -97,6 +99,11 @@ export function readLang(): UiLang {
 }
 export function translate(lang: UiLang, en: string): string {
   return (lang !== 'en' && CATALOG[en]?.[lang]) || en
+}
+
+/** A translated sentence with {name} slots filled by plain values. */
+export function fmt(text: string, vars: Record<string, string | number>): string {
+  return text.replace(/\{(\w+)\}/g, (all, k: string) => (k in vars ? String(vars[k]) : all))
 }
 
 /** A translated sentence with {name} slots filled by elements (links, buttons). */
