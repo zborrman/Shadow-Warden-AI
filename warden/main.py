@@ -51,6 +51,8 @@ from fastapi import (
     FastAPI,
     Request,
 )
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from slowapi import _rate_limit_exceeded_handler
@@ -1170,6 +1172,27 @@ app = FastAPI(
 # Rate limiter state must be on app.state for slowapi to find it
 app.state.limiter = _limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
+
+
+def _finite_json(value):
+    """The same value with NaN and +/-Infinity spelled as strings."""
+    import math
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _finite_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_json(v) for v in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    # FastAPI's default 422 echoes the offending input. Python's JSON parser
+    # accepts NaN and Infinity, the response encoder refuses them, so a body
+    # carrying one turned an ordinary 422 into a 500 on every float field.
+    return JSONResponse(status_code=422,
+                        content={"detail": _finite_json(jsonable_encoder(exc.errors()))})
 
 # Published immediately (not in lifespan, unlike the singletons below) — the
 # app object itself exists as soon as this line runs, and warden.api.docs_router

@@ -1,0 +1,37 @@
+"""A NaN or Infinity in a JSON body is an ordinary 422, never a 500.
+
+Python's JSON parser accepts the NaN / Infinity tokens; the response encoder
+refuses them. FastAPI's default 422 echoes the input, so before the handler in
+main.py a body carrying one turned the 422 into a 500 (found by the Trademark &
+IP audit, 2026-12-05, on ``amounts_usd``).
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from warden.m2m_store.trademark_check import NoticeIn
+
+
+@pytest.fixture(scope="module")
+def client():
+    from warden.main import app
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_a_non_finite_number_is_a_422(client, token):
+    r = client.post("/m2m-store/stores/no-such-store/trademark-check",
+                    content='{"channel": "email", "amounts_usd": [%s]}' % token,
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 422, r.text
+    assert "amounts_usd" in json.dumps(r.json())
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_the_notice_model_refuses_non_finite_amounts(value):
+    with pytest.raises(ValidationError):
+        NoticeIn(channel="email", amounts_usd=[value])
