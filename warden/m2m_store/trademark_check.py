@@ -154,18 +154,31 @@ def _looks_like_uspto(domain: str) -> bool:
     squashed = re.sub(r"[^a-z0-9]", "", domain)
     # Common digit-for-letter swaps in look-alike domains.
     squashed = squashed.translate(str.maketrans("0135", "oise"))
-    return any(w in squashed for w in ("uspto", "usptogov", "trademark", "patentandtrademark"))
+    return any(w in squashed for w in ("uspto", "patentandtrademarkoffice", "trademarkoffice"))
 
 
-def _official_fee_match(amount: float, classes: int) -> str | None:
+def _per_class_totals() -> set[int]:
+    """Every per-class total one filing can add up to: one fee, or two or three
+    filed together (Section 8 + 15 = 575, Section 8 + 9 = 650, a base
+    application with its surcharges = 450 / 550 / 650). Generous on purpose:
+    calling a real fee fake is the worse mistake."""
+    fees = list(OFFICIAL_FEES_USD.values())
+    totals = set(fees)
+    for i, a in enumerate(fees):
+        for j in range(i + 1, len(fees)):
+            totals.add(a + fees[j])
+            for k in range(j + 1, len(fees)):
+                totals.add(a + fees[j] + fees[k])
+    return totals
+
+
+_PER_CLASS = _per_class_totals()
+
+
+def is_official_amount(amount: float, classes: int) -> bool:
     if amount != int(amount):
-        return None
-    whole = int(amount)
-    for label, fee in OFFICIAL_FEES_USD.items():
-        for n in range(1, max(classes, 1) + 1):
-            if whole == fee * n:
-                return label
-    return None
+        return False
+    return any(int(amount) == t * n for t in _PER_CLASS for n in range(1, max(classes, 1) + 1))
 
 
 def _add_years(d: date, years: int) -> date:
@@ -209,7 +222,7 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
 
     if notice.channel is Channel.PHONE_CALL:
         flags.append(Flag(
-            "PHONE_CALL_PAYMENT_DEMAND" if has_payment else "PHONE_CALL",
+            "PHONE_PAYMENT_DEMAND_NEVER_USPTO" if has_payment else "PHONE_CALL",
             Severity.CRITICAL if has_payment else Severity.WARNING,
             "The USPTO does not phone to collect fees or ask for personal details. "
             "Hang up and look the mark up in TSDR yourself.",
@@ -231,7 +244,7 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
                 SRC_SCAMS))
         else:
             flags.append(Flag(
-                "NON_USPTO_SENDER", Severity.WARNING,
+                "NON_GOV_SENDER_DOMAIN", Severity.WARNING,
                 f"{d} is not the USPTO. Private companies send official-looking offers; "
                 "you never have to pay them to keep a registration.",
                 SRC_SCAMS))
@@ -245,7 +258,7 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
             SRC_SCAMS))
 
     for amount in notice.amounts_usd:
-        if _official_fee_match(amount, notice.classes) is None:
+        if not is_official_amount(amount, notice.classes):
             flags.append(Flag(
                 "AMOUNT_NOT_AN_OFFICIAL_FEE", Severity.WARNING,
                 f"${amount:,.2f} is not a USPTO trademark fee for {notice.classes} "
@@ -256,7 +269,7 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
     hits = [w for w in _SOLICITATION_WORDS if re.search(rf"\b{re.escape(w)}\b", purpose)]
     if hits:
         flags.append(Flag(
-            "PRIVATE_REGISTRY_OFFER", Severity.CRITICAL,
+            "INVENTED_PUBLICATION_CATALOG_FEE", Severity.CRITICAL,
             f"\"{hits[0]}\" describes a private listing or publication service. "
             "The USPTO charges no such fee.",
             SRC_SCAMS))
@@ -284,7 +297,7 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
 
     if notice.applicant_country and notice.applicant_country != "US":
         flags.append(Flag(
-            "FOREIGN_DOMICILE_NEEDS_US_ATTORNEY", Severity.INFO,
+            "FOREIGN_DOMICILE_NEEDS_US_COUNSEL", Severity.INFO,
             "An applicant or registrant domiciled outside the US must be represented "
             "before the USPTO by a US-licensed attorney (37 CFR 2.11). A real USPTO "
             "notice goes to that attorney.",
@@ -292,8 +305,11 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
 
     if notice.serial_number and tsdr is not None and tsdr.get("status") == "not_found":
         flags.append(Flag(
-            "SERIAL_NOT_IN_TSDR", Severity.CRITICAL,
-            f"Serial {notice.serial_number} is not in the USPTO's records.",
+            # Warning, not critical, until a live TSDR answer confirms what
+            # "no such serial" looks like (docs/trademark-check-plan.md).
+            "SERIAL_NOT_IN_TSDR", Severity.WARNING,
+            f"TSDR returned no record for serial {notice.serial_number}. Check the "
+            "number in TSDR yourself: a notice about a mark that does not exist is fake.",
             TSDR_URL.format(serial=notice.serial_number)))
 
     severities = {f.severity for f in flags}

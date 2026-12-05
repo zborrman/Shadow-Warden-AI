@@ -52,6 +52,13 @@ Every stage ends with: `ruff`, `mypy`, the stage's own tests, and the ratchets
    gateway: every Store Builder section, every button on the new screen,
    error and empty states. Fix what fails.
 
+## Go-live gate for TSDR
+
+Before `TSDR_API_KEY` goes into the production `.env`: one live probe with a
+known registered serial and one with a serial that does not exist, to confirm
+the path (`/info.xml`), the element names `parse_status()` reads, and what
+"not found" looks like. Until then a TSDR miss is a warning, never critical.
+
 ## Owner action
 
 A TSDR API key (USPTO.gov account → API key manager). It is a different key

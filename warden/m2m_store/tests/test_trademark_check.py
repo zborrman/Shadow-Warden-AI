@@ -48,14 +48,15 @@ def test_the_publication_fee_scam_reads_as_likely_scam():
                serial_number="97123456", tsdr={"status": "not_found"})
     assert r["risk"] == "likely_scam"
     assert {"LOOKALIKE_SENDER_DOMAIN", "AMOUNT_NOT_AN_OFFICIAL_FEE",
-            "PRIVATE_REGISTRY_OFFER", "SERIAL_NOT_IN_TSDR"} <= _codes(r)
+            "INVENTED_PUBLICATION_CATALOG_FEE", "SERIAL_NOT_IN_TSDR"} <= _codes(r)
+    assert next(f for f in r["flags"] if f["code"] == "SERIAL_NOT_IN_TSDR")["severity"] == "warning"
     assert r["flags"][0]["severity"] == "critical"
 
 
 def test_a_phone_call_asking_for_money_is_always_critical():
     r = _check(channel="phone_call", amounts_usd=[350])
     assert r["risk"] == "likely_scam"
-    assert "PHONE_CALL_PAYMENT_DEMAND" in _codes(r)
+    assert "PHONE_PAYMENT_DEMAND_NEVER_USPTO" in _codes(r)
     assert _check(channel="phone_call")["risk"] == "suspicious"
 
 
@@ -68,16 +69,23 @@ def test_a_uspto_sender_is_never_read_as_proof():
 
 
 @pytest.mark.parametrize("domain", [
-    "uspto-gov.com", "usptogov.net", "us-pt0.org", "trademark-renewals.com",
+    "uspto-gov.com", "usptogov.net", "us-pt0.org", "trademarkoffice-renewals.com",
     "xn--uspt-4na.gov", "uspto.gov.example.com",
 ])
 def test_lookalike_domains_are_critical(domain):
     assert "LOOKALIKE_SENDER_DOMAIN" in _codes(_check(channel="email", sender_domain=domain))
 
 
+def test_a_law_firm_with_trademark_in_its_name_is_not_a_lookalike():
+    # A foreign owner's real notices come through a US attorney (37 CFR 2.11).
+    r = _check(channel="email", sender_domain="docketing@acmetrademarks.com")
+    assert r["risk"] == "suspicious"
+    assert "LOOKALIKE_SENDER_DOMAIN" not in _codes(r)
+
+
 def test_a_plain_other_domain_is_a_warning():
     r = _check(channel="email", sender_domain="lawfirm.example")
-    assert r["risk"] == "suspicious" and "NON_USPTO_SENDER" in _codes(r)
+    assert r["risk"] == "suspicious" and "NON_GOV_SENDER_DOMAIN" in _codes(r)
 
 
 def test_a_subdomain_of_uspto_is_the_uspto():
@@ -92,8 +100,9 @@ def test_payment_outside_uspto_is_critical():
 
 
 @pytest.mark.parametrize(("amount", "classes", "official"), [
-    (350, 1, True), (700, 2, True), (150, 1, True), (325, 1, True), (575, 1, False),
-    (495, 3, False), (349.99, 1, False), (250, 1, True),
+    (350, 1, True), (700, 2, True), (150, 1, True), (325, 1, True), (575, 1, True),
+    (650, 1, True), (1300, 2, True), (450, 1, True), (495, 3, False), (349.99, 1, False),
+    (250, 1, True), (2490, 1, False),
 ])
 def test_amounts_are_compared_with_the_fee_table(amount, classes, official):
     r = _check(channel="letter", amounts_usd=[amount], classes=classes)
@@ -103,8 +112,8 @@ def test_amounts_are_compared_with_the_fee_table(amount, classes, official):
 def test_foreign_domicile_is_information_not_risk():
     r = _check(channel="letter", applicant_country="il")
     assert r["risk"] == "no_red_flags_found"
-    assert "FOREIGN_DOMICILE_NEEDS_US_ATTORNEY" in _codes(r)
-    assert "FOREIGN_DOMICILE_NEEDS_US_ATTORNEY" not in _codes(_check(channel="letter", applicant_country="US"))
+    assert "FOREIGN_DOMICILE_NEEDS_US_COUNSEL" in _codes(r)
+    assert "FOREIGN_DOMICILE_NEEDS_US_COUNSEL" not in _codes(_check(channel="letter", applicant_country="US"))
 
 
 def test_a_maintenance_demand_outside_every_window_is_flagged():

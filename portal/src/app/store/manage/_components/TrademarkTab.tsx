@@ -47,7 +47,8 @@ export function readNotice(raw: string) {
     .map(m => m[1].replace(/,/g, ''))
   const serial = raw.match(/serial\s*(?:no\.?|number|#)?\s*:?\s*(\d{8})\b/i)?.[1] ?? ''
   const links = Array.from(raw.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)).map(m => m[1].toLowerCase())
-  const payment = links.find(h => !h.endsWith('uspto.gov') && /pay|fee|invoice|checkout|billing/i.test(h)) ?? ''
+  const isUspto = (h: string) => h === 'uspto.gov' || h.endsWith('.uspto.gov')
+  const payment = links.find(h => !isUspto(h) && /pay|fee|invoice|checkout|billing/i.test(h)) ?? ''
   return {
     sender: addr,
     amounts: Array.from(new Set(amounts)).slice(0, 10).join(', '),
