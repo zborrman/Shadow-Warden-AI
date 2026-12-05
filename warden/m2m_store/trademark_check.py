@@ -16,10 +16,12 @@ Every rule carries its source and the date it was last checked (SP-05).
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -137,6 +139,17 @@ class NoticeIn(BaseModel):
         v = v.strip().upper()
         if v and not _COUNTRY.match(v):
             raise ValueError("Use a two-letter country code, such as IL or DE")
+        return v
+
+    @field_validator("amounts_usd", mode="before")
+    @classmethod
+    def _finite(cls, v: Any) -> Any:
+        # JSON from Python's parser may carry NaN or Infinity. NaN slips past every
+        # comparison and crashed the fee check; Infinity made the 422 itself
+        # unserialisable. Either way it was a 500. Turn them into 0 so the range
+        # check below refuses them with an ordinary 422.
+        if isinstance(v, list):
+            return [0 if isinstance(a, float) and not math.isfinite(a) else a for a in v]
         return v
 
     @field_validator("amounts_usd")
