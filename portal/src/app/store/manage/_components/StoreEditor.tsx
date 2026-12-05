@@ -63,7 +63,7 @@ export function StoreEditor({ store, onBack }: { store: Store; onBack: () => voi
           {tab === 'orders'     && <OrdersTab store={store} />}
           {tab === 'customers'  && <CustomersTab store={store} />}
           {tab === 'categories' && <CategoriesTab store={store} />}
-          {tab === 'trademark'  && <TrademarkTab />}
+          {tab === 'trademark'  && <TrademarkTab store={store} />}
           {tab === 'shipping'   && <ShippingTab store={store} />}
           {tab === 'settings'   && <SettingsTab store={store} onDeleted={onBack} />}
         </div>

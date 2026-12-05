@@ -6,12 +6,13 @@
 // the form, its SHA-256 is shown as a receipt, and only the fields below go to
 // the gateway. The answer is a risk estimate, not a verdict (SP-06).
 import { useRef, useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ExternalLink, FileUp, Info, Loader2, ShieldAlert, ShieldCheck } from 'lucide-react'
 import clsx from 'clsx'
 import { Button } from '@/components/ui'
-import { errorMessage, storeApi, type TrademarkNotice, type TrademarkResult } from '@/lib/storeApi'
+import { errorMessage, storeApi, type Store, type TrademarkNotice, type TrademarkResult } from '@/lib/storeApi'
 import { SelectInput, TextInput } from './fields'
+import { BrandCasesPanel, CheckHistory, MarksPanel } from './TrademarkPanels'
 
 const MAX_FILE_BYTES = 2_000_000
 
@@ -63,7 +64,8 @@ async function sha256(buf: ArrayBuffer): Promise<string> {
   return Array.from(new Uint8Array(d)).map(b => b.toString(16).padStart(2, '0')).join('')
 }
 
-export function TrademarkTab() {
+export function TrademarkTab({ store }: { store: Store }) {
+  const qc = useQueryClient()
   const [f, setF] = useState(EMPTY)
   const [receipt, setReceipt] = useState<{ name: string; hash: string } | null>(null)
   const [fileError, setFileError] = useState('')
@@ -79,7 +81,7 @@ export function TrademarkTab() {
   const valid = !badAmount && !badSerial && !badCountry && !badClasses
 
   const check = useMutation({
-    mutationFn: () => storeApi.trademarkCheck({
+    mutationFn: () => storeApi.trademarkCheck(store.id, {
       channel: f.channel,
       sender_domain: f.sender.trim(),
       payment_link_domain: f.payment.trim(),
@@ -89,7 +91,9 @@ export function TrademarkTab() {
       serial_number: f.serial.trim(),
       registration_date: f.regDate || null,
       applicant_country: f.country.trim().toUpperCase(),
+      evidence_sha256: receipt?.hash ?? '',
     }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['tm-checks', store.id] }),
   })
 
   async function onFile(file: File | undefined) {
@@ -132,7 +136,7 @@ export function TrademarkTab() {
           <Button type="button" variant="outline" size="sm" onClick={() => fileRef.current?.click()}>
             <FileUp className="h-4 w-4" /> Read an .eml file
           </Button>
-          <span className="text-xs text-slate-500">Read on this page. The file is not uploaded.</span>
+          <span className="text-xs text-slate-500">Read on this page. The file is not uploaded; only its SHA-256 is kept with the result.</span>
         </div>
         {fileError && <p role="alert" className="text-xs text-red-400">{fileError}</p>}
         {receipt && (
@@ -216,6 +220,10 @@ export function TrademarkTab() {
           </details>
         </section>
       )}
+
+      <CheckHistory store={store} />
+      <MarksPanel store={store} />
+      <BrandCasesPanel store={store} />
     </div>
   )
 }
@@ -228,7 +236,7 @@ function TsdrPanel({ result }: { result: TrademarkResult }) {
     <div className="rounded-lg border border-white/10 bg-dark-800 p-3 text-sm text-slate-300">
       <p className="flex items-center gap-1.5 font-semibold text-slate-200"><Info className="h-4 w-4" /> USPTO record (TSDR)</p>
       {t.status === 'found' && t.record && (
-        <dl className="mt-2 grid grid-cols-[auto,1fr] gap-x-4 gap-y-1">
+        <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
           {Object.entries(t.record).map(([k, v]) => (
             <div key={k} className="contents"><dt className="text-slate-500">{k.replace(/_/g, ' ')}</dt><dd>{v}</dd></div>
           ))}

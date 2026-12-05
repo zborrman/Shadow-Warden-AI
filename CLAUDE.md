@@ -54,7 +54,9 @@ rule, name the rule — do not silently narrow the scope.
 It brings one new outside integration, the USPTO **TSDR** status API, read-only,
 key `TSDR_API_KEY` on the gateway only (not the ODP key). It lives in
 `warden/m2m_store/` behind the existing `/m2m-store` router; the screen is
-English only. Nothing it learns is published: a serial number a seller types
+English only. It keeps three tables in the store's SQLite database (checks
+outcome + SHA-256 only, the seller's serial list, Brand Registry case IDs), all
+in `closure.py`'s export and purge. Nothing it learns is published: a serial number a seller types
 proves nothing about who owns the mark, so no "verified brand" flag reaches the
 storefront or the UCP feed.
 

@@ -29,6 +29,7 @@ from typing import Any
 from . import customers as cust
 from . import order_requests as orq
 from . import storefront as sf
+from . import trademarks as tm
 from .inventory import _conn, _db_lock
 
 # Literal statements, one per table: nothing here is built from input.
@@ -69,7 +70,7 @@ def export_tenant(tenant_id: str) -> dict[str, Any]:
             "shipping_zones": sf.list_zones(sid),
             "order_requests": orq.list_for_seller(sid, tenant_id),
             "customers": customers,
-        })
+        } | tm.export_store(sid, tenant_id))
     return {"tenant_id": tenant_id, "exported_at": _now(), "stores": stores}
 
 
@@ -101,7 +102,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
         removed["order_requests"] = con.execute(
             "DELETE FROM m2m_order_requests WHERE seller_tenant_id=?", (tenant_id,)).rowcount
 
-        for kind, sql in _BY_TENANT.items():
+        for kind, sql in (_BY_TENANT | tm.PURGE_SQL).items():
             removed[kind] = con.execute(sql, (tenant_id,)).rowcount
 
         removed["stores"] = con.execute(

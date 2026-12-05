@@ -102,6 +102,16 @@ class NoticeIn(BaseModel):
     serial_number: str = Field(default="", max_length=8)
     registration_date: date | None = None
     applicant_country: str = Field(default="", max_length=2)
+    # SHA-256 of the file the seller read in the browser, kept as a receipt.
+    evidence_sha256: str = Field(default="", max_length=64)
+
+    @field_validator("evidence_sha256")
+    @classmethod
+    def _sha(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v and not re.fullmatch(r"[0-9a-f]{64}", v):
+            raise ValueError("evidence_sha256 is 64 hex characters")
+        return v
 
     @field_validator("sender_domain", "payment_link_domain")
     @classmethod

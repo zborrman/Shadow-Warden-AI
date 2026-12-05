@@ -17,9 +17,23 @@ records where it departs from the brief, and why.
 | a new FastAPI router + compose service | one route in the existing `/m2m-store` router; compose passes `TSDR_API_KEY` only | freeze: no new routers |
 | `verdict = "SCAM_BLOCKED"` | `risk = likely_scam / suspicious / no_red_flags_found` | SP-06: risk, never a verdict; the platform blocks nothing |
 | `brand_tsdr_verified: true` in the public UCP feed | **not built** | a serial number a seller types proves nothing about who owns the mark; anyone could type a famous brand's number and have agents read "verified". Needs proof of ownership first |
-| raw `.eml`/`.pdf` hashed in the browser, server works from the hash | the browser reads the file and sends only fields (sender domain, amounts, channel, serial, dates); the SHA-256 is shown to the seller as a receipt and is not stored | the server cannot check a hash for scam signs; no content is kept |
+| raw `.eml`/`.pdf` hashed in the browser, server keeps only the hash and flags | the browser reads the file and sends only fields (sender domain, amounts, channel, serial, dates) plus the file's SHA-256; the server keeps the outcome (risk, flag codes, channel, serial, SHA-256) and no text or amounts | the server cannot check a hash for scam signs; the content stays with the seller |
 | TEAS "fully retired on 2026-12-05" flag | not encoded | no source found; SP-05 — every rule has a source |
 | a `@uspto.gov` sender reads as genuine | never | a From header can be forged; the answer always says "check TSDR yourself" |
+
+## Update 2026-12-05 (brief v2)
+
+The second brief adds stored records. They are built, with two departures:
+
+| Brief v2 | Here | Why |
+|----------|------|-----|
+| PostgreSQL tables with row-level security, Alembic migration | three tables in the store's SQLite database (`ddl_registry`, `db_key="m2m_store"`): `m2m_trademark_checks`, `m2m_trademarks`, `m2m_brand_cases`, with CHECK constraints | the whole store lives there; the Alembic tree is Postgres-only by design; splitting one module across two databases is a data-layer change that belongs to Track B. Isolation is the module's own: `tenant_id` on every query, another seller's row is a 404 (tested on every route) |
+| `trademark_scam_audits` with `evidence_sha256` | `m2m_trademark_checks`: risk, flag codes, channel, serial, SHA-256 (64 hex or empty); rolling cap of 500 per store | as asked; no text, no amounts |
+| `store_amazon_brand_cases` | `m2m_brand_cases`: Amazon case ID (shape-checked), kind, status, opened date, optional link to a mark; no free text | free text would need the injection screen and sealing that customer notes have |
+| `trademark_records.ucp_feed_synced` + CHECK "registered only", `brand_tsdr_verified` in the feed | marks are kept, **nothing is published** | "registered" does not mean "registered to this seller": anyone can add a famous brand's serial. Closing that needs proof of ownership (a registered entity, or SP-API Brand Registry in S5) |
+| `verdict = "SCAM_BLOCKED"` | risk levels | SP-06, the owner's invariant of 2026-11-24 |
+
+All three tables are in the account export and are deleted when an account closes (`closure.py`).
 
 ## Stages and their gates
 
@@ -41,7 +55,7 @@ Every stage ends with: `ruff`, `mypy`, the stage's own tests, and the ratchets
    real request. The ST.96 field names are not yet checked against a live
    answer — probe once the key exists.
 3. **Route** — `POST /m2m-store/trademark-check`, `OwnerDep`, per-IP limit,
-   nothing stored, nothing logged but lengths. Gate: auth/anonymous tests,
+   keeps the outcome only (risk, flag codes, channel, serial, file SHA-256), logs nothing. Gate: auth/anonymous tests,
    route inventory, openapi export.
 4. **Portal** — `TrademarkTab.tsx` in the Store Builder side menu (group
    "Brand"), shared `settings` components and the AppShell look; an optional
