@@ -25,7 +25,7 @@ def client():
 @pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
 def test_a_non_finite_number_is_a_422(client, token):
     r = client.post("/m2m-store/stores/no-such-store/trademark-check",
-                    content='{"channel": "email", "amounts_usd": [%s]}' % token,
+                    content=f'{{"channel": "email", "amounts_usd": [{token}]}}',
                     headers={"content-type": "application/json"})
     assert r.status_code == 422, r.text
     assert "amounts_usd" in json.dumps(r.json())
