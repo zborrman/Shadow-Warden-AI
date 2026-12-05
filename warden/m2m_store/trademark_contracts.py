@@ -81,6 +81,14 @@ class TriggeredFlag(BaseModel):
     source: str = Field(description="The public page the rule comes from.")
 
 
+class TsdrEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    code: str
+    description: str
+
+
 class TsdrRecord(BaseModel):
     """What the USPTO's own record says. Being found does not show who owns the mark."""
 
@@ -88,9 +96,13 @@ class TsdrRecord(BaseModel):
 
     mark: str | None = None
     status_text: str | None = None
+    status_code: str | None = Field(default=None, pattern=r"^\d+$")
+    registration_number: str | None = Field(default=None, pattern=r"^\d+$")
     registration_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     application_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     owner: str | None = None
+    events: list[TsdrEvent] = Field(
+        default_factory=list, description="Prosecution history, newest first.")
 
 
 class TsdrResult(BaseModel):

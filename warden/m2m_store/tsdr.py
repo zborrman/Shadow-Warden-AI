@@ -117,8 +117,25 @@ def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+MAX_EVENTS = 50
+_DATE = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})")
+
+
+def _iso_date(text: str) -> str | None:
+    """``2024-03-12``, ``2024-03-12T00:00:00`` or ``20240312`` as ``2024-03-12``."""
+    m = _DATE.match(text.strip())
+    return f"{m[1]}-{m[2]}-{m[3]}" if m else None
+
+
 def parse_status(xml_bytes: bytes) -> dict:
-    """The four fields the check uses, from one ST.96 status document."""
+    """The fields the check and the marks list use, from one ST.96 status document.
+
+    ``mark``, ``status_text``, ``status_code``, ``registration_number``,
+    ``registration_date``, ``application_date``, ``owner`` and ``events`` (the
+    prosecution history: date, code, description; at most ``MAX_EVENTS``). The
+    element names are unverified until a live probe with a TSDR key
+    (docs/trademark-check-plan.md); a missing element is simply absent.
+    """
     from defusedxml.ElementTree import fromstring
 
     if len(xml_bytes) > MAX_BYTES:
@@ -127,20 +144,45 @@ def parse_status(xml_bytes: bytes) -> dict:
     wanted = {
         "MarkVerbalElementText": "mark",
         "MarkCurrentStatusExternalDescriptionText": "status_text",
+        "MarkCurrentStatusCode": "status_code",
+        "RegistrationNumber": "registration_number",
         "RegistrationDate": "registration_date",
         "ApplicationDate": "application_date",
         "EntityName": "owner",
     }
-    found: dict[str, str] = {}
+    found: dict = {}
+    events: list[dict] = []
     for el in root.iter():
-        name = wanted.get(_local_name(el.tag))
+        local = _local_name(el.tag)
+        if local == "MarkEvent":
+            ev = {_local_name(ch.tag): (ch.text or "").strip() for ch in el}
+            day = _iso_date(ev.get("MarkEventDate", ""))
+            desc = ev.get("MarkEventDescriptionText", "")[:300]
+            if day and desc and len(events) < MAX_EVENTS:
+                events.append({"date": day, "code": ev.get("MarkEventCode", "")[:20],
+                               "description": desc})
+            continue
+        name = wanted.get(local)
         if name and name not in found and el.text and el.text.strip():
             found[name] = el.text.strip()[:300]
     for k in ("registration_date", "application_date"):
         if k in found:
-            found[k] = found[k][:10]
-    if not found:
+            day = _iso_date(found[k])
+            if day:
+                found[k] = day
+            else:
+                del found[k]
+    for k in ("registration_number", "status_code"):
+        if k in found:
+            digits = re.sub(r"\D", "", found[k])
+            if digits:
+                found[k] = digits
+            else:
+                del found[k]
+    if not found and not events:
         raise ValueError("No trademark fields in the TSDR answer")
+    if events:
+        found["events"] = sorted(events, key=lambda e: e["date"], reverse=True)
     return found
 
 
@@ -152,6 +194,10 @@ def _fetch(serial: str, client: httpx.Client | None) -> dict:
         with c.stream("GET", url, headers={"USPTO-API-KEY": _key(), "Accept": "application/xml"}) as resp:
             if resp.status_code == 404:
                 return {"status": "not_found"}
+            if resp.status_code == 429:
+                record_failopen("tsdr", Reason.BACKEND_ERROR)
+                return {"status": "unavailable",
+                        "detail": "TSDR rate limit reached (60 a minute), try again shortly"}
             if resp.status_code != 200:
                 record_failopen("tsdr", Reason.BACKEND_ERROR)
                 return {"status": "unavailable", "detail": f"TSDR answered {resp.status_code}"}

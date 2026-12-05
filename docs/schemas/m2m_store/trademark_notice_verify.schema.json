@@ -165,6 +165,31 @@
         "title": "TriggeredFlag",
         "type": "object"
       },
+      "TsdrEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "date": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "Date",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "code",
+          "description"
+        ],
+        "title": "TsdrEvent",
+        "type": "object"
+      },
       "TsdrRecord": {
         "additionalProperties": false,
         "description": "What the USPTO's own record says. Being found does not show who owns the mark.",
@@ -181,6 +206,14 @@
             ],
             "default": null,
             "title": "Application Date"
+          },
+          "events": {
+            "description": "Prosecution history, newest first.",
+            "items": {
+              "$ref": "#/$defs/TsdrEvent"
+            },
+            "title": "Events",
+            "type": "array"
           },
           "mark": {
             "anyOf": [
@@ -218,6 +251,32 @@
             ],
             "default": null,
             "title": "Registration Date"
+          },
+          "registration_number": {
+            "anyOf": [
+              {
+                "pattern": "^\\d+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Registration Number"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "pattern": "^\\d+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status Code"
           },
           "status_text": {
             "anyOf": [
