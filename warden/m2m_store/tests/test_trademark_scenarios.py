@@ -10,6 +10,7 @@ from datetime import date
 
 from warden.m2m_store import trademark_check as tc
 from warden.m2m_store import trademark_contracts as c
+from warden.m2m_store import tsdr
 
 TODAY = date(2026, 12, 5)
 
@@ -46,12 +47,22 @@ def test_a_phone_call_asking_for_payment_is_a_likely_scam():
     assert "PHONE_PAYMENT_DEMAND_NEVER_USPTO" in _codes(out)
 
 
-def test_a_renewal_demand_before_the_window_opens_on_the_usptos_record_is_a_likely_scam():
+def test_a_renewal_demand_before_the_window_opens_on_the_usptos_record_is_a_likely_scam(
+        monkeypatch):
+    # Only once the live probe has confirmed the TSDR element names.
+    monkeypatch.setattr(tsdr, "FIELDS_VERIFIED", True)
     out = _check(_found("2024-03-12"), channel="email", serial_number="97123456",
                  amounts_usd=[325], stated_purpose="Section 8 renewal due now")
     assert out["risk"] == "likely_scam"
     flag = next(f for f in out["flags"] if f["code"] == "MAINTENANCE_NOT_DUE")
     assert flag["severity"] == "critical" and "2029-03-12" in flag["message"]
+
+
+def test_before_the_probe_a_tsdr_date_cannot_make_it_critical():
+    assert tsdr.FIELDS_VERIFIED is False
+    out = _check(_found("2024-03-12"), channel="email", serial_number="97123456",
+                 amounts_usd=[325], stated_purpose="Section 8 renewal due now")
+    assert out["risk"] == "suspicious"
 
 
 def test_the_same_renewal_on_a_date_the_seller_typed_is_only_suspicious():

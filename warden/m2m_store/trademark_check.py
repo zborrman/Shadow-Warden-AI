@@ -316,9 +316,11 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
             # Critical only when the date is the USPTO's own record and the notice
             # asks for money: a date the seller typed may simply be mistyped.
             from_record = official_reg is not None and reg == official_reg
+            from warden.m2m_store import tsdr as _tsdr
+            escalate = from_record and has_payment and _tsdr.FIELDS_VERIFIED
             flags.append(Flag(
                 "MAINTENANCE_NOT_DUE",
-                Severity.CRITICAL if (from_record and has_payment) else Severity.WARNING,
+                Severity.CRITICAL if escalate else Severity.WARNING,
                 "For a registration dated " f"{reg.isoformat()}"
                 f"{' (the USPTO record)' if from_record else ''}, no Section 8 or renewal "
                 f"filing is open today ({when}, grace period included).",
@@ -337,9 +339,9 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
         else:
             flags.append(Flag(
                 "NO_TSDR_EVENT_NEAR_NOTICE_DATE", Severity.WARNING,
-                f"TSDR records no action within 5 days of {notice.document_date.isoformat()}, "
-                "the date on the notice. A real USPTO notice normally appears in the "
-                "mark's TSDR history.",
+                f"We found no TSDR entry within 5 days of {notice.document_date.isoformat()}, "
+                "the date on the notice. Before you pay, check the mark's TSDR history "
+                "yourself. This is an estimate, not a finding that the notice is fake.",
                 TSDR_URL.format(serial=notice.serial_number)))
 
     if notice.applicant_country and notice.applicant_country != "US":

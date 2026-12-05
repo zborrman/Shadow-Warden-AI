@@ -118,6 +118,10 @@ def _local_name(tag: str) -> str:
 
 
 MAX_EVENTS = 50
+# Flip to True only after the live probe in docs/trademark-check-plan.md has
+# confirmed the element names parse_status() reads. Until then nothing read
+# from TSDR may raise a flag to critical.
+FIELDS_VERIFIED = False
 _DATE = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})")
 
 

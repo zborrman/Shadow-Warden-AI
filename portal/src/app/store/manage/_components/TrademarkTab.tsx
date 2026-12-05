@@ -175,7 +175,7 @@ export function TrademarkTab({ store }: { store: Store }) {
             value={f.purpose} onChange={set('purpose')} maxLength={300} />
           <TextInput label="Registration date (if registered)" type="date"
             value={f.regDate} onChange={set('regDate')} />
-          <TextInput label="Date on the notice" type="date" hint="Compared with the mark's USPTO history in TSDR."
+          <TextInput label="Date on the notice" type="date" hint="Compared with the mark's TSDR history when the USPTO record is available."
             value={f.docDate} onChange={set('docDate')} />
           <TextInput label="Your country (owner's domicile)" placeholder="IL" maxLength={2}
             value={f.country} onChange={set('country')} error={badCountry ? 'Two letters, such as IL or DE' : undefined} />
