@@ -66,3 +66,31 @@ def test_the_contract_carries_risk_never_a_verdict():
     text = c.render()
     for word in ("verdict", "SCAM_BLOCKED", "OFFICIAL_USPTO", "risk_score"):
         assert f'"{word}"' not in text
+
+
+def test_the_route_publishes_the_typed_answer_in_openapi():
+    # Brief Task 4: /docs shows the contract, on the existing route (no new router: Feature Freeze).
+    from fastapi import FastAPI
+
+    from warden.m2m_store.api import router
+
+    app = FastAPI()
+    app.include_router(router)
+    op = app.openapi()["paths"]["/m2m-store/stores/{store_id}/trademark-check"]["post"]
+    ref = op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+    assert ref.endswith("/VerifyNoticeResponse")
+    assert op["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/NoticeIn")
+
+
+@pytest.mark.parametrize("module", ["catalog", "storefront"])
+def test_no_trademark_data_reaches_the_public_feeds(module):
+    # Owner, 2026-12-05 (brief Task 5): no brand_tsdr_verified, registration number
+    # or other trademark field in the UCP feed or the storefront until ownership can
+    # be proven (SP-API Brand Registry, S5). TSDR shows a mark is registered, not
+    # that it belongs to this seller.
+    import importlib
+
+    src = Path(importlib.import_module(f"warden.m2m_store.{module}").__file__).read_text(
+        encoding="utf-8").lower()
+    for word in ("trademark", "tsdr", "brand_tsdr_verified", "registration_number"):
+        assert word not in src, f"{module}.py mentions {word!r}"

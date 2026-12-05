@@ -90,3 +90,15 @@ from the Open Data Portal one. Put it in `/opt/shadow-warden/.env` as
 `test_trademark_contracts.py` keeps both equal to what the engine returns. The owner kept
 SP-06 on 2026-12-05: the answer is a `risk` level, never `SCAM_BLOCKED` or `OFFICIAL_USPTO`.
 The module docstring lists every other departure from the draft and why.
+
+## Decision 2026-12-05 (brief Task 5): nothing in the public feed
+
+The owner chose not to publish `brand_tsdr_verified`, a registration number or any
+other trademark field in the UCP feed or the storefront. TSDR shows that a mark is
+registered, not that it belongs to the seller who typed its serial, so a "verified"
+flag would let anyone present someone else's brand to buying agents. Revisit when
+ownership can be proven: SP-API Brand Registry (phase S5) or a TSDR owner matched to
+a verified seller entity. `test_no_trademark_data_reaches_the_public_feeds` holds it.
+Tasks 5.1-5.2 (the tab in the Store Builder menu) shipped in #868, in the shared
+portal design; the agent purchase price is set by the server only
+(`test_a_request_is_priced_by_the_server_not_the_browser`).
