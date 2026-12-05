@@ -19,7 +19,8 @@ Departures from the brief's draft, decided by the owner on 2026-12-05:
 - Flag codes are the engine's own. They are already stored in each store's
   check history, so renaming them would orphan that history. Brief names map as:
   UNICODE_HOMOGLYPH_SPOOF -> LOOKALIKE_SENDER_DOMAIN,
-  DOC_MISSING_IN_OFFICIAL_TSDR -> SERIAL_NOT_IN_TSDR,
+  DOC_MISSING_IN_OFFICIAL_TSDR -> SERIAL_NOT_IN_TSDR (no record at all) and
+  NO_TSDR_EVENT_NEAR_NOTICE_DATE (no event within 5 days of the notice's date),
   FEE_MISMATCH_2026_SCHEDULE -> AMOUNT_NOT_AN_OFFICIAL_FEE,
   PREMATURE_RENEWAL_WINDOW_SCAM -> MAINTENANCE_NOT_DUE.
   Not listed because nothing detects them yet: UNSOLICITED_AMAZON_OTP_INTERCEPT.
@@ -57,6 +58,8 @@ class FlagCode(StrEnum):
     MAINTENANCE_NOT_DUE = "MAINTENANCE_NOT_DUE"
     FOREIGN_DOMICILE_NEEDS_US_COUNSEL = "FOREIGN_DOMICILE_NEEDS_US_COUNSEL"
     SERIAL_NOT_IN_TSDR = "SERIAL_NOT_IN_TSDR"
+    TSDR_EVENT_NEAR_NOTICE_DATE = "TSDR_EVENT_NEAR_NOTICE_DATE"
+    NO_TSDR_EVENT_NEAR_NOTICE_DATE = "NO_TSDR_EVENT_NEAR_NOTICE_DATE"
 
 
 class TsdrStatus(StrEnum):
@@ -81,6 +84,14 @@ class TriggeredFlag(BaseModel):
     source: str = Field(description="The public page the rule comes from.")
 
 
+class TsdrEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    code: str
+    description: str
+
+
 class TsdrRecord(BaseModel):
     """What the USPTO's own record says. Being found does not show who owns the mark."""
 
@@ -88,9 +99,13 @@ class TsdrRecord(BaseModel):
 
     mark: str | None = None
     status_text: str | None = None
+    status_code: str | None = Field(default=None, pattern=r"^\d+$")
+    registration_number: str | None = Field(default=None, pattern=r"^\d+$")
     registration_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     application_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     owner: str | None = None
+    events: list[TsdrEvent] = Field(
+        default_factory=list, description="Prosecution history, newest first.")
 
 
 class TsdrResult(BaseModel):
