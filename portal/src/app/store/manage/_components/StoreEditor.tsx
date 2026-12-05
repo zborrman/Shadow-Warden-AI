@@ -1,7 +1,7 @@
 'use client'
 import { useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
-import { ArrowLeft, FolderTree, Inbox, Package, Settings2, Truck, Users } from 'lucide-react'
+import { ArrowLeft, FolderTree, Inbox, Package, Scale, Settings2, Truck, Users } from 'lucide-react'
 import type { Store } from '@/lib/storeApi'
 import { SectionNav } from '@/components/ui/settings'
 import { ProductsTab } from './ProductsTab'
@@ -10,8 +10,9 @@ import { ShippingTab } from './ShippingTab'
 import { SettingsTab } from './SettingsTab'
 import { OrdersTab } from './OrdersTab'
 import { CustomersTab } from './CustomersTab'
+import { TrademarkTab } from './TrademarkTab'
 
-type TabId = 'products' | 'categories' | 'orders' | 'customers' | 'shipping' | 'settings'
+type TabId = 'products' | 'categories' | 'orders' | 'customers' | 'trademark' | 'shipping' | 'settings'
 
 const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.ElementType }[] }[] = [
   { group: 'Catalog', items: [
@@ -21,6 +22,10 @@ const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.El
   { group: 'Sales', items: [
     { id: 'orders',    label: 'Orders',    icon: Inbox },
     { id: 'customers', label: 'Customers', icon: Users },
+  ] },
+  // English only, by the owner's decision (2026-12-05).
+  { group: 'Brand', items: [
+    { id: 'trademark', label: 'Trademark & IP', icon: Scale },
   ] },
   { group: 'Store', items: [
     { id: 'shipping', label: 'Shipping', icon: Truck },
@@ -58,6 +63,7 @@ export function StoreEditor({ store, onBack }: { store: Store; onBack: () => voi
           {tab === 'orders'     && <OrdersTab store={store} />}
           {tab === 'customers'  && <CustomersTab store={store} />}
           {tab === 'categories' && <CategoriesTab store={store} />}
+          {tab === 'trademark'  && <TrademarkTab store={store} />}
           {tab === 'shipping'   && <ShippingTab store={store} />}
           {tab === 'settings'   && <SettingsTab store={store} onDeleted={onBack} />}
         </div>

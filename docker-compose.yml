@@ -132,6 +132,8 @@ services:
       - SEMANTIC_THRESHOLD=${SEMANTIC_THRESHOLD:-0.72}
       - STRICT_MODE=${STRICT_MODE:-false}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      # USPTO TSDR key for the store trademark notice check; empty = no TSDR lookup.
+      - TSDR_API_KEY=${TSDR_API_KEY:-}
       - DYNAMIC_RULES_PATH=/warden/data/dynamic_rules.json
       - WARDEN_API_KEY=${WARDEN_API_KEY:-}
       # Basic auth for /docs, /redoc, /openapi.json. It sat in .env for months and

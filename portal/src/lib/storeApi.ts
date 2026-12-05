@@ -166,6 +166,53 @@ const send = <T,>(method: 'post' | 'put' | 'patch', p: string, body: unknown) =>
   api.request<T>({ method, url: `${BASE}${p}`, data: body }).then(r => r.data)
 const del  = (p: string) => api.delete(`${BASE}${p}`).then(() => undefined)
 
+/** What the seller reads off a trademark notice; never the notice itself. */
+export type TrademarkNotice = {
+  channel: 'email' | 'letter' | 'phone_call' | 'other'
+  sender_domain: string
+  payment_link_domain: string
+  amounts_usd: number[]
+  classes: number
+  stated_purpose: string
+  serial_number: string
+  registration_date: string | null
+  applicant_country: string
+  evidence_sha256: string
+}
+
+export type TrademarkFlag = { code: string; severity: 'critical' | 'warning' | 'info'; message: string; source: string }
+
+export type TrademarkResult = {
+  risk: 'likely_scam' | 'suspicious' | 'no_red_flags_found'
+  flags: TrademarkFlag[]
+  tsdr: { status: 'found' | 'not_found' | 'unavailable' | 'not_configured'; record?: Record<string, string>; detail?: string } | null
+  tsdr_link: string | null
+  fees_checked: string
+  official_fees_usd: Record<string, number>
+  note: string
+  check_id: string
+}
+
+export type TrademarkCheckRow = {
+  id: string; risk: TrademarkResult['risk']; flag_codes: string[]; channel: string
+  serial_number: string; evidence_sha256: string; created_at: string
+}
+
+export type TrademarkMark = {
+  id: string; serial_number: string; tsdr_status: string; mark: string; status_text: string
+  registration_date: string; application_date: string; owner: string; checked_at: string; created_at: string
+  tsdr_link: string; next_maintenance: { opens: string; closes_with_grace: string } | null
+}
+
+export const BRAND_CASE_KINDS = ['enrollment', 'infringement_report', 'verification', 'appeal', 'other'] as const
+export const BRAND_CASE_STATUSES = ['open', 'waiting_on_amazon', 'waiting_on_me', 'closed'] as const
+
+export type BrandCase = {
+  id: string; case_number: string; kind: typeof BRAND_CASE_KINDS[number]
+  status: typeof BRAND_CASE_STATUSES[number]; opened_on: string; trademark_id: string
+  created_at: string; updated_at: string
+}
+
 export const storeApi = {
   listStores:   () => get<Store[]>('/stores'),
   createStore:  (body: Pick<Store, 'slug' | 'name' | 'description' | 'default_currency' | 'currencies' | 'locales'>) =>
@@ -235,6 +282,21 @@ export const storeApi = {
   /** The text check for every row of a catalog export, in order (max 2000). */
   lintListings: (items: { name: string; description: string }[]) =>
     send<{ term: string; category: string; field: string; basis: string; suggestion: string }[][]>('post', '/listing-lint/batch', { items }),
+  trademarkCheck: (storeId: string, body: TrademarkNotice) =>
+    send<TrademarkResult>('post', `/stores/${storeId}/trademark-check`, body),
+  trademarkChecks: (storeId: string) => get<TrademarkCheckRow[]>(`/stores/${storeId}/trademark-checks`),
+  deleteTrademarkCheck: (id: string) => del(`/trademark-checks/${id}`),
+  trademarks: (storeId: string) => get<TrademarkMark[]>(`/stores/${storeId}/trademarks`),
+  addTrademark: (storeId: string, serial_number: string) =>
+    send<TrademarkMark>('post', `/stores/${storeId}/trademarks`, { serial_number }),
+  refreshTrademark: (id: string) => send<TrademarkMark>('post', `/trademarks/${id}/refresh`, {}),
+  deleteTrademark: (id: string) => del(`/trademarks/${id}`),
+  brandCases: (storeId: string) => get<BrandCase[]>(`/stores/${storeId}/brand-cases`),
+  addBrandCase: (storeId: string, body: Pick<BrandCase, 'case_number' | 'kind' | 'status' | 'opened_on' | 'trademark_id'>) =>
+    send<BrandCase>('post', `/stores/${storeId}/brand-cases`, body),
+  patchBrandCase: (id: string, body: Partial<Pick<BrandCase, 'status' | 'trademark_id'>>) =>
+    send<BrandCase>('patch', `/brand-cases/${id}`, body),
+  deleteBrandCase: (id: string) => del(`/brand-cases/${id}`),
   /** Counts labels against the plan's monthly allowance before they are drawn (403 plan_limit when over). */
   useLabels: (count: number) => send<{ used: number; limit: number }>('post', '/labels/usage', { count }),
   deleteJournal: (storeId: string, id: string, entryId: string) =>

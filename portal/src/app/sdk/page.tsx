@@ -68,7 +68,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   const { t } = useUi()
   return (
     <button type="button" aria-label={label}
-            onClick={() => navigator.clipboard.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1600) })}
+            onClick={() => navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1600) }).catch(() => { /* clipboard blocked */ })}
             className="inline-flex min-h-[30px] items-center gap-1.5 rounded-md border border-[rgba(255,255,255,0.16)] px-2.5 text-xs font-semibold text-[#cbd5e1] transition-colors hover:border-[rgba(255,255,255,0.32)] hover:text-[#f8fafc]">
       {done ? <Check className="h-3.5 w-3.5 text-[#6ee7b7]" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
       {done ? t('Copied') : t('Copy')}

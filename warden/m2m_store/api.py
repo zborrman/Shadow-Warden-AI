@@ -71,6 +71,7 @@ from warden.m2m_store import gtin as gtin_mod
 from warden.m2m_store import media, plans
 from warden.m2m_store import order_requests as orq
 from warden.m2m_store import storefront as sf
+from warden.m2m_store import trademarks as tm
 from warden.m2m_store.catalog import get_catalog
 from warden.m2m_store.inventory import OwnershipError, get_inventory
 from warden.m2m_store.models import (
@@ -97,6 +98,7 @@ from warden.m2m_store.security import (
     validate_order_request,
 )
 from warden.m2m_store.store_agent import get_agent
+from warden.m2m_store.trademark_check import NoticeIn as _TrademarkNoticeIn
 from warden.marketplace.actor_binding import CallerAgent, caller_agent_binding
 
 log = logging.getLogger("warden.m2m_store.api")
@@ -823,6 +825,102 @@ async def listing_lint_batch(body: ListingBatchIn, auth: AuthResult = OwnerDep):
     """The same check for every row of a catalog export, in order."""
     from warden.m2m_store.listing_lint import lint
     return [lint({"name": i.name, "description": i.description}) for i in body.items]
+
+
+@router.post("/stores/{store_id}/trademark-check", response_model=dict)
+@_limiter.limit("30/minute")
+async def trademark_check(request: Request, store_id: str, body: _TrademarkNoticeIn,
+                          auth: AuthResult = OwnerDep):
+    """Risk estimate for a trademark notice: USPTO, or a private solicitation?
+
+    Takes fields the seller reads off the notice, never the notice itself. Keeps
+    the outcome (risk, flag codes, channel, serial, file SHA-256) in the store's
+    history; no text and no amounts. Adds the USPTO's own record (TSDR) when a
+    key is set.
+    """
+    import asyncio
+
+    from warden.m2m_store import trademark_check as tc
+    from warden.m2m_store import tsdr
+
+    with _store_errors():
+        sf.get_store(store_id, auth.tenant_id)
+    official: dict | None = None
+    if body.serial_number:
+        if tsdr.configured():
+            official = await asyncio.to_thread(tsdr.lookup, body.serial_number)
+        else:
+            official = {"status": "not_configured"}
+    result = tc.check_notice(body, official)
+    with _store_errors():
+        result["check_id"] = tm.record_check(
+            store_id, auth.tenant_id, result, channel=body.channel.value,
+            serial_number=body.serial_number, evidence_sha256=body.evidence_sha256)
+    return result
+
+
+@router.get("/stores/{store_id}/trademark-checks", response_model=list[dict])
+async def trademark_checks(store_id: str, auth: AuthResult = OwnerDep):
+    with _store_errors():
+        return tm.list_checks(store_id, auth.tenant_id)
+
+
+@router.delete("/trademark-checks/{check_id}", status_code=204)
+async def delete_trademark_check(check_id: str, auth: AuthResult = OwnerDep):
+    with _store_errors():
+        tm.delete_check(auth.tenant_id, check_id)
+
+
+@router.get("/stores/{store_id}/trademarks", response_model=list[dict])
+async def list_trademarks(store_id: str, auth: AuthResult = OwnerDep):
+    with _store_errors():
+        return tm.list_marks(store_id, auth.tenant_id)
+
+
+@router.post("/stores/{store_id}/trademarks", response_model=dict, status_code=201)
+@_limiter.limit("30/minute")
+async def add_trademark(request: Request, store_id: str, body: tm.MarkIn, auth: AuthResult = OwnerDep):
+    import asyncio
+    with _store_errors():
+        return await asyncio.to_thread(tm.add_mark, store_id, auth.tenant_id, body)
+
+
+@router.post("/trademarks/{mark_id}/refresh", response_model=dict)
+@_limiter.limit("30/minute")
+async def refresh_trademark(request: Request, mark_id: str, auth: AuthResult = OwnerDep):
+    import asyncio
+    with _store_errors():
+        return await asyncio.to_thread(tm.refresh_mark, auth.tenant_id, mark_id)
+
+
+@router.delete("/trademarks/{mark_id}", status_code=204)
+async def delete_trademark(mark_id: str, auth: AuthResult = OwnerDep):
+    with _store_errors():
+        tm.delete_mark(auth.tenant_id, mark_id)
+
+
+@router.get("/stores/{store_id}/brand-cases", response_model=list[dict])
+async def list_brand_cases(store_id: str, auth: AuthResult = OwnerDep):
+    with _store_errors():
+        return tm.list_cases(store_id, auth.tenant_id)
+
+
+@router.post("/stores/{store_id}/brand-cases", response_model=dict, status_code=201)
+async def add_brand_case(store_id: str, body: tm.CaseIn, auth: AuthResult = OwnerDep):
+    with _store_errors():
+        return tm.add_case(store_id, auth.tenant_id, body)
+
+
+@router.patch("/brand-cases/{case_id}", response_model=dict)
+async def patch_brand_case(case_id: str, body: tm.CasePatch, auth: AuthResult = OwnerDep):
+    with _store_errors():
+        return tm.update_case(auth.tenant_id, case_id, body)
+
+
+@router.delete("/brand-cases/{case_id}", status_code=204)
+async def delete_brand_case(case_id: str, auth: AuthResult = OwnerDep):
+    with _store_errors():
+        tm.delete_case(auth.tenant_id, case_id)
 
 
 class TranslateIn(BaseModel):

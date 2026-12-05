@@ -77,8 +77,16 @@ async function main() {
   await at('sign out and sign in again', async () => {
     await page.getByRole('button', { name: /sign out/i }).click()
     await page.waitForURL(/\/login\/?/)
-    await page.locator('input[name="email"]').fill(EMAIL)
-    await page.locator('input[name="password"]').fill(PASSWORD)
+    await page.waitForLoadState('networkidle')
+    // A fill made before hydration can be wiped by the first render; type
+    // until both fields hold what was typed.
+    for (let i = 0; i < 5; i++) {
+      await page.locator('input[name="email"]').fill(EMAIL)
+      await page.locator('input[name="password"]').fill(PASSWORD)
+      if (await page.locator('input[name="email"]').inputValue() === EMAIL
+          && await page.locator('input[name="password"]').inputValue() === PASSWORD) break
+      await page.waitForTimeout(300)
+    }
     await page.getByRole('button', { name: /^continue$/i }).click()
     await page.getByLabel(/6-digit code/i).fill(totp(totpSecret))
     await page.getByRole('button', { name: /verify and sign in/i }).click()

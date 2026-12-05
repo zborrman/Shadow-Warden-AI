@@ -58,7 +58,12 @@ export function CopyField({ value, label }: { value: string; label: string }) {
     <div className="relative">
       <input value={value} readOnly aria-label={label} className="input pr-10 font-mono text-xs opacity-70" />
       <button type="button" aria-label={`${t('Copy')} ${label}`}
-              onClick={() => { navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 1500) }}
+              onClick={() => {
+                // Only say "copied" when it was: a denied clipboard is a rejected promise.
+                navigator.clipboard?.writeText(value)
+                  .then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })
+                  .catch(() => { /* blocked: the value stays selectable in the field */ })
+              }}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200">
         {copied ? <Check className="h-3.5 w-3.5 text-green-400" /> : <Copy className="h-3.5 w-3.5" />}
       </button>

@@ -49,6 +49,17 @@ Exempt: security fixes, work that a numbered phase of the launch programme calls
 for, and repairs to something already shipped. When declining work under this
 rule, name the rule — do not silently narrow the scope.
 
+**Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
+"Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
+It brings one new outside integration, the USPTO **TSDR** status API, read-only,
+key `TSDR_API_KEY` on the gateway only (not the ODP key). It lives in
+`warden/m2m_store/` behind the existing `/m2m-store` router; the screen is
+English only. It keeps three tables in the store's SQLite database (checks
+outcome + SHA-256 only, the seller's serial list, Brand Registry case IDs), all
+in `closure.py`'s export and purge. Nothing it learns is published: a serial number a seller types
+proves nothing about who owns the mark, so no "verified brand" flag reaches the
+storefront or the UCP feed.
+
 **USPTO patent-search exemption (owner, 2026-12-03).** The "no new providers or
 integrations" rule is lifted for **one** integration: a read-only search of the USPTO Open
 Data Portal (`api.uspto.gov`) behind the US Patents screen (R8.5e). The key lives on the
