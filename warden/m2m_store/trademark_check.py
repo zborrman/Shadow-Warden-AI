@@ -104,6 +104,8 @@ class NoticeIn(BaseModel):
     stated_purpose: str = Field(default="", max_length=300)
     serial_number: str = Field(default="", max_length=8)
     registration_date: date | None = None
+    # The date printed on the notice, compared with the TSDR event history.
+    document_date: date | None = None
     applicant_country: str = Field(default="", max_length=2)
     # SHA-256 of the file the seller read in the browser, kept as a receipt.
     evidence_sha256: str = Field(default="", max_length=64)
@@ -227,6 +229,13 @@ def _add_months6(d: date) -> date:
     raise ValueError(d)
 
 
+def _days_apart(iso: str | None, day: date) -> int:
+    try:
+        return abs((date.fromisoformat(iso or "") - day).days)
+    except ValueError:
+        return 10_000
+
+
 def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None = None) -> dict:
     """Flags for one notice. ``tsdr`` is ``tsdr.lookup()``'s answer, or None."""
     today = today or date.today()
@@ -288,13 +297,14 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
             "The USPTO charges no such fee.",
             SRC_SCAMS))
 
-    reg = notice.registration_date
     official = (tsdr or {}).get("record") or {}
-    if reg is None and official.get("registration_date"):
+    official_reg: date | None = None
+    if official.get("registration_date"):
         try:
-            reg = date.fromisoformat(official["registration_date"])
+            official_reg = date.fromisoformat(official["registration_date"])
         except ValueError:
-            reg = None
+            official_reg = None
+    reg = notice.registration_date or official_reg
     deadline_claimed = any(w in purpose for w in ("section 8", "declaration of use", "renew", "maintenance"))
     if reg is not None and deadline_claimed:
         windows = maintenance_windows(reg, today)
@@ -303,11 +313,36 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
             nxt = next(((s, e) for s, e in windows if s > today), None)
             when = (f"the next one opens {nxt[0].isoformat()}" if nxt else
                     f"the first was {first[0].isoformat()} to {first[1].isoformat()}")
+            # Critical only when the date is the USPTO's own record and the notice
+            # asks for money: a date the seller typed may simply be mistyped.
+            from_record = official_reg is not None and reg == official_reg
+            from warden.m2m_store import tsdr as _tsdr
+            escalate = from_record and has_payment and _tsdr.FIELDS_VERIFIED
             flags.append(Flag(
-                "MAINTENANCE_NOT_DUE", Severity.WARNING,
-                "For a registration dated " f"{reg.isoformat()}, no Section 8 or renewal "
+                "MAINTENANCE_NOT_DUE",
+                Severity.CRITICAL if escalate else Severity.WARNING,
+                "For a registration dated " f"{reg.isoformat()}"
+                f"{' (the USPTO record)' if from_record else ''}, no Section 8 or renewal "
                 f"filing is open today ({when}, grace period included).",
                 SRC_SECTION8))
+
+    events = official.get("events") or []
+    if notice.document_date and events:
+        near = [e for e in events if _days_apart(e.get("date"), notice.document_date) <= 5]
+        if near:
+            flags.append(Flag(
+                "TSDR_EVENT_NEAR_NOTICE_DATE", Severity.INFO,
+                f"TSDR records \"{near[0]['description']}\" on {near[0]['date']}. That fits the "
+                "date on the notice, but it does not show who sent the notice: pay only "
+                "inside the USPTO's own systems.",
+                TSDR_URL.format(serial=notice.serial_number)))
+        else:
+            flags.append(Flag(
+                "NO_TSDR_EVENT_NEAR_NOTICE_DATE", Severity.WARNING,
+                f"We found no TSDR entry within 5 days of {notice.document_date.isoformat()}, "
+                "the date on the notice. Before you pay, check the mark's TSDR history "
+                "yourself. This is an estimate, not a finding that the notice is fake.",
+                TSDR_URL.format(serial=notice.serial_number)))
 
     if notice.applicant_country and notice.applicant_country != "US":
         flags.append(Flag(

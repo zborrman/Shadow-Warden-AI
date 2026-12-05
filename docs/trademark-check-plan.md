@@ -71,7 +71,10 @@ Every stage ends with: `ruff`, `mypy`, the stage's own tests, and the ratchets
 Before `TSDR_API_KEY` goes into the production `.env`: one live probe with a
 known registered serial and one with a serial that does not exist, to confirm
 the path (`/info.xml`), the element names `parse_status()` reads, and what
-"not found" looks like. Until then a TSDR miss is a warning, never critical.
+"not found" looks like (and that `MarkEvent` carries the history). Until then a
+TSDR miss is a warning, never critical, and `tsdr.FIELDS_VERIFIED` stays False, so
+a registration date read from TSDR cannot make a renewal demand critical either.
+Flip it in the same PR that records the probe's result.
 
 ## Owner action
 
