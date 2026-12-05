@@ -422,3 +422,51 @@ def test_route_is_an_owner_route():
     r = TestClient(app).post("/m2m-store/stores/s1/trademark-check", json={"channel": "email"},
                              headers={"Authorization": "Bearer not-a-jwt"})
     assert r.status_code == 401
+
+
+# ── Brand settings (owner brief Task 07, narrowed) ───────────────────────────
+
+def test_brand_settings_round_trip_and_flag_us_counsel(client):
+    sid = _store(client)
+    assert client.get(f"{API}/stores/{sid}/brand-settings").json()["applicant_country"] == ""
+    r = client.put(f"{API}/stores/{sid}/brand-settings",
+                   json={"applicant_country": "il", "amazon_brand_name": "  Acme-Widgets Co "})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    # Inner case, hyphen and spaces are kept: the panel compares letter for letter.
+    assert body["applicant_country"] == "IL" and body["amazon_brand_name"] == "Acme-Widgets Co"
+    assert body["us_counsel_required"] is True
+    us = client.put(f"{API}/stores/{sid}/brand-settings", json={"applicant_country": "US"}).json()
+    assert us["us_counsel_required"] is False and us["amazon_brand_name"] == ""
+
+
+@pytest.mark.parametrize("bad", [{"applicant_country": "ISR"}, {"applicant_country": "1L"},
+                                 {"amazon_brand_name": "Acme\x00"}, {"amazon_brand_name": "x" * 201}])
+def test_brand_settings_refuse_bad_input(client, bad):
+    sid = _store(client)
+    assert client.put(f"{API}/stores/{sid}/brand-settings", json=bad).status_code == 422
+
+
+def test_brand_settings_are_the_owners_alone(client):
+    sid = _store(client)
+    client.put(f"{API}/stores/{sid}/brand-settings", json={"amazon_brand_name": "Acme"})
+    b = _as("tenant-b")
+    assert client.get(f"{API}/stores/{sid}/brand-settings", headers=b).status_code == 404
+    assert client.put(f"{API}/stores/{sid}/brand-settings", json={"amazon_brand_name": "Evil"},
+                      headers=b).status_code == 404
+    assert client.get(f"{API}/stores/{sid}/brand-settings").json()["amazon_brand_name"] == "Acme"
+
+
+def test_brand_settings_are_exported_and_purged(client):
+    from warden.m2m_store import closure
+    sid = _store(client)
+    client.put(f"{API}/stores/{sid}/brand-settings", json={"applicant_country": "DE"})
+    assert closure.export_tenant("tenant-a")["stores"][0]["brand_settings"]["applicant_country"] == "DE"
+    assert closure.purge_tenant("tenant-a")["brand_settings"] == 1
+
+
+def test_brand_settings_never_reach_a_public_view(client):
+    sid = _store(client)
+    client.put(f"{API}/stores/{sid}/brand-settings", json={"amazon_brand_name": "SecretBrand"})
+    from warden.m2m_store import storefront as sf
+    assert "SecretBrand" not in str(sf.get_public_store("acme"))

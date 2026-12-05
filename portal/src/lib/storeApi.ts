@@ -201,6 +201,10 @@ export type TrademarkCheckRow = {
   serial_number: string; evidence_sha256: string; created_at: string
 }
 
+export type BrandSettings = {
+  applicant_country: string; amazon_brand_name: string; us_counsel_required: boolean; updated_at: string
+}
+
 export type TrademarkMark = {
   id: string; serial_number: string; tsdr_status: string; mark: string; status_text: string
   registration_date: string; application_date: string; owner: string; checked_at: string; created_at: string
@@ -294,6 +298,9 @@ export const storeApi = {
     send<TrademarkMark>('post', `/stores/${storeId}/trademarks`, { serial_number }),
   refreshTrademark: (id: string) => send<TrademarkMark>('post', `/trademarks/${id}/refresh`, {}),
   deleteTrademark: (id: string) => del(`/trademarks/${id}`),
+  brandSettings: (storeId: string) => get<BrandSettings>(`/stores/${storeId}/brand-settings`),
+  putBrandSettings: (storeId: string, body: Pick<BrandSettings, 'applicant_country' | 'amazon_brand_name'>) =>
+    send<BrandSettings>('put', `/stores/${storeId}/brand-settings`, body),
   brandCases: (storeId: string) => get<BrandCase[]>(`/stores/${storeId}/brand-cases`),
   addBrandCase: (storeId: string, body: Pick<BrandCase, 'case_number' | 'kind' | 'status' | 'opened_on' | 'trademark_id'>) =>
     send<BrandCase>('post', `/stores/${storeId}/brand-cases`, body),

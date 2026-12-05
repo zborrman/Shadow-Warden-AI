@@ -925,6 +925,18 @@ async def delete_brand_case(case_id: str, auth: AuthResult = OwnerDep):
         tm.delete_case(auth.tenant_id, case_id)
 
 
+@router.get("/stores/{store_id}/brand-settings", response_model=dict)
+async def get_brand_settings(store_id: str, auth: AuthResult = OwnerDep):
+    with _store_errors():
+        return tm.get_brand_settings(store_id, auth.tenant_id)
+
+
+@router.put("/stores/{store_id}/brand-settings", response_model=dict)
+async def put_brand_settings(store_id: str, body: tm.BrandSettingsIn, auth: AuthResult = OwnerDep):
+    with _store_errors():
+        return tm.put_brand_settings(store_id, auth.tenant_id, body)
+
+
 class TranslateIn(BaseModel):
     locales: list[str] = Field(min_length=1, max_length=len(STORE_LOCALES) - 1)
 

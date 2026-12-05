@@ -5,8 +5,8 @@
 // The notice itself never leaves this page: an .eml file is read here to fill
 // the form, its SHA-256 is shown as a receipt, and only the fields below go to
 // the gateway. The answer is a risk estimate, not a verdict (SP-06).
-import { useRef, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ExternalLink, FileUp, Info, Loader2, ShieldAlert, ShieldCheck } from 'lucide-react'
 import clsx from 'clsx'
 import { Button } from '@/components/ui'
@@ -78,6 +78,9 @@ export function TrademarkTab({ store }: { store: Store }) {
   const [receipt, setReceipt] = useState<{ name: string; hash: string } | null>(null)
   const [fileError, setFileError] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
+  const brand = useQuery({ queryKey: ['tm-brand', store.id], queryFn: () => storeApi.brandSettings(store.id) })
+  const savedCountry = brand.data?.applicant_country ?? ''
+  useEffect(() => { if (savedCountry) setF(p => (p.country ? p : { ...p, country: savedCountry })) }, [savedCountry])
   const set = (k: keyof typeof EMPTY) => (e: { target: { value: string } }) => setF(p => ({ ...p, [k]: e.target.value }))
 
   const amountList = f.amounts.split(/[\s,;]+/).map(a => a.replace(/^\$/, '')).filter(Boolean)
@@ -121,7 +124,7 @@ export function TrademarkTab({ store }: { store: Store }) {
   }
 
   function clear() {
-    setF(EMPTY); setReceipt(null); setFileError(''); check.reset()
+    setF({ ...EMPTY, country: savedCountry }); setReceipt(null); setFileError(''); check.reset()
     if (fileRef.current) fileRef.current.value = ''
   }
 
@@ -237,7 +240,7 @@ export function TrademarkTab({ store }: { store: Store }) {
 
       <CheckHistory store={store} />
       <MarksPanel store={store} />
-      <BrandRegistryPanel />
+      <BrandRegistryPanel store={store} />
       <BrandCasesPanel store={store} />
     </div>
   )
