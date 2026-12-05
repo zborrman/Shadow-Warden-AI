@@ -1,0 +1,59 @@
+# Trademark notice check — build plan
+
+Owner request 2026-12-05: a "Trademark & IP" section in the Store Builder's
+side menu that helps a seller tell a real USPTO notice from a solicitation
+scam. English only (the owner's choice; the label falls back to English in the
+other ten portal languages).
+
+The owner's brief (`master_plan_trademark_shield_for_claude_code.md`) was
+written for another repository layout. This plan maps it onto this one and
+records where it departs from the brief, and why.
+
+## Departures from the brief
+
+| Brief | Here | Why |
+|-------|------|-----|
+| `services/m2m_store/trademarks/*`, `apps/portal/…` | `warden/m2m_store/trademark_check.py`, `warden/m2m_store/tsdr.py`, `portal/src/app/store/manage/_components/TrademarkTab.tsx` | the real paths; freeze: no new top-level package |
+| a new FastAPI router + compose service | one route in the existing `/m2m-store` router; compose passes `TSDR_API_KEY` only | freeze: no new routers |
+| `verdict = "SCAM_BLOCKED"` | `risk = likely_scam / suspicious / no_red_flags_found` | SP-06: risk, never a verdict; the platform blocks nothing |
+| `brand_tsdr_verified: true` in the public UCP feed | **not built** | a serial number a seller types proves nothing about who owns the mark; anyone could type a famous brand's number and have agents read "verified". Needs proof of ownership first |
+| raw `.eml`/`.pdf` hashed in the browser, server works from the hash | the browser reads the file and sends only fields (sender domain, amounts, channel, serial, dates); the SHA-256 is shown to the seller as a receipt and is not stored | the server cannot check a hash for scam signs; no content is kept |
+| TEAS "fully retired on 2026-12-05" flag | not encoded | no source found; SP-05 — every rule has a source |
+| a `@uspto.gov` sender reads as genuine | never | a From header can be forged; the answer always says "check TSDR yourself" |
+
+## Stages and their gates
+
+Every stage ends with: `ruff`, `mypy`, the stage's own tests, and the ratchets
+(route inventory, anonymous read/write probes, tenant isolation, scattered
+`getenv`, counter-less fail-open). The portal stage adds `tsc` and `next build`.
+
+1. **Rules engine** (`trademark_check.py`) — pure, deterministic, no network.
+   Sender domain (exact `uspto.gov` or a subdomain; look-alikes and punycode
+   flagged), phone call with a payment demand, amounts that are no official
+   per-class fee, wording of known private "registry/publication" offers,
+   Section 8 window from the registration date, foreign domicile (37 CFR 2.11).
+   Fees and sources carry `FEES_CHECKED`. Gate: unit tests per flag.
+2. **TSDR client** (`tsdr.py`) — `https://tsdrapi.uspto.gov/ts/cd/casestatus/sn{serial}/info`,
+   key from `TSDR_API_KEY` sent as `USPTO-API-KEY`, serial `^\d{8}$`, constant
+   host, `defusedxml`, 1 MB cap, 10 s timeout, 12 h cache in Redis (in-process
+   fallback) with a lock against a stampede. No key → the check runs without
+   TSDR and says so. Gate: tests on an XML fixture; XXE payload refused; no
+   real request. The ST.96 field names are not yet checked against a live
+   answer — probe once the key exists.
+3. **Route** — `POST /m2m-store/trademark-check`, `OwnerDep`, per-IP limit,
+   nothing stored, nothing logged but lengths. Gate: auth/anonymous tests,
+   route inventory, openapi export.
+4. **Portal** — `TrademarkTab.tsx` in the Store Builder side menu (group
+   "Brand"), shared `settings` components and the AppShell look; an optional
+   `.eml` file read in the browser to prefill the form. Gate: `tsc`, build.
+5. **Claims + docs** — a capability-matrix row, CLAUDE.md exemption line,
+   `.env.example`. Gate: claims tests.
+6. **Walk every button** — Playwright against the local portal and the mock
+   gateway: every Store Builder section, every button on the new screen,
+   error and empty states. Fix what fails.
+
+## Owner action
+
+A TSDR API key (USPTO.gov account → API key manager). It is a different key
+from the Open Data Portal one. Put it in `/opt/shadow-warden/.env` as
+`TSDR_API_KEY`; nobody else writes that file.

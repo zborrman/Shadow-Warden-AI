@@ -97,6 +97,7 @@ from warden.m2m_store.security import (
     validate_order_request,
 )
 from warden.m2m_store.store_agent import get_agent
+from warden.m2m_store.trademark_check import NoticeIn as _TrademarkNoticeIn
 from warden.marketplace.actor_binding import CallerAgent, caller_agent_binding
 
 log = logging.getLogger("warden.m2m_store.api")
@@ -823,6 +824,28 @@ async def listing_lint_batch(body: ListingBatchIn, auth: AuthResult = OwnerDep):
     """The same check for every row of a catalog export, in order."""
     from warden.m2m_store.listing_lint import lint
     return [lint({"name": i.name, "description": i.description}) for i in body.items]
+
+
+@router.post("/trademark-check", response_model=dict)
+@_limiter.limit("30/minute")
+async def trademark_check(request: Request, body: _TrademarkNoticeIn, auth: AuthResult = OwnerDep):
+    """Risk estimate for a trademark notice: USPTO, or a private solicitation?
+
+    Takes fields the seller reads off the notice, never the notice itself;
+    stores nothing. Adds the USPTO's own record (TSDR) when a key is set.
+    """
+    import asyncio
+
+    from warden.m2m_store import trademark_check as tc
+    from warden.m2m_store import tsdr
+
+    official: dict | None = None
+    if body.serial_number:
+        if tsdr.configured():
+            official = await asyncio.to_thread(tsdr.lookup, body.serial_number)
+        else:
+            official = {"status": "not_configured"}
+    return tc.check_notice(body, official)
 
 
 class TranslateIn(BaseModel):

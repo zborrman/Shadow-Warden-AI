@@ -235,6 +235,11 @@ class Settings:
     anthropic_api_key: str = field(
         default_factory=lambda: _env("ANTHROPIC_API_KEY", "")
     )
+    # USPTO TSDR key for the store's trademark notice check (owner, 2026-12-05).
+    # A TSDR key, not the Open Data Portal one; never logged, never returned.
+    tsdr_api_key: str = field(
+        default_factory=lambda: _env("TSDR_API_KEY", "")
+    )
     # Which LLM backend to use for rule evolution: auto | claude | nemotron.
     evolution_engine: str = field(
         default_factory=lambda: _env("EVOLUTION_ENGINE", "auto").lower().strip()

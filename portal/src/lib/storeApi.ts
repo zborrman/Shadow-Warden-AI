@@ -166,6 +166,31 @@ const send = <T,>(method: 'post' | 'put' | 'patch', p: string, body: unknown) =>
   api.request<T>({ method, url: `${BASE}${p}`, data: body }).then(r => r.data)
 const del  = (p: string) => api.delete(`${BASE}${p}`).then(() => undefined)
 
+/** What the seller reads off a trademark notice; never the notice itself. */
+export type TrademarkNotice = {
+  channel: 'email' | 'letter' | 'phone_call' | 'other'
+  sender_domain: string
+  payment_link_domain: string
+  amounts_usd: number[]
+  classes: number
+  stated_purpose: string
+  serial_number: string
+  registration_date: string | null
+  applicant_country: string
+}
+
+export type TrademarkFlag = { code: string; severity: 'critical' | 'warning' | 'info'; message: string; source: string }
+
+export type TrademarkResult = {
+  risk: 'likely_scam' | 'suspicious' | 'no_red_flags_found'
+  flags: TrademarkFlag[]
+  tsdr: { status: 'found' | 'not_found' | 'unavailable' | 'not_configured'; record?: Record<string, string>; detail?: string } | null
+  tsdr_link: string | null
+  fees_checked: string
+  official_fees_usd: Record<string, number>
+  note: string
+}
+
 export const storeApi = {
   listStores:   () => get<Store[]>('/stores'),
   createStore:  (body: Pick<Store, 'slug' | 'name' | 'description' | 'default_currency' | 'currencies' | 'locales'>) =>
@@ -235,6 +260,7 @@ export const storeApi = {
   /** The text check for every row of a catalog export, in order (max 2000). */
   lintListings: (items: { name: string; description: string }[]) =>
     send<{ term: string; category: string; field: string; basis: string; suggestion: string }[][]>('post', '/listing-lint/batch', { items }),
+  trademarkCheck: (body: TrademarkNotice) => send<TrademarkResult>('post', '/trademark-check', body),
   /** Counts labels against the plan's monthly allowance before they are drawn (403 plan_limit when over). */
   useLabels: (count: number) => send<{ used: number; limit: number }>('post', '/labels/usage', { count }),
   deleteJournal: (storeId: string, id: string, entryId: string) =>

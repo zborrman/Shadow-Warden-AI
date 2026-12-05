@@ -49,6 +49,15 @@ Exempt: security fixes, work that a numbered phase of the launch programme calls
 for, and repairs to something already shipped. When declining work under this
 rule, name the rule — do not silently narrow the scope.
 
+**Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
+"Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
+It brings one new outside integration, the USPTO **TSDR** status API, read-only,
+key `TSDR_API_KEY` on the gateway only (not the ODP key). It lives in
+`warden/m2m_store/` behind the existing `/m2m-store` router; the screen is
+English only. Nothing it learns is published: a serial number a seller types
+proves nothing about who owns the mark, so no "verified brand" flag reaches the
+storefront or the UCP feed.
+
 **Seller-protection exemption (owner, 2026-11-24).** Phases S0–S5 of
 `docs/seller-protection-programme.md` are exempt, and so is R8 (store CRM, GTIN,
 labels — lifted by the owner on 2026-11-12, recorded here for the first time).

@@ -1,0 +1,209 @@
+"""
+warden/m2m_store/tsdr.py
+────────────────────────
+The USPTO's own record of a trademark, from TSDR (Trademark Status & Document
+Retrieval), for the trademark notice check.
+
+* Key: ``TSDR_API_KEY``, sent as the ``USPTO-API-KEY`` header. It is a TSDR
+  key, not the Open Data Portal one, and it lives on the gateway only.
+* Host: one constant. The serial number is checked as 8 digits before it goes
+  into the path, so no caller input can steer the request.
+* Answer: ST.96 XML, parsed with ``defusedxml`` (no entities, no DTD) after a
+  1 MB cap. Only four fields are read, by local name.
+* Cache: 12 hours per serial (TSDR allows 60 status reads a minute per key),
+  in Redis when it is reachable, otherwise in this process. A short lock keeps
+  a burst of identical requests to one upstream call.
+
+The element names below follow the ST.96 trademark schema; they have not yet
+been checked against a live TSDR answer (no key yet). ``lookup()`` reports
+``unavailable`` rather than guessing when an answer cannot be read.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+import time
+
+import httpx
+
+from warden.observability import Reason, record_failopen
+
+log = logging.getLogger("warden.m2m_store.tsdr")
+
+TSDR_BASE = "https://tsdrapi.uspto.gov/ts/cd/casestatus/sn{serial}/info.xml"
+CACHE_TTL_S = 43_200
+NOT_FOUND_TTL_S = 3_600
+LOCK_TTL_S = 15
+MAX_BYTES = 1_000_000
+TIMEOUT_S = 10.0
+_SERIAL = re.compile(r"^\d{8}$")
+_PREFIX = "warden:tsdr:sn:"
+
+_local: dict[str, tuple[float, str]] = {}
+_local_lock = threading.Lock()
+
+
+class TsdrNotConfiguredError(RuntimeError):
+    """No TSDR key on this gateway."""
+
+
+def _key() -> str:
+    from warden.config import settings
+    return settings.tsdr_api_key
+
+
+def configured() -> bool:
+    return bool(_key())
+
+
+def _redis():
+    from warden.cache import _get_client
+    return _get_client()
+
+
+def _cache_get(serial: str) -> dict | None:
+    r = _redis()
+    raw: str | None = None
+    if r is not None:
+        try:
+            raw = r.get(_PREFIX + serial)
+        except Exception as exc:
+            record_failopen("tsdr_cache", Reason.REDIS_UNAVAILABLE, exc)
+    if raw is None:
+        with _local_lock:
+            hit = _local.get(serial)
+            if hit and hit[0] > time.time():
+                raw = hit[1]
+    return json.loads(raw) if raw else None
+
+
+def _cache_put(serial: str, value: dict, ttl: int) -> None:
+    raw = json.dumps(value)
+    r = _redis()
+    if r is not None:
+        try:
+            r.set(_PREFIX + serial, raw, ex=ttl)
+            return
+        except Exception as exc:
+            record_failopen("tsdr_cache", Reason.REDIS_UNAVAILABLE, exc)
+    with _local_lock:
+        _local[serial] = (time.time() + ttl, raw)
+
+
+def _acquire(serial: str) -> bool:
+    r = _redis()
+    if r is None:
+        return True
+    try:
+        return bool(r.set(_PREFIX + serial + ":lock", "1", nx=True, ex=LOCK_TTL_S))
+    except Exception as exc:
+        record_failopen("tsdr_cache", Reason.REDIS_UNAVAILABLE, exc)
+        return True
+
+
+def _release(serial: str) -> None:
+    r = _redis()
+    if r is not None:
+        try:
+            r.delete(_PREFIX + serial + ":lock")
+        except Exception as exc:
+            record_failopen("tsdr_cache", Reason.REDIS_UNAVAILABLE, exc)
+
+
+def _local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def parse_status(xml_bytes: bytes) -> dict:
+    """The four fields the check uses, from one ST.96 status document."""
+    from defusedxml.ElementTree import fromstring
+
+    if len(xml_bytes) > MAX_BYTES:
+        raise ValueError("TSDR answer too large")
+    root = fromstring(xml_bytes, forbid_dtd=True)
+    wanted = {
+        "MarkVerbalElementText": "mark",
+        "MarkCurrentStatusExternalDescriptionText": "status_text",
+        "RegistrationDate": "registration_date",
+        "ApplicationDate": "application_date",
+        "EntityName": "owner",
+    }
+    found: dict[str, str] = {}
+    for el in root.iter():
+        name = wanted.get(_local_name(el.tag))
+        if name and name not in found and el.text and el.text.strip():
+            found[name] = el.text.strip()[:300]
+    for k in ("registration_date", "application_date"):
+        if k in found:
+            found[k] = found[k][:10]
+    if not found:
+        raise ValueError("No trademark fields in the TSDR answer")
+    return found
+
+
+def _fetch(serial: str, client: httpx.Client | None) -> dict:
+    url = TSDR_BASE.format(serial=serial)
+    own = client is None
+    c = client or httpx.Client(timeout=TIMEOUT_S, follow_redirects=False)
+    try:
+        with c.stream("GET", url, headers={"USPTO-API-KEY": _key(), "Accept": "application/xml"}) as resp:
+            if resp.status_code == 404:
+                return {"status": "not_found"}
+            if resp.status_code != 200:
+                record_failopen("tsdr", Reason.BACKEND_ERROR)
+                return {"status": "unavailable", "detail": f"TSDR answered {resp.status_code}"}
+            body = b""
+            for chunk in resp.iter_bytes():
+                body += chunk
+                if len(body) > MAX_BYTES:
+                    record_failopen("tsdr", Reason.PARSE_ERROR)
+                    return {"status": "unavailable", "detail": "TSDR answer too large"}
+        try:
+            return {"status": "found", "record": parse_status(body)}
+        except Exception as exc:
+            record_failopen("tsdr", Reason.PARSE_ERROR, exc)
+            return {"status": "unavailable", "detail": "TSDR answer could not be read"}
+    except httpx.TimeoutException as exc:
+        record_failopen("tsdr", Reason.TIMEOUT, exc)
+        return {"status": "unavailable", "detail": "TSDR did not answer in time"}
+    except httpx.HTTPError as exc:
+        record_failopen("tsdr", Reason.NETWORK_ERROR, exc)
+        return {"status": "unavailable", "detail": "TSDR could not be reached"}
+    finally:
+        if own:
+            c.close()
+
+
+def lookup(serial: str, client: httpx.Client | None = None) -> dict:
+    """``{"status": found|not_found|unavailable, "record"?, "cache"}`` for one serial.
+
+    Raises ``TsdrNotConfiguredError`` when no key is set.
+    """
+    if not _SERIAL.match(serial):
+        raise ValueError("serial must be 8 digits")
+    if not configured():
+        raise TsdrNotConfiguredError("TSDR_API_KEY is not set")
+
+    cached = _cache_get(serial)
+    if cached is not None:
+        return {**cached, "cache": "hit"}
+
+    if not _acquire(serial):
+        # Someone else is fetching this serial right now; wait briefly for it.
+        for _ in range(20):
+            time.sleep(0.25)
+            cached = _cache_get(serial)
+            if cached is not None:
+                return {**cached, "cache": "hit"}
+        return {"status": "unavailable", "detail": "TSDR lookup busy, try again", "cache": "miss"}
+    try:
+        result = _fetch(serial, client)
+        if result["status"] == "found":
+            _cache_put(serial, result, CACHE_TTL_S)
+        elif result["status"] == "not_found":
+            _cache_put(serial, result, NOT_FOUND_TTL_S)
+        return {**result, "cache": "miss"}
+    finally:
+        _release(serial)
