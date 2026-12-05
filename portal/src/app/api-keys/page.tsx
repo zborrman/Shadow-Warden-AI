@@ -20,10 +20,13 @@ interface ApiKey {
 function CopyButton({ text }: { text: string }) {
   const { t } = useUi()
   const [copied, setCopied] = useState(false)
-  function copy() {
-    navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  async function copy() {
+    // A key is shown once: never say "copied" unless the clipboard took it.
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch { /* clipboard blocked: the key stays on screen to copy by hand */ }
   }
   return (
     <button onClick={copy} className="btn-secondary px-3 py-1.5 text-xs">
