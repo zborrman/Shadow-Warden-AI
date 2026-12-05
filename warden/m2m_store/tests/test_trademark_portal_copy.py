@@ -16,10 +16,9 @@ BOTH = TAB + PANELS
 
 
 def test_the_scam_report_is_a_draft_the_seller_sends():
-    assert "mailto:${USPTO_SCAM_MAILBOX}" in TAB
+    assert "mailtoHref(USPTO_SCAM_MAILBOX, { subject, body:" in TAB
     assert "const USPTO_SCAM_MAILBOX = 'TMScams@uspto.gov'" in TAB
     assert "We send nothing" in TAB
-    assert "encodeURIComponent(subject)" in TAB and "encodeURIComponent(lines.join" in TAB
 
 
 def test_the_brand_registry_panel_cites_its_sources():

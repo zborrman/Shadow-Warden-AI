@@ -11,6 +11,7 @@ import { AlertTriangle, ExternalLink, FileUp, Info, Loader2, ShieldAlert, Shield
 import clsx from 'clsx'
 import { Button } from '@/components/ui'
 import { errorMessage, storeApi, type Store, type TrademarkNotice, type TrademarkResult } from '@/lib/storeApi'
+import { mailtoHref } from '@/lib/mailto'
 import { SelectInput, TextInput } from './fields'
 import { BrandCasesPanel, BrandRegistryPanel, CheckHistory, MarksPanel } from './TrademarkPanels'
 
@@ -265,7 +266,7 @@ export function scamReportHref(f: typeof EMPTY, hash: string): string {
     'The original email is attached.',
   ]
   const subject = `Suspected trademark scam${f.serial.trim() ? ` - serial ${f.serial.trim()}` : ''}`
-  return `mailto:${USPTO_SCAM_MAILBOX}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(lines.join('\n'))}`
+  return mailtoHref(USPTO_SCAM_MAILBOX, { subject, body: lines.join('\n') })
 }
 
 function ReportToUspto({ f, hash }: { f: typeof EMPTY; hash: string }) {
