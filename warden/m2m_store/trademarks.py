@@ -11,6 +11,9 @@ What the Trademark & IP section keeps for a seller, per store:
   public fields TSDR returns (mark, status, dates, owner as registered).
 * ``m2m_brand_cases`` — Amazon Brand Registry case numbers the seller types,
   with a kind, a status and dates. No free text in this version.
+* ``m2m_brand_settings`` — one row per store: the trademark owner's country
+  (to pre-fill the notice check) and the exact brand name the seller uses on
+  Amazon (to pre-fill the Brand Registry comparison). Private to the seller.
 
 The brief asked for PostgreSQL with row-level security. The store's data lives
 in the module's SQLite database (``ddl_registry``, ``db_key="m2m_store"``) and
@@ -91,6 +94,13 @@ _DDL = f"""
         UNIQUE (store_id, case_number)
     );
     CREATE INDEX IF NOT EXISTS idx_m2m_brand_cases_store ON m2m_brand_cases(tenant_id, store_id);
+    CREATE TABLE IF NOT EXISTS m2m_brand_settings (
+        store_id          TEXT PRIMARY KEY,
+        tenant_id         TEXT NOT NULL,
+        applicant_country TEXT NOT NULL DEFAULT '' CHECK (applicant_country = '' OR length(applicant_country) = 2),
+        amazon_brand_name TEXT NOT NULL DEFAULT '' CHECK (length(amazon_brand_name) <= 200),
+        updated_at        TEXT NOT NULL
+    );
 """
 register("m2m_store", "trademarks", _DDL)
 
@@ -339,16 +349,76 @@ def delete_case(tenant_id: str, case_id: str) -> None:
         con.execute("DELETE FROM m2m_brand_cases WHERE id=? AND tenant_id=?", (case_id, tenant_id))
 
 
+# ── Brand settings ────────────────────────────────────────────────────────────
+
+_COUNTRY = re.compile(r"^[A-Z]{2}$")
+
+
+class BrandSettingsIn(BaseModel):
+    applicant_country: str = Field(default="", max_length=2)
+    amazon_brand_name: str = Field(default="", max_length=200)
+
+    @field_validator("applicant_country")
+    @classmethod
+    def _country(cls, v: str) -> str:
+        v = v.strip().upper()
+        if v and not _COUNTRY.match(v):
+            raise ValueError("Two letters, such as US, IL or DE")
+        return v
+
+    @field_validator("amazon_brand_name")
+    @classmethod
+    def _brand(cls, v: str) -> str:
+        # Kept exactly as typed apart from the outer spaces: the point is a
+        # letter-for-letter comparison, so case, hyphens and inner spaces stay.
+        if any(ord(c) < 32 or ord(c) == 127 for c in v):
+            raise ValueError("The brand name has a control character in it")
+        return v.strip()
+
+
+def _settings_view(country: str, brand: str, updated_at: str) -> dict[str, Any]:
+    # 37 CFR 2.11(a): an applicant domiciled outside the US is represented by a
+    # US-licensed attorney. Shown as a reminder, never as a legal finding.
+    return {"applicant_country": country, "amazon_brand_name": brand,
+            "us_counsel_required": bool(country) and country != "US", "updated_at": updated_at}
+
+
+def get_brand_settings(store_id: str, tenant_id: str) -> dict[str, Any]:
+    sf.get_store(store_id, tenant_id)
+    with _db_lock, _conn() as con:
+        r = con.execute("SELECT * FROM m2m_brand_settings WHERE store_id=? AND tenant_id=?",
+                        (store_id, tenant_id)).fetchone()
+    if r is None:
+        return _settings_view("", "", "")
+    return _settings_view(r["applicant_country"], r["amazon_brand_name"], r["updated_at"])
+
+
+def put_brand_settings(store_id: str, tenant_id: str, body: BrandSettingsIn) -> dict[str, Any]:
+    sf.get_store(store_id, tenant_id)
+    now = _now()
+    with _db_lock, _conn() as con:
+        con.execute(
+            "INSERT INTO m2m_brand_settings(store_id, tenant_id, applicant_country, amazon_brand_name,"
+            " updated_at) VALUES (?,?,?,?,?) ON CONFLICT(store_id) DO UPDATE SET"
+            " applicant_country=excluded.applicant_country,"
+            " amazon_brand_name=excluded.amazon_brand_name, updated_at=excluded.updated_at"
+            " WHERE m2m_brand_settings.tenant_id=excluded.tenant_id",
+            (store_id, tenant_id, body.applicant_country, body.amazon_brand_name, now))
+    return get_brand_settings(store_id, tenant_id)
+
+
 # ── Account export / closure ──────────────────────────────────────────────────
 
 def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
     return {"trademarks": list_marks(store_id, tenant_id),
             "trademark_checks": list_checks(store_id, tenant_id, limit=MAX_CHECKS),
-            "brand_cases": list_cases(store_id, tenant_id)}
+            "brand_cases": list_cases(store_id, tenant_id),
+            "brand_settings": get_brand_settings(store_id, tenant_id)}
 
 
 PURGE_SQL = {
     "trademark_checks": "DELETE FROM m2m_trademark_checks WHERE tenant_id=?",
     "trademarks": "DELETE FROM m2m_trademarks WHERE tenant_id=?",
     "brand_cases": "DELETE FROM m2m_brand_cases WHERE tenant_id=?",
+    "brand_settings": "DELETE FROM m2m_brand_settings WHERE tenant_id=?",
 }
