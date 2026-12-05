@@ -21,7 +21,7 @@ const EMPTY = {
 }
 
 const RISK: Record<TrademarkResult['risk'], { label: string; tone: string; icon: React.ElementType }> = {
-  likely_scam: { label: 'Likely a scam', tone: 'border-red-500/40 bg-red-500/10 text-red-300', icon: ShieldAlert },
+  likely_scam: { label: 'Strong signs of a scam', tone: 'border-red-500/40 bg-red-500/10 text-red-300', icon: ShieldAlert },
   suspicious: { label: 'Suspicious', tone: 'border-amber-400/40 bg-amber-400/10 text-amber-300', icon: AlertTriangle },
   no_red_flags_found: { label: 'No red flags found', tone: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300', icon: ShieldCheck },
 }
@@ -118,7 +118,8 @@ export function TrademarkTab() {
     <div className="space-y-6">
       <p className="text-sm text-slate-400">
         Got a letter, email or call about your trademark asking you to pay? Enter what it says. We compare it with
-        the USPTO&apos;s published fees and warnings and, when a serial number is given, with the USPTO&apos;s own record.
+        the USPTO&apos;s published fees and scam warnings. When a serial number is given and the USPTO record lookup is
+        switched on, we also compare it with the USPTO&apos;s own record.
       </p>
 
       <form
@@ -208,6 +209,10 @@ export function TrademarkTab() {
                 <li key={k} className="flex justify-between gap-4"><span>{k}</span><span className="font-mono">${v}</span></li>
               ))}
             </ul>
+            <a href="https://www.uspto.gov/learning-and-resources/fees-and-payment/uspto-fee-schedule" target="_blank"
+              rel="noopener noreferrer" className="mt-2 inline-flex items-center gap-1 text-xs text-brand-400 hover:underline">
+              Source: USPTO fee schedule <ExternalLink className="h-3 w-3" />
+            </a>
           </details>
         </section>
       )}

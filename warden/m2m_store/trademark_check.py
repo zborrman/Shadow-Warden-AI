@@ -261,8 +261,9 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
         if not is_official_amount(amount, notice.classes):
             flags.append(Flag(
                 "AMOUNT_NOT_AN_OFFICIAL_FEE", Severity.WARNING,
-                f"${amount:,.2f} is not a USPTO trademark fee for {notice.classes} "
-                f"class(es) (fees checked {FEES_CHECKED}).",
+                f"${amount:,.2f} does not match any USPTO trademark fee we compare against "
+                f"for {notice.classes} class(es), alone or combined (fees checked "
+                f"{FEES_CHECKED}). Check it against the USPTO fee schedule.",
                 SRC_FEES))
 
     purpose = notice.stated_purpose.lower()
@@ -299,8 +300,8 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
         flags.append(Flag(
             "FOREIGN_DOMICILE_NEEDS_US_COUNSEL", Severity.INFO,
             "An applicant or registrant domiciled outside the US must be represented "
-            "before the USPTO by a US-licensed attorney (37 CFR 2.11). A real USPTO "
-            "notice goes to that attorney.",
+            "before the USPTO by a US-licensed attorney (37 CFR 2.11). If you have one, "
+            "ask them whether this notice is real.",
             SRC_COUNSEL))
 
     if notice.serial_number and tsdr is not None and tsdr.get("status") == "not_found":
@@ -309,7 +310,8 @@ def check_notice(notice: NoticeIn, tsdr: dict | None = None, today: date | None 
             # "no such serial" looks like (docs/trademark-check-plan.md).
             "SERIAL_NOT_IN_TSDR", Severity.WARNING,
             f"TSDR returned no record for serial {notice.serial_number}. Check the "
-            "number in TSDR yourself: a notice about a mark that does not exist is fake.",
+            "number in TSDR yourself. If no mark has this serial number, the notice is "
+            "very likely not from the USPTO.",
             TSDR_URL.format(serial=notice.serial_number)))
 
     severities = {f.severity for f in flags}
