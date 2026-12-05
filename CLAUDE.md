@@ -201,12 +201,14 @@ claude --print "$(cat workflows/autonomous-security-loop.md)"
 
 ## Skills (canonical: `.claude/skills/README.md`)
 
-Nineteen project skills are tracked in `.claude/skills/` and travel with a checkout:
+Twenty project skills are tracked in `.claude/skills/` and travel with a checkout:
 `run-warden` (verify a change against the live gateway), `site-health-check`
 (frontend audit of `site/`), `design-recon` + `shadow-warden-design` (design
 system), `ui-ux-pro-max` (vendored design-intelligence database — styles,
 palettes, font pairings, per-stack rules; queried via `scripts/search.py`,
-offline), `security-audit` (vendored from `cloudflare/security-audit-skill`: security
+offline), `design-taste-frontend` (vendored rules of tasteskill 2.5.1 for public `site/`
+pages; scripts and assets left out, our tokens and the Claims Rule win, see its `PROJECT.md`),
+`security-audit` (vendored from `cloudflare/security-audit-skill`: security
 reviews, and a multi-phase audit with re-verified findings when one is asked for), and thirteen web UI and motion skills vendored from `emilkowalski/skills`
 (`review-animations`, `break-ui`, `emil-design-eng` and others; listed in the README).
 Three project agents live in `.claude/agents/` (2026-11-25): `seller-claims-reviewer`
@@ -228,6 +230,7 @@ Reach for these by area, before writing code:
 | `warden/mcp/gateway.py`, `.mcp.json` | `mcp-server-dev:build-mcp-server` |
 | Any chart / stat tile / dashboard layout | `dataviz` (read before the first line of chart code) |
 | UI work in `site/`, `dashboard/`, `portal/` | `impeccable`, `ui-ux-pro-max` + `shadow-warden-design` |
+| A public marketing page in `site/` | `design-taste-frontend` (its `PROJECT.md` first) + `shadow-warden-design` |
 | Pre-PR | `security-review`, `coderabbit:code-review`, `simplify` |
 | Security audit of a subsystem, pen-test style | `security-audit` |
 
