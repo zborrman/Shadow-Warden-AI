@@ -183,10 +183,12 @@ export type TrademarkNotice = {
 
 export type TrademarkFlag = { code: string; severity: 'critical' | 'warning' | 'info'; message: string; source: string }
 
+export type TsdrEvent = { date: string; code: string; description: string }
+
 export type TrademarkResult = {
   risk: 'likely_scam' | 'suspicious' | 'no_red_flags_found'
   flags: TrademarkFlag[]
-  tsdr: { status: 'found' | 'not_found' | 'unavailable' | 'not_configured'; record?: Record<string, string>; detail?: string } | null
+  tsdr: { status: 'found' | 'not_found' | 'unavailable' | 'not_configured'; record?: Record<string, string | null | TsdrEvent[]>; detail?: string } | null
   tsdr_link: string | null
   fees_checked: string
   official_fees_usd: Record<string, number>
@@ -197,6 +199,10 @@ export type TrademarkResult = {
 export type TrademarkCheckRow = {
   id: string; risk: TrademarkResult['risk']; flag_codes: string[]; channel: string
   serial_number: string; evidence_sha256: string; created_at: string
+}
+
+export type BrandSettings = {
+  applicant_country: string; amazon_brand_name: string; us_counsel_required: boolean; updated_at: string
 }
 
 export type TrademarkMark = {
@@ -292,6 +298,9 @@ export const storeApi = {
     send<TrademarkMark>('post', `/stores/${storeId}/trademarks`, { serial_number }),
   refreshTrademark: (id: string) => send<TrademarkMark>('post', `/trademarks/${id}/refresh`, {}),
   deleteTrademark: (id: string) => del(`/trademarks/${id}`),
+  brandSettings: (storeId: string) => get<BrandSettings>(`/stores/${storeId}/brand-settings`),
+  putBrandSettings: (storeId: string, body: Pick<BrandSettings, 'applicant_country' | 'amazon_brand_name'>) =>
+    send<BrandSettings>('put', `/stores/${storeId}/brand-settings`, body),
   brandCases: (storeId: string) => get<BrandCase[]>(`/stores/${storeId}/brand-cases`),
   addBrandCase: (storeId: string, body: Pick<BrandCase, 'case_number' | 'kind' | 'status' | 'opened_on' | 'trademark_id'>) =>
     send<BrandCase>('post', `/stores/${storeId}/brand-cases`, body),

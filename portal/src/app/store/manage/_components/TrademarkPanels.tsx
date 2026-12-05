@@ -2,10 +2,10 @@
 // Trademark & IP: past checks, the seller's own marks and Amazon Brand
 // Registry case numbers. English only (owner, 2026-12-05). Nothing here is
 // published: a serial number a seller types proves nothing about ownership.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
-import { ExternalLink, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { ExternalLink, Loader2, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
 import { Button } from '@/components/ui'
 import {
@@ -198,6 +198,126 @@ export function BrandCasesPanel({ store }: { store: Store }) {
             ))}
           </ul>
         )}
+    </Section>
+  )
+}
+
+// Amazon's own wording, from https://sell.amazon.com/brand-registry (checked 2026-12-05):
+// "Your trademark text must match the brand name on your Brand Registry application" and
+// "a text-based mark (word mark) or an image-based mark with words, letters, or numbers".
+const BRAND_REGISTRY_PAGE = 'https://sell.amazon.com/brand-registry'
+const TMEP_LABELS_TAGS = 'https://tmep.uspto.gov/RDMS/TMEP/print?href=TMEP-900d1e636.html&version=current'
+const TMEP_MOCKUPS = 'https://tmep.uspto.gov/RDMS/TMEP/print?version=current&href=TMEP-900d1e489.html'
+
+export type BrandMatch = 'empty' | 'identical' | 'case' | 'spacing' | 'different'
+
+/** Compares the trademark text with the Amazon brand name, as typed. Text only: no lookup. */
+export function compareBrand(mark: string, brand: string): BrandMatch {
+  const a = mark.trim(), b = brand.trim()
+  if (!a || !b) return 'empty'
+  if (a === b) return 'identical'
+  if (a.toLowerCase() === b.toLowerCase()) return 'case'
+  const bare = (v: string) => v.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '')
+  return bare(a) && bare(a) === bare(b) ? 'spacing' : 'different'
+}
+
+const MATCH_TEXT: Record<Exclude<BrandMatch, 'empty'>, { tone: string; text: string }> = {
+  identical: { tone: 'text-emerald-300', text: 'The two are the same, letter for letter.' },
+  case: { tone: 'text-amber-300', text: 'They differ only in capital letters. Use the same capitals in both.' },
+  spacing: { tone: 'text-amber-300', text: 'They differ in spaces or punctuation. Make them the same.' },
+  different: { tone: 'text-red-300', text: 'These are different names.' },
+}
+
+const MARK_KINDS = [
+  { value: 'word', label: 'Word mark (standard characters)' },
+  { value: 'design_text', label: 'Design mark with words, letters or numbers' },
+  { value: 'design_only', label: 'Design mark with no words, letters or numbers' },
+]
+
+export function BrandRegistryPanel({ store }: { store: Store }) {
+  const qc = useQueryClient()
+  const key = ['tm-brand', store.id]
+  const saved = useQuery({ queryKey: key, queryFn: () => storeApi.brandSettings(store.id) })
+  const marks = useQuery({ queryKey: ['tm-marks', store.id], queryFn: () => storeApi.trademarks(store.id) })
+  const [mark, setMark] = useState('')
+  const [brand, setBrand] = useState('')
+  const [country, setCountry] = useState('')
+  const [kind, setKind] = useState('word')
+  // Fill once from what is saved, and the trademark text from the first watched mark.
+  useEffect(() => {
+    if (!saved.data) return
+    setBrand(b => b || saved.data.amazon_brand_name)
+    setCountry(c => c || saved.data.applicant_country)
+  }, [saved.data])
+  useEffect(() => {
+    const first = marks.data?.find(m => m.mark)?.mark
+    if (first) setMark(m => m || first)
+  }, [marks.data])
+  const save = useMutation({
+    mutationFn: () => storeApi.putBrandSettings(store.id, { applicant_country: country.trim().toUpperCase(), amazon_brand_name: brand }),
+    onSuccess: data => { qc.setQueryData(key, data); toast.success('Brand details saved') },
+    onError: e => toast.error(errorMessage(e)),
+  })
+  const badCountry = country.trim() !== '' && !/^[A-Za-z]{2}$/.test(country.trim())
+  const dirty = !!saved.data && (brand.trim() !== saved.data.amazon_brand_name
+    || country.trim().toUpperCase() !== saved.data.applicant_country)
+  const match = compareBrand(mark, brand)
+  const foreign = /^[A-Za-z]{2}$/.test(country.trim()) && country.trim().toUpperCase() !== 'US'
+  return (
+    <Section title="Before you apply to Amazon Brand Registry"
+      hint="A text comparison of what you type here, against Amazon's published rules. It is not Amazon's decision. Only the brand name and country are saved, for you alone; nothing is published.">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <TextInput label="Trademark text (as on the USPTO record)" value={mark} maxLength={200}
+          onChange={e => setMark(e.target.value)} />
+        <TextInput label="Brand name you will enter on Amazon" value={brand} maxLength={200}
+          onChange={e => setBrand(e.target.value)} />
+        <TextInput label="Trademark owner's country" placeholder="US" maxLength={2} value={country}
+          onChange={e => setCountry(e.target.value)} error={badCountry ? 'Two letters, such as US, IL or DE' : undefined}
+          hint="Also fills the notice check above." />
+      </div>
+      {foreign && (
+        <p className="text-sm text-slate-300">
+          An owner domiciled outside the US is represented before the USPTO by a US-licensed attorney (37 CFR 2.11).
+        </p>
+      )}
+      <div>
+        <Button type="button" variant="secondary" disabled={!dirty || badCountry || save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Save brand details
+        </Button>
+      </div>
+      {match !== 'empty' && (
+        <p className={clsx('text-sm', MATCH_TEXT[match].tone)} aria-live="polite">
+          {MATCH_TEXT[match].text}
+          {match !== 'identical' && ' Amazon asks that your trademark text match the brand name on your Brand Registry application.'}
+        </p>
+      )}
+      <SelectInput label="Kind of mark" value={kind} onChange={e => setKind(e.target.value)}>
+        {MARK_KINDS.map(k => <option key={k.value} value={k.value}>{k.label}</option>)}
+      </SelectInput>
+      {kind === 'design_only' && (
+        <p className="text-sm text-amber-300">
+          Amazon asks for a word mark, or a design mark with words, letters or numbers. A mark that is only a picture does not fit that.
+        </p>
+      )}
+      {kind === 'design_text' && (
+        <p className="text-sm text-slate-300">Amazon asks you to upload the image when you enroll. It should match your trademark record exactly.</p>
+      )}
+      <div className="space-y-1 text-sm text-slate-300">
+        <p className="font-semibold text-slate-200">Showing the mark in use (the USPTO specimen)</p>
+        <p>
+          A photo of the real product, or of its label, tag or packaging showing the mark, is the usual kind.
+          A rendering, digital mock-up or printer&apos;s proof is not accepted.
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+        {[[BRAND_REGISTRY_PAGE, 'Source: Amazon Brand Registry'], [TMEP_LABELS_TAGS, 'Source: TMEP 904.03(a), labels and tags'],
+          [TMEP_MOCKUPS, 'Source: TMEP 904.04(a), mock-ups']].map(([href, label]) => (
+          <a key={href} href={href} target="_blank" rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-brand-400 hover:underline">
+            {label} <ExternalLink className="h-3 w-3" />
+          </a>
+        ))}
+      </div>
     </Section>
   )
 }

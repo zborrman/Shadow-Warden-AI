@@ -102,3 +102,44 @@ a verified seller entity. `test_no_trademark_data_reaches_the_public_feeds` hold
 Tasks 5.1-5.2 (the tab in the Store Builder menu) shipped in #868, in the shared
 portal design; the agent purchase price is set by the server only
 (`test_a_request_is_priced_by_the_server_not_the_browser`).
+
+## Decision 2026-12-05 (v2 screen mock-up)
+
+Taken from the owner's `TrademarkIpShieldTab-v2.tsx`, each item checked against its source first:
+- **Report to the USPTO**: a `mailto:` draft to TMScams@uspto.gov that the seller sends from their
+  own mail app (SP-03). Source: uspto.gov "What to do if you've been scammed".
+- **Brand Registry pre-check**: compares the trademark text with the Amazon brand name as typed, and
+  flags a picture-only mark. Source: sell.amazon.com/brand-registry.
+- **Specimen hint**: labels, tags and packaging are acceptable specimens (TMEP 904.03(a)); renderings
+  and mock-ups are not (TMEP 904.04(a), 37 CFR 2.56(c)). The mock-up said stickers and tags are
+  refused, which is wrong.
+
+Not taken: the verdict banner and 0-100 score (SP-06), the "UCP Verified" toggle (no feed data before
+ownership proof), the offline fallback that wrote "Verified in TSDR" without asking TSDR, the sample
+portfolio, the `tm-shield-…@` mail aliases (we run no such mail), the "TEAS retired" banner and the
+fee surcharges (no source), and Russian UI text (English only).
+
+## Decision 2026-12-05 (brief Task 07, store settings)
+
+Built: one row per store, `m2m_brand_settings` (owner's country + exact Amazon brand name), behind
+`GET/PUT /m2m-store/stores/{store_id}/brand-settings` (owner only, another seller's store is a 404, in
+export and closure, never in a public view). It pre-fills the notice check and the Brand Registry
+panel, and the 37 CFR 2.11 reminder shows for a non-US owner. It lives in the Trademark & IP section,
+not in Settings: Settings is translated into eleven languages, Trademark & IP is English only.
+
+Not built, with the reason:
+- **AI Feeds & Protocols / feed toggle / `.well-known/ucp.json` per store**: the storefront feed
+  already exists at `/storefront/{slug}/catalog/ucp`; a new path is surface growth (Feature Freeze).
+- **Amazon Sync**: SP-01 — data comes only from files the seller uploads, later SP-API (S5, not built).
+- **Payments**: M7 is blocked (Feature Freeze + no legal entity); the seller's payment link (M6.5) exists.
+- **Evidence Vault**: a seller-protection phase of its own; not started from a settings card.
+- **Price-lock toggle "locked ON"**: the server always reprices (M5a); a switch that cannot switch is
+  decoration, and the store runs on SQLite, not PostgreSQL as the card said.
+- **Mandate toggle (AP2 / Stripe SPT / x402)**: the passkey on every agent order is a security control;
+  making it optional is refused. Stripe SPT and x402 are not store integrations.
+- **Reservation TTL input**: no seller has asked; a security-relevant constant stays in code.
+- **Correspondent mail alias**: we run no such mail service.
+- **TSDR auto-sync**: waits for the key and the live probe (`FIELDS_VERIFIED`).
+- **Brand badge to UCP feed**: owner decision, no trademark data in feeds before ownership proof.
+- **Marketplace region select**: only the USPTO is checked today; a choice that changes nothing misleads.
+- **Return policy URL "required to be ranked as trusted"**: no source for the claim.

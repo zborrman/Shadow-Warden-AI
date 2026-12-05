@@ -5,14 +5,15 @@
 // The notice itself never leaves this page: an .eml file is read here to fill
 // the form, its SHA-256 is shown as a receipt, and only the fields below go to
 // the gateway. The answer is a risk estimate, not a verdict (SP-06).
-import { useRef, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ExternalLink, FileUp, Info, Loader2, ShieldAlert, ShieldCheck } from 'lucide-react'
 import clsx from 'clsx'
 import { Button } from '@/components/ui'
 import { errorMessage, storeApi, type Store, type TrademarkNotice, type TrademarkResult } from '@/lib/storeApi'
+import { mailtoHref } from '@/lib/mailto'
 import { SelectInput, TextInput } from './fields'
-import { BrandCasesPanel, CheckHistory, MarksPanel } from './TrademarkPanels'
+import { BrandCasesPanel, BrandRegistryPanel, CheckHistory, MarksPanel } from './TrademarkPanels'
 
 const MAX_FILE_BYTES = 2_000_000
 
@@ -77,6 +78,9 @@ export function TrademarkTab({ store }: { store: Store }) {
   const [receipt, setReceipt] = useState<{ name: string; hash: string } | null>(null)
   const [fileError, setFileError] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
+  const brand = useQuery({ queryKey: ['tm-brand', store.id], queryFn: () => storeApi.brandSettings(store.id) })
+  const savedCountry = brand.data?.applicant_country ?? ''
+  useEffect(() => { if (savedCountry) setF(p => (p.country ? p : { ...p, country: savedCountry })) }, [savedCountry])
   const set = (k: keyof typeof EMPTY) => (e: { target: { value: string } }) => setF(p => ({ ...p, [k]: e.target.value }))
 
   const amountList = f.amounts.split(/[\s,;]+/).map(a => a.replace(/^\$/, '')).filter(Boolean)
@@ -120,7 +124,7 @@ export function TrademarkTab({ store }: { store: Store }) {
   }
 
   function clear() {
-    setF(EMPTY); setReceipt(null); setFileError(''); check.reset()
+    setF({ ...EMPTY, country: savedCountry }); setReceipt(null); setFileError(''); check.reset()
     if (fileRef.current) fileRef.current.value = ''
   }
 
@@ -217,6 +221,8 @@ export function TrademarkTab({ store }: { store: Store }) {
 
           <TsdrPanel result={r} />
 
+          {r.risk !== 'no_red_flags_found' && <ReportToUspto f={f} hash={receipt?.hash ?? ''} />}
+
           <details className="rounded-lg border border-white/10 bg-dark-800 p-3 text-sm text-slate-300">
             <summary className="cursor-pointer font-semibold">USPTO fees we compare against (checked {r.fees_checked})</summary>
             <ul className="mt-2 space-y-1">
@@ -234,7 +240,56 @@ export function TrademarkTab({ store }: { store: Store }) {
 
       <CheckHistory store={store} />
       <MarksPanel store={store} />
+      <BrandRegistryPanel store={store} />
       <BrandCasesPanel store={store} />
+    </div>
+  )
+}
+
+// The USPTO's own address for scam reports, from
+// https://www.uspto.gov/trademarks/protect/what-to-do-if-youve-been-scammed (checked 2026-12-05).
+// The seller's mail app sends it (SP-03); the USPTO asks for the original email attached.
+const USPTO_SCAM_MAILBOX = 'TMScams@uspto.gov'
+const USPTO_SCAM_PAGE = 'https://www.uspto.gov/trademarks/protect/what-to-do-if-youve-been-scammed'
+
+export function scamReportHref(f: typeof EMPTY, hash: string): string {
+  const opt = (v: string, label: string) => (v ? [`${label}: ${v}`] : [])
+  const lines = [
+    'I received a trademark notice that may be a scam.',
+    '',
+    `How it reached me: ${f.channel.replace(/_/g, ' ')}`,
+    ...opt(f.sender.trim(), 'Sender'),
+    ...opt(f.payment.trim(), 'Payment link domain'),
+    ...opt(f.amounts.trim(), 'Amount asked (USD)'),
+    ...opt(f.purpose.trim(), 'What it said the money was for'),
+    ...opt(f.serial.trim(), 'Serial number it named'),
+    ...opt(f.docDate, 'Date on the notice'),
+    ...opt(hash, 'SHA-256 of the file'),
+    '',
+    'The original email is attached.',
+  ]
+  const subject = `Suspected trademark scam${f.serial.trim() ? ` - serial ${f.serial.trim()}` : ''}`
+  return mailtoHref(USPTO_SCAM_MAILBOX, { subject, body: lines.join('\n') })
+}
+
+function ReportToUspto({ f, hash }: { f: typeof EMPTY; hash: string }) {
+  return (
+    <div className="rounded-lg border border-white/10 bg-dark-800 p-3 text-sm text-slate-300">
+      <p className="font-semibold text-slate-200">Report it to the USPTO</p>
+      <p className="mt-1 text-xs text-slate-400">
+        Opens a draft to {USPTO_SCAM_MAILBOX} in your own mail app. Read it, attach the original email
+        (the USPTO asks for it), then send it yourself. We send nothing.
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <a href={scamReportHref(f, hash)}
+          className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-brand-400">
+          Draft a report to the USPTO
+        </a>
+        <a href={USPTO_SCAM_PAGE} target="_blank" rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-xs text-brand-400 hover:underline">
+          Source: USPTO <ExternalLink className="h-3 w-3" />
+        </a>
+      </div>
     </div>
   )
 }
@@ -248,10 +303,22 @@ function TsdrPanel({ result }: { result: TrademarkResult }) {
       <p className="flex items-center gap-1.5 font-semibold text-slate-200"><Info className="h-4 w-4" /> USPTO record (TSDR)</p>
       {t.status === 'found' && t.record && (
         <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-          {Object.entries(t.record).map(([k, v]) => (
-            <div key={k} className="contents"><dt className="text-slate-500">{k.replace(/_/g, ' ')}</dt><dd>{v}</dd></div>
+          {Object.entries(t.record).filter(([, v]) => typeof v === 'string' && v !== '').map(([k, v]) => (
+            <div key={k} className="contents"><dt className="text-slate-500">{k.replace(/_/g, ' ')}</dt><dd>{v as string}</dd></div>
           ))}
         </dl>
+      )}
+      {t.status === 'found' && Array.isArray(t.record?.events) && t.record.events.length > 0 && (
+        <div className="mt-3">
+          <p className="text-xs font-semibold text-slate-400">Latest entries in the USPTO file</p>
+          <ul className="mt-1 space-y-0.5 text-xs">
+            {t.record.events.slice(0, 5).map(ev => (
+              <li key={`${ev.date}-${ev.code}-${ev.description}`} className="flex gap-3">
+                <span className="font-mono text-slate-500">{ev.date}</span><span>{ev.description}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {t.status === 'not_found' && <p className="mt-1">The USPTO lookup returned no record for this serial number. Open it in TSDR to check.</p>}
       {t.status === 'unavailable' && <p className="mt-1">The USPTO record could not be read just now. Check it yourself.</p>}
