@@ -78,3 +78,12 @@ the path (`/info.xml`), the element names `parse_status()` reads, and what
 A TSDR API key (USPTO.gov account → API key manager). It is a different key
 from the Open Data Portal one. Put it in `/opt/shadow-warden/.env` as
 `TSDR_API_KEY`; nobody else writes that file.
+
+## Update 2026-12-05 (brief Task 1: typed contracts)
+
+`warden/m2m_store/trademark_contracts.py` types the check's request (the route's own
+`NoticeIn`, which now refuses unknown fields) and response. The JSON Schema in
+`docs/schemas/m2m_store/trademark_notice_verify.schema.json` is generated from it, and
+`test_trademark_contracts.py` keeps both equal to what the engine returns. The owner kept
+SP-06 on 2026-12-05: the answer is a `risk` level, never `SCAM_BLOCKED` or `OFFICIAL_USPTO`.
+The module docstring lists every other departure from the draft and why.

@@ -1,0 +1,368 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "POST /m2m-store/stores/{store_id}/trademark-check. Generated from warden/m2m_store/trademark_contracts.py; do not edit by hand.",
+  "request": {
+    "$defs": {
+      "Channel": {
+        "enum": [
+          "email",
+          "letter",
+          "phone_call",
+          "other"
+        ],
+        "title": "Channel",
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "description": "What the seller reads off the notice. Fields only, never the notice itself.",
+    "properties": {
+      "amounts_usd": {
+        "items": {
+          "type": "number"
+        },
+        "maxItems": 10,
+        "title": "Amounts Usd",
+        "type": "array"
+      },
+      "applicant_country": {
+        "default": "",
+        "maxLength": 2,
+        "title": "Applicant Country",
+        "type": "string"
+      },
+      "channel": {
+        "$ref": "#/$defs/Channel"
+      },
+      "classes": {
+        "default": 1,
+        "maximum": 45,
+        "minimum": 1,
+        "title": "Classes",
+        "type": "integer"
+      },
+      "evidence_sha256": {
+        "default": "",
+        "maxLength": 64,
+        "title": "Evidence Sha256",
+        "type": "string"
+      },
+      "payment_link_domain": {
+        "default": "",
+        "maxLength": 320,
+        "title": "Payment Link Domain",
+        "type": "string"
+      },
+      "registration_date": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Registration Date"
+      },
+      "sender_domain": {
+        "default": "",
+        "maxLength": 320,
+        "title": "Sender Domain",
+        "type": "string"
+      },
+      "serial_number": {
+        "default": "",
+        "maxLength": 8,
+        "title": "Serial Number",
+        "type": "string"
+      },
+      "stated_purpose": {
+        "default": "",
+        "maxLength": 300,
+        "title": "Stated Purpose",
+        "type": "string"
+      }
+    },
+    "required": [
+      "channel"
+    ],
+    "title": "NoticeIn",
+    "type": "object"
+  },
+  "response": {
+    "$defs": {
+      "CacheSource": {
+        "enum": [
+          "TSDR_LIVE",
+          "REDIS_CACHE_12H",
+          "PROCESS_CACHE_12H"
+        ],
+        "title": "CacheSource",
+        "type": "string"
+      },
+      "FlagCode": {
+        "enum": [
+          "PHONE_PAYMENT_DEMAND_NEVER_USPTO",
+          "PHONE_CALL",
+          "SENDER_CLAIMS_USPTO",
+          "LOOKALIKE_SENDER_DOMAIN",
+          "NON_GOV_SENDER_DOMAIN",
+          "PAYMENT_OUTSIDE_USPTO",
+          "AMOUNT_NOT_AN_OFFICIAL_FEE",
+          "INVENTED_PUBLICATION_CATALOG_FEE",
+          "MAINTENANCE_NOT_DUE",
+          "FOREIGN_DOMICILE_NEEDS_US_COUNSEL",
+          "SERIAL_NOT_IN_TSDR"
+        ],
+        "title": "FlagCode",
+        "type": "string"
+      },
+      "Risk": {
+        "enum": [
+          "likely_scam",
+          "suspicious",
+          "no_red_flags_found"
+        ],
+        "title": "Risk",
+        "type": "string"
+      },
+      "Severity": {
+        "enum": [
+          "critical",
+          "warning",
+          "info"
+        ],
+        "title": "Severity",
+        "type": "string"
+      },
+      "TriggeredFlag": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/FlagCode"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/$defs/Severity"
+          },
+          "source": {
+            "description": "The public page the rule comes from.",
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "message",
+          "source"
+        ],
+        "title": "TriggeredFlag",
+        "type": "object"
+      },
+      "TsdrRecord": {
+        "additionalProperties": false,
+        "description": "What the USPTO's own record says. Being found does not show who owns the mark.",
+        "properties": {
+          "application_date": {
+            "anyOf": [
+              {
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Application Date"
+          },
+          "mark": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mark"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owner"
+          },
+          "registration_date": {
+            "anyOf": [
+              {
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Registration Date"
+          },
+          "status_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status Text"
+          }
+        },
+        "title": "TsdrRecord",
+        "type": "object"
+      },
+      "TsdrResult": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_source": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CacheSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          },
+          "record": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TsdrRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "status": {
+            "$ref": "#/$defs/TsdrStatus"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "TsdrResult",
+        "type": "object"
+      },
+      "TsdrStatus": {
+        "enum": [
+          "found",
+          "not_found",
+          "unavailable",
+          "not_configured"
+        ],
+        "title": "TsdrStatus",
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "check_id": {
+        "description": "The row kept in this store's check history.",
+        "title": "Check Id",
+        "type": "string"
+      },
+      "fees_checked": {
+        "description": "The day the fee table was last checked.",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+        "title": "Fees Checked",
+        "type": "string"
+      },
+      "flags": {
+        "items": {
+          "$ref": "#/$defs/TriggeredFlag"
+        },
+        "title": "Flags",
+        "type": "array"
+      },
+      "note": {
+        "title": "Note",
+        "type": "string"
+      },
+      "official_fees_usd": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Official Fees Usd",
+        "type": "object"
+      },
+      "risk": {
+        "$ref": "#/$defs/Risk",
+        "description": "An estimate from what the seller entered, never a verdict."
+      },
+      "tsdr": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TsdrResult"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Absent when the notice gave no serial number."
+      },
+      "tsdr_link": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Tsdr Link"
+      }
+    },
+    "required": [
+      "check_id",
+      "risk",
+      "flags",
+      "fees_checked",
+      "official_fees_usd",
+      "note"
+    ],
+    "title": "VerifyNoticeResponse",
+    "type": "object"
+  },
+  "title": "Trademark notice check"
+}
