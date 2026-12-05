@@ -99,6 +99,7 @@ from warden.m2m_store.security import (
 )
 from warden.m2m_store.store_agent import get_agent
 from warden.m2m_store.trademark_check import NoticeIn as _TrademarkNoticeIn
+from warden.m2m_store.trademark_contracts import VerifyNoticeResponse as _TrademarkCheckOut
 from warden.marketplace.actor_binding import CallerAgent, caller_agent_binding
 
 log = logging.getLogger("warden.m2m_store.api")
@@ -827,7 +828,8 @@ async def listing_lint_batch(body: ListingBatchIn, auth: AuthResult = OwnerDep):
     return [lint({"name": i.name, "description": i.description}) for i in body.items]
 
 
-@router.post("/stores/{store_id}/trademark-check", response_model=dict)
+@router.post("/stores/{store_id}/trademark-check", response_model=_TrademarkCheckOut, response_model_exclude_none=True,
+             summary="Risk estimate for a trademark notice, checked against USPTO fees and TSDR")
 @_limiter.limit("30/minute")
 async def trademark_check(request: Request, store_id: str, body: _TrademarkNoticeIn,
                           auth: AuthResult = OwnerDep):
