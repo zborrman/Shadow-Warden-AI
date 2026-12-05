@@ -18,7 +18,7 @@ const MAX_FILE_BYTES = 2_000_000
 
 const EMPTY = {
   channel: 'email' as TrademarkNotice['channel'],
-  sender: '', payment: '', amounts: '', classes: '1', purpose: '', serial: '', regDate: '', country: '',
+  sender: '', payment: '', amounts: '', classes: '1', purpose: '', serial: '', regDate: '', docDate: '', country: '',
 }
 
 const RISK: Record<TrademarkResult['risk'], { label: string; tone: string; icon: React.ElementType }> = {
@@ -56,7 +56,14 @@ export function readNotice(raw: string) {
     serial,
     payment,
     purpose: header(raw, 'Subject').slice(0, 300),
+    docDate: emailDate(header(raw, 'Date')),
   }
+}
+
+/** The day an email's Date header names, as YYYY-MM-DD (UTC), or ''. */
+function emailDate(value: string): string {
+  const t = Date.parse(value)
+  return Number.isNaN(t) ? '' : new Date(t).toISOString().slice(0, 10)
 }
 
 async function sha256(buf: ArrayBuffer): Promise<string> {
@@ -90,6 +97,7 @@ export function TrademarkTab({ store }: { store: Store }) {
       stated_purpose: f.purpose.trim(),
       serial_number: f.serial.trim(),
       registration_date: f.regDate || null,
+      document_date: f.docDate || null,
       applicant_country: f.country.trim().toUpperCase(),
       evidence_sha256: receipt?.hash ?? '',
     }),
@@ -105,7 +113,8 @@ export function TrademarkTab({ store }: { store: Store }) {
     const text = new TextDecoder().decode(buf)
     const got = readNotice(text)
     setF(p => ({ ...p, channel: 'email', sender: got.sender || p.sender, amounts: got.amounts || p.amounts,
-      serial: got.serial || p.serial, payment: got.payment || p.payment, purpose: got.purpose || p.purpose }))
+      serial: got.serial || p.serial, payment: got.payment || p.payment, purpose: got.purpose || p.purpose,
+      docDate: got.docDate || p.docDate }))
     setReceipt({ name: file.name, hash: await sha256(buf) })
     check.reset()
   }
@@ -166,6 +175,8 @@ export function TrademarkTab({ store }: { store: Store }) {
             value={f.purpose} onChange={set('purpose')} maxLength={300} />
           <TextInput label="Registration date (if registered)" type="date"
             value={f.regDate} onChange={set('regDate')} />
+          <TextInput label="Date on the notice" type="date" hint="Compared with the mark's USPTO history in TSDR."
+            value={f.docDate} onChange={set('docDate')} />
           <TextInput label="Your country (owner's domicile)" placeholder="IL" maxLength={2}
             value={f.country} onChange={set('country')} error={badCountry ? 'Two letters, such as IL or DE' : undefined} />
         </div>

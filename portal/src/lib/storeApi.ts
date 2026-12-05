@@ -176,6 +176,7 @@ export type TrademarkNotice = {
   stated_purpose: string
   serial_number: string
   registration_date: string | null
+  document_date: string | null
   applicant_country: string
   evidence_sha256: string
 }

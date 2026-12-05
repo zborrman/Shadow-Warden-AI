@@ -41,6 +41,19 @@
         "title": "Classes",
         "type": "integer"
       },
+      "document_date": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Document Date"
+      },
       "evidence_sha256": {
         "default": "",
         "maxLength": 64,
@@ -114,7 +127,9 @@
           "INVENTED_PUBLICATION_CATALOG_FEE",
           "MAINTENANCE_NOT_DUE",
           "FOREIGN_DOMICILE_NEEDS_US_COUNSEL",
-          "SERIAL_NOT_IN_TSDR"
+          "SERIAL_NOT_IN_TSDR",
+          "TSDR_EVENT_NEAR_NOTICE_DATE",
+          "NO_TSDR_EVENT_NEAR_NOTICE_DATE"
         ],
         "title": "FlagCode",
         "type": "string"
