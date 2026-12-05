@@ -17,6 +17,7 @@ import { SETTINGS_ROWS } from './i18n/settings'
 import { STORE1_ROWS } from './i18n/store1'
 import { STORE2_ROWS } from './i18n/store2'
 import { STORE3_ROWS } from './i18n/store3'
+import { PATENT_ROWS } from './i18n/patent'
 
 export const UI_LANGS = [
   ['en', 'English'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['it', 'Italiano'],
@@ -33,59 +34,59 @@ const ORDER = [
   'API Keys', 'SDK & API', 'Account', 'Settings', 'Resources', 'Documentation', 'Pricing', 'Website',
   'New', 'Check a listing', 'Light theme', 'Dark theme', 'Switch colour theme', 'Switch theme',
   'Sign out', 'Close menu', 'Open menu', 'Workspace menu', 'Workspace', 'Docs', 'Status',
-  'Loading your workspace…', 'Language', 'Store',
+  'Loading your workspace…', 'Language', 'Store', 'US Patents',
 ]
 const COLS: Record<Exclude<UiLang, 'en'>, string[]> = {
   fr: L(['Pré-contrôle d’annonce', 'Contrôle du catalogue', 'Santé du compte', 'Demander à l’assistant', 'Vue d’ensemble', 'Développer',
     'Clés API', 'SDK et API', 'Compte', 'Paramètres', 'Ressources', 'Documentation', 'Tarifs', 'Site web',
     'Nouveau', 'Vérifier une annonce', 'Thème clair', 'Thème sombre', 'Changer de thème de couleur', 'Changer de thème',
     'Se déconnecter', 'Fermer le menu', 'Ouvrir le menu', 'Menu de l’espace de travail', 'Espace de travail', 'Docs', 'État',
-    'Chargement de votre espace de travail…', 'Langue', 'Boutique']),
+    'Chargement de votre espace de travail…', 'Langue', 'Boutique', 'Brevets US']),
   de: L(['Listing-Vorprüfung', 'Katalogprüfung', 'Kontostatus', 'Assistenten fragen', 'Übersicht', 'Entwickeln',
     'API-Schlüssel', 'SDK & API', 'Konto', 'Einstellungen', 'Ressourcen', 'Dokumentation', 'Preise', 'Website',
     'Neu', 'Listing prüfen', 'Helles Design', 'Dunkles Design', 'Farbdesign wechseln', 'Design wechseln',
     'Abmelden', 'Menü schließen', 'Menü öffnen', 'Arbeitsbereich-Menü', 'Arbeitsbereich', 'Doku', 'Status',
-    'Ihr Arbeitsbereich wird geladen …', 'Sprache', 'Shop']),
+    'Ihr Arbeitsbereich wird geladen …', 'Sprache', 'Shop', 'US-Patente']),
   es: L(['Revisión previa del anuncio', 'Revisión del catálogo', 'Salud de la cuenta', 'Preguntar al asistente', 'Resumen', 'Desarrollo',
     'Claves de API', 'SDK y API', 'Cuenta', 'Ajustes', 'Recursos', 'Documentación', 'Precios', 'Sitio web',
     'Nuevo', 'Revisar un anuncio', 'Tema claro', 'Tema oscuro', 'Cambiar el tema de color', 'Cambiar de tema',
     'Cerrar sesión', 'Cerrar el menú', 'Abrir el menú', 'Menú del espacio de trabajo', 'Espacio de trabajo', 'Docs', 'Estado',
-    'Cargando tu espacio de trabajo…', 'Idioma', 'Tienda']),
+    'Cargando tu espacio de trabajo…', 'Idioma', 'Tienda', 'Patentes de EE. UU.']),
   it: L(['Pre-controllo dell’inserzione', 'Controllo del catalogo', 'Stato dell’account', 'Chiedi all’assistente', 'Panoramica', 'Sviluppo',
     'Chiavi API', 'SDK e API', 'Account', 'Impostazioni', 'Risorse', 'Documentazione', 'Prezzi', 'Sito web',
     'Nuovo', 'Controlla un’inserzione', 'Tema chiaro', 'Tema scuro', 'Cambia il tema colore', 'Cambia tema',
     'Esci', 'Chiudi il menu', 'Apri il menu', 'Menu dell’area di lavoro', 'Area di lavoro', 'Documenti', 'Stato',
-    'Caricamento dell’area di lavoro…', 'Lingua', 'Negozio']),
+    'Caricamento dell’area di lavoro…', 'Lingua', 'Negozio', 'Brevetti USA']),
   pt: L(['Pré-verificação do anúncio', 'Verificação do catálogo', 'Saúde da conta', 'Perguntar ao assistente', 'Visão geral', 'Desenvolvimento',
     'Chaves de API', 'SDK e API', 'Conta', 'Configurações', 'Recursos', 'Documentação', 'Preços', 'Site',
     'Novo', 'Verificar um anúncio', 'Tema claro', 'Tema escuro', 'Alternar o tema de cores', 'Alternar tema',
     'Sair', 'Fechar o menu', 'Abrir o menu', 'Menu do espaço de trabalho', 'Espaço de trabalho', 'Docs', 'Status',
-    'Carregando seu espaço de trabalho…', 'Idioma', 'Loja']),
+    'Carregando seu espaço de trabalho…', 'Idioma', 'Loja', 'Patentes dos EUA']),
   pl: L(['Wstępna kontrola oferty', 'Kontrola katalogu', 'Kondycja konta', 'Zapytaj asystenta', 'Przegląd', 'Dla programistów',
     'Klucze API', 'SDK i API', 'Konto', 'Ustawienia', 'Zasoby', 'Dokumentacja', 'Cennik', 'Strona internetowa',
     'Nowość', 'Sprawdź ofertę', 'Jasny motyw', 'Ciemny motyw', 'Zmień motyw kolorystyczny', 'Zmień motyw',
     'Wyloguj się', 'Zamknij menu', 'Otwórz menu', 'Menu przestrzeni roboczej', 'Przestrzeń robocza', 'Dokumentacja', 'Status',
-    'Wczytywanie przestrzeni roboczej…', 'Język', 'Sklep']),
+    'Wczytywanie przestrzeni roboczej…', 'Język', 'Sklep', 'Patenty USA']),
   ru: L(['Предпроверка листинга', 'Проверка каталога', 'Состояние аккаунта', 'Спросить ассистента', 'Обзор', 'Разработка',
     'API-ключи', 'SDK и API', 'Аккаунт', 'Настройки', 'Ресурсы', 'Документация', 'Цены', 'Сайт',
     'Новое', 'Проверить листинг', 'Светлая тема', 'Тёмная тема', 'Сменить цветовую тему', 'Сменить тему',
     'Выйти', 'Закрыть меню', 'Открыть меню', 'Меню рабочего пространства', 'Рабочее пространство', 'Документы', 'Статус',
-    'Загрузка рабочего пространства…', 'Язык', 'Магазин']),
+    'Загрузка рабочего пространства…', 'Язык', 'Магазин', 'Патенты США']),
   zh: L(['商品上架预检', '商品目录检查', '账户健康', '询问助手', '概览', '开发',
     'API 密钥', 'SDK 与 API', '账户', '设置', '资源', '文档', '价格', '网站',
     '新', '检查商品信息', '浅色主题', '深色主题', '切换颜色主题', '切换主题',
     '退出登录', '关闭菜单', '打开菜单', '工作区菜单', '工作区', '文档', '状态',
-    '正在加载您的工作区…', '语言', '店铺']),
+    '正在加载您的工作区…', '语言', '店铺', '美国专利']),
   ja: L(['出品前チェック', 'カタログチェック', 'アカウントの健全性', 'アシスタントに質問', '概要', '開発',
     'API キー', 'SDK と API', 'アカウント', '設定', 'リソース', 'ドキュメント', '料金', 'ウェブサイト',
     '新着', '出品情報をチェック', 'ライトテーマ', 'ダークテーマ', 'カラーテーマを切り替え', 'テーマを切り替え',
     'ログアウト', 'メニューを閉じる', 'メニューを開く', 'ワークスペースメニュー', 'ワークスペース', 'ドキュメント', 'ステータス',
-    'ワークスペースを読み込んでいます…', '言語', 'ストア']),
+    'ワークスペースを読み込んでいます…', '言語', 'ストア', '米国特許']),
   ar: L(['الفحص المسبق للإعلان', 'فحص الكتالوج', 'سلامة الحساب', 'اسأل المساعد', 'نظرة عامة', 'التطوير',
     'مفاتيح API', 'SDK وAPI', 'الحساب', 'الإعدادات', 'الموارد', 'التوثيق', 'الأسعار', 'الموقع الإلكتروني',
     'جديد', 'افحص إعلانًا', 'سمة فاتحة', 'سمة داكنة', 'تبديل سمة الألوان', 'تبديل السمة',
     'تسجيل الخروج', 'إغلاق القائمة', 'فتح القائمة', 'قائمة مساحة العمل', 'مساحة العمل', 'التوثيق', 'الحالة',
-    'جارٍ تحميل مساحة عملك…', 'اللغة', 'المتجر']),
+    'جارٍ تحميل مساحة عملك…', 'اللغة', 'المتجر', 'براءات الاختراع الأمريكية']),
 }
 
 const fromRows = (rows: Rows) => rows.map(([en, ...v]) =>
@@ -106,6 +107,7 @@ export const CATALOG: Record<string, Partial<Record<UiLang, string>>> = Object.f
   ...fromRows(STORE1_ROWS),
   ...fromRows(STORE2_ROWS),
   ...fromRows(STORE3_ROWS),
+  ...fromRows(PATENT_ROWS),
 ])
 
 export function isLang(v: unknown): v is UiLang {
