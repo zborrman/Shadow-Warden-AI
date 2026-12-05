@@ -102,3 +102,19 @@ a verified seller entity. `test_no_trademark_data_reaches_the_public_feeds` hold
 Tasks 5.1-5.2 (the tab in the Store Builder menu) shipped in #868, in the shared
 portal design; the agent purchase price is set by the server only
 (`test_a_request_is_priced_by_the_server_not_the_browser`).
+
+## Decision 2026-12-05 (v2 screen mock-up)
+
+Taken from the owner's `TrademarkIpShieldTab-v2.tsx`, each item checked against its source first:
+- **Report to the USPTO**: a `mailto:` draft to TMScams@uspto.gov that the seller sends from their
+  own mail app (SP-03). Source: uspto.gov "What to do if you've been scammed".
+- **Brand Registry pre-check**: compares the trademark text with the Amazon brand name as typed, and
+  flags a picture-only mark. Source: sell.amazon.com/brand-registry.
+- **Specimen hint**: labels, tags and packaging are acceptable specimens (TMEP 904.03(a)); renderings
+  and mock-ups are not (TMEP 904.04(a), 37 CFR 2.56(c)). The mock-up said stickers and tags are
+  refused, which is wrong.
+
+Not taken: the verdict banner and 0-100 score (SP-06), the "UCP Verified" toggle (no feed data before
+ownership proof), the offline fallback that wrote "Verified in TSDR" without asking TSDR, the sample
+portfolio, the `tm-shield-…@` mail aliases (we run no such mail), the "TEAS retired" banner and the
+fee surcharges (no source), and Russian UI text (English only).
