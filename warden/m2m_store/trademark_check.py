@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 FEES_CHECKED = "2026-12-05"
 
@@ -92,6 +92,9 @@ def _clean_domain(value: str) -> str:
 
 class NoticeIn(BaseModel):
     """What the seller reads off the notice. Fields only, never the notice itself."""
+
+    # An unknown field is refused, not dropped: the contract is exact (trademark_contracts).
+    model_config = ConfigDict(extra="forbid")
 
     channel: Channel
     sender_domain: str = Field(default="", max_length=320)
