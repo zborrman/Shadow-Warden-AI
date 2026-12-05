@@ -242,7 +242,7 @@ function TsdrPanel({ result }: { result: TrademarkResult }) {
           ))}
         </dl>
       )}
-      {t.status === 'not_found' && <p className="mt-1">No USPTO record has this serial number.</p>}
+      {t.status === 'not_found' && <p className="mt-1">The USPTO lookup returned no record for this serial number. Open it in TSDR to check.</p>}
       {t.status === 'unavailable' && <p className="mt-1">The USPTO record could not be read just now. Check it yourself.</p>}
       {t.status === 'not_configured' && <p className="mt-1">The USPTO record lookup is not switched on yet. Check it yourself.</p>}
       {link && (

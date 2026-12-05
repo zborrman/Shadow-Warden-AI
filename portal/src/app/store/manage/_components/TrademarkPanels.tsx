@@ -44,7 +44,7 @@ export function CheckHistory({ store }: { store: Store }) {
   })
   const rows = q.data ?? []
   return (
-    <Section title="Past checks" hint="The result of each check: risk, flag codes and the file's SHA-256. No notice text or amounts are kept.">
+    <Section title="Past checks" hint="Each past check: our risk estimate from what you entered (not a legal opinion), flag codes and the file's SHA-256. No notice text or amounts are kept.">
       {q.isLoading ? <Loader2 className="h-4 w-4 animate-spin text-slate-500" />
         : rows.length === 0 ? <p className="text-sm text-slate-500">No checks yet.</p> : (
           <ul className="divide-y divide-white/[0.06] text-sm">
@@ -77,7 +77,7 @@ export function MarksPanel({ store }: { store: Store }) {
   const refresh = () => qc.invalidateQueries({ queryKey: key })
   const add = useMutation({
     mutationFn: () => storeApi.addTrademark(store.id, serial.trim()),
-    onSuccess: () => { setSerial(''); refresh(); toast.success('Mark added') },
+    onSuccess: () => { setSerial(''); refresh(); toast.success('Serial added') },
     onError: e => toast.error(errorMessage(e)),
   })
   const reload = useMutation({ mutationFn: storeApi.refreshTrademark, onSuccess: refresh, onError: e => toast.error(errorMessage(e)) })
@@ -85,14 +85,14 @@ export function MarksPanel({ store }: { store: Store }) {
   const rows = q.data ?? []
 
   return (
-    <Section title="Your marks" hint="Serial numbers you keep an eye on. We show the USPTO's public record and the next maintenance filing window. Being in this list does not show you own a mark.">
+    <Section title="Marks you watch" hint="Serial numbers you keep an eye on. We show the USPTO's public record and the next maintenance filing window. Being in this list does not show you own a mark.">
       <form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); if (!bad && serial.trim()) add.mutate() }}>
         <div className="w-48">
           <TextInput label="Serial to watch" placeholder="97123456" inputMode="numeric" maxLength={8}
             value={serial} onChange={e => setSerial(e.target.value)} error={bad ? '8 digits' : undefined} />
         </div>
         <Button type="submit" disabled={!serial.trim() || bad || add.isPending}>
-          {add.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Add mark
+          {add.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Watch serial
         </Button>
       </form>
       {q.isLoading ? <Loader2 className="h-4 w-4 animate-spin text-slate-500" />
@@ -124,7 +124,7 @@ export function MarksPanel({ store }: { store: Store }) {
                   <p className="mt-1 text-xs text-slate-500">
                     {m.registration_date ? `Registered ${m.registration_date}` : 'No registration date on record'}
                     {m.owner && ` · Owner on record: ${m.owner}`}
-                    {m.next_maintenance && ` · Next Section 8/9 window: ${m.next_maintenance.opens} to ${m.next_maintenance.closes_with_grace} (grace included)`}
+                    {m.next_maintenance && ` · Next Section 8/9 window: ${m.next_maintenance.opens} to ${m.next_maintenance.closes_with_grace} (grace included; confirm the dates in TSDR)`}
                   </p>
                 </li>
               ))}
