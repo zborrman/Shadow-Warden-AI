@@ -352,7 +352,7 @@ def test_another_sellers_store_history_marks_and_cases_are_not_found(client):
 
 def test_marks_list_the_next_maintenance_window(client, monkeypatch):
     from warden.m2m_store import trademarks as tm
-    monkeypatch.setattr(tm, "_tsdr_fields", lambda serial: {
+    monkeypatch.setattr(tm, "_tsdr_fields", lambda serial, *_: {
         "tsdr_status": "found", "mark": "ACME", "status_text": "Registered.",
         "registration_date": "2024-03-12", "application_date": "2023-02-01", "owner": "Acme Ltd"})
     sid = _store(client)

@@ -143,3 +143,16 @@ Not built, with the reason:
 - **Brand badge to UCP feed**: owner decision, no trademark data in feeds before ownership proof.
 - **Marketplace region select**: only the USPTO is checked today; a choice that changes nothing misleads.
 - **Return policy URL "required to be ranked as trusted"**: no source for the claim.
+
+## Production limits (2026-12-06)
+
+- **TSDR fallback cache** is a bounded in-process map (1 024 entries); when Redis is out it logs one
+  WARNING a minute with `tsdr_cache_fallback=true` (no serial, no tenant). The lock is a
+  `threading.Lock`, not `asyncio.Lock`: `lookup()` is synchronous and runs in worker threads.
+- **Per-store quota** (`store_quota.py`, Redis sliding window, bounded process fallback): 10 live TSDR
+  calls a minute and 60 an hour per tenant+store, then 429 with `Retry-After`. Cache hits are free.
+  Keyed on tenant + store so naming another seller's store cannot burn its allowance. The per-IP
+  limiter stays; it does not protect TSDR's shared 60 a minute.
+- **Negative cache**: an unknown serial is remembered for 600 s (it was 3 600 s).
+- **Brand settings**: 20 saves a minute per store (PUT; there is no PATCH route).
+- `scripts/smoke_trademark_prod.sh`: NaN body is 422; one live TSDR lookup is 200 / `found`.
