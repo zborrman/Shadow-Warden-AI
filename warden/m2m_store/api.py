@@ -43,6 +43,7 @@ Storefront (buyer view of an active store)
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import logging
 import time
@@ -943,7 +944,10 @@ async def get_brand_settings(store_id: str, auth: AuthResult = OwnerDep):
 async def put_brand_settings(store_id: str, body: tm.BrandSettingsIn, auth: AuthResult = OwnerDep):
     with _store_errors():
         tm.get_brand_settings(store_id, auth.tenant_id)   # 404 for another seller's store first
-        store_quota.enforce("brand_settings", auth.tenant_id, store_id, BRAND_SETTINGS_LIMITS)
+        # The quota reads Redis synchronously; off the event loop so a Redis outage
+        # (a 5 s connect timeout) cannot stall every other request on this worker.
+        await asyncio.to_thread(store_quota.enforce, "brand_settings", auth.tenant_id,
+                                store_id, BRAND_SETTINGS_LIMITS)
         return tm.put_brand_settings(store_id, auth.tenant_id, body)
 
 

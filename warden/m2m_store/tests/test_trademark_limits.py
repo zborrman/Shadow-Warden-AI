@@ -229,3 +229,49 @@ def test_brand_settings_saves_are_limited_per_store(client):
                       json=body).status_code == 200
     assert client.put(f"{API}/stores/{sid}/brand-settings", headers={"X-Test-Tenant": "tenant-b"},
                       json=body).status_code == 404
+
+
+def test_the_brand_settings_quota_runs_off_the_event_loop(client, monkeypatch):
+    # A Redis outage costs the quota a 5 s connect timeout; on the event loop that
+    # would stall every other request on the worker.
+    import asyncio
+
+    def on_loop() -> bool:
+        try:
+            asyncio.get_running_loop()
+            return True
+        except RuntimeError:
+            return False
+
+    seen = []
+    real = store_quota.enforce
+    monkeypatch.setattr(store_quota, "enforce",
+                        lambda *a, **k: seen.append(on_loop()) or real(*a, **k))
+    sid = _store(client)
+    r = client.put(f"{API}/stores/{sid}/brand-settings",
+                   json={"applicant_country": "US", "amazon_brand_name": "Acme"})
+    assert r.status_code == 200 and seen == [False]
+
+
+def test_a_plain_miss_with_redis_healthy_is_not_reported_as_a_fallback(monkeypatch, caplog):
+    class Healthy:
+        def get(self, key):
+            return None
+
+    monkeypatch.setattr(tsdr, "_redis", lambda: Healthy())
+    tsdr._last_fallback_warn = 0.0
+    with caplog.at_level(logging.WARNING):
+        assert tsdr._cache_get("00000001") is None
+    assert not [r for r in caplog.records if getattr(r, "tsdr_cache_fallback", False)]
+
+
+def test_a_redis_fault_on_read_is_reported_as_a_fallback(monkeypatch, caplog):
+    class Broken:
+        def get(self, key):
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(tsdr, "_redis", lambda: Broken())
+    tsdr._last_fallback_warn = 0.0
+    with caplog.at_level(logging.WARNING):
+        assert tsdr._cache_get("00000001") is None
+    assert [r for r in caplog.records if getattr(r, "tsdr_cache_fallback", False)]

@@ -10,6 +10,9 @@
 #   b) one real TSDR lookup for a known serial is a 200 with tsdr.status "found"
 #      (proves the live TSDR_API_KEY works). It spends one live TSDR call and writes
 #      one metadata-only history row, which this script deletes again.
+#      A cached answer proves nothing about the key, so only tsdr.cache_source
+#      "TSDR_LIVE" passes; a cache hit is INCONCLUSIVE (exit 3) - pick a serial
+#      nobody looked up in the last 12 hours.
 set -u
 BASE="${WARDEN_BASE_URL:-https://api.shadow-warden-ai.com}"
 KEY="${WARDEN_SMOKE_API_KEY:-}"
@@ -44,14 +47,23 @@ SID=$(printf '%s' "$out" | body | python -c 'import json,sys; d=json.load(sys.st
 out=$(call POST "/m2m-store/stores/$SID/trademark-check" \
       "{\"channel\": \"email\", \"serial_number\": \"$SERIAL\"}")
 code=$(printf '%s' "$out" | status)
-res=$(printf '%s' "$out" | body | python -c 'import json,sys; d=json.load(sys.stdin); print(d.get("tsdr",{}).get("status",""), d.get("check_id",""))' 2>/dev/null)
-tsdr_status=${res%% *}; check_id=${res##* }
-if [ "$code" = "200" ] && [ "$tsdr_status" = "found" ]; then
-  echo "PASS b) TSDR lookup -> 200, tsdr.status=found"
+res=$(printf '%s' "$out" | body | python -c 'import json,sys; d=json.load(sys.stdin); t=d.get("tsdr") or {}; print(t.get("status","") or "-", t.get("cache_source","") or "-", d.get("check_id","") or "-")' 2>/dev/null)
+read -r tsdr_status cache_source check_id <<EOF2
+${res:-- - -}
+EOF2
+if [ "$code" = "200" ] && [ "$tsdr_status" = "found" ] && [ "$cache_source" = "TSDR_LIVE" ]; then
+  echo "PASS b) TSDR lookup -> 200, tsdr.status=found, cache_source=TSDR_LIVE"
+elif [ "$code" = "200" ] && [ "$tsdr_status" = "found" ]; then
+  echo "INCONCLUSIVE b) answered from cache ($cache_source), the live key was not exercised; use an uncached serial"
+  [ "$fail" = "0" ] && fail=3
 elif [ "$code" = "429" ]; then
   echo "FAIL b) 429: this store spent its TSDR allowance; wait a minute and retry"; fail=1
 else
   echo "FAIL b) status $code, tsdr.status='${tsdr_status}' (want 200 / found; 'not_configured' = TSDR_API_KEY unset)"; fail=1
 fi
-[ -n "${check_id:-}" ] && [ "$check_id" != "$tsdr_status" ] && call DELETE "/m2m-store/trademark-checks/$check_id" >/dev/null
+if [ "$check_id" != "-" ]; then
+  del=$(call DELETE "/m2m-store/trademark-checks/$check_id" | status)
+  if [ "$del" = "204" ]; then echo "PASS cleanup: history row $check_id deleted"
+  else echo "FAIL cleanup: DELETE history row $check_id -> ${del:-no response} (want 204)"; fail=1; fi
+fi
 exit $fail

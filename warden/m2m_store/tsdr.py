@@ -89,7 +89,11 @@ def _cache_get(serial: str) -> dict | None:
                 return json.loads(raw) | {"cache_source": "REDIS_CACHE_12H"}
         except Exception as exc:
             record_failopen("tsdr_cache", Reason.REDIS_UNAVAILABLE, exc)
-    _warn_fallback()
+            _warn_fallback()
+    else:
+        _warn_fallback()
+    # A plain miss with Redis healthy is not a fallback; the process cache is still
+    # read, since answers written while Redis was out live only there.
     with _local_lock:
         hit = _local.get(serial)
         if hit and hit[0] > time.time():
