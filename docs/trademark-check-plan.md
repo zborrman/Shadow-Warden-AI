@@ -177,3 +177,10 @@ twice (64 characters); with the right one (32) the official example serial answe
   serial does not exist.
 - `FIELDS_VERIFIED` is now `True`: a registration date read from TSDR may raise MAINTENANCE_NOT_DUE
   to critical. Set it back to `False` to make TSDR advisory again.
+
+## Menu placement (2026-12-06)
+
+Trademark & IP moved out of the Store Builder's section list into the portal menu, directly under
+US Patents (`/trademark/`). The data is still per store, so the page picks a store (the first, or a
+selector when there are several) and shows the same tab; with no store it points to the Store
+Builder. Label stays English, by the earlier decision.
