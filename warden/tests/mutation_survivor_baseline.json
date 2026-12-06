@@ -22,9 +22,9 @@
         "warden/tests/test_x402_payer_binding.py",
         "warden/tests/test_tenant_binding_body_and_header.py"
       ],
-      "survived": 247,
+      "survived": 199,
       "last_reported": "259 (2026-08-03 sweep, SR-7.3)",
-      "measured": "247 of 565 - first CI sweep, 2026-10-15, PR #600; 27 further mutants have no covering test"
+      "measured": "199 of 559 - PR #878 sweep, 2026-12-06, after adding the x402 test files #760/#773 relied on; 0 mutants without a covering test"
     },
     "auth_guard": {
       "source": "warden/auth_guard.py",
