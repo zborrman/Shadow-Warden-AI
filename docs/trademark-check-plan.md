@@ -156,3 +156,24 @@ Not built, with the reason:
 - **Negative cache**: an unknown serial is remembered for 600 s (it was 3 600 s).
 - **Brand settings**: 20 saves a minute per store (PUT; there is no PATCH route).
 - `scripts/smoke_trademark_prod.sh`: NaN body is 422; one live TSDR lookup is 200 / `found`.
+
+## Live probe result (2026-12-06)
+
+Done with the owner's TSDR key from inside the gateway container. The first key had been pasted
+twice (64 characters); with the right one (32) the official example serial answers 200.
+
+- Host, path and header (`USPTO-API-KEY`) are as built. Serial 78787878 (abandoned application) and
+  78787880 (registered) both parse.
+- Element names confirmed: `MarkVerbalElementText`, `MarkCurrentStatusCode`,
+  `MarkCurrentStatusExternalDescriptionText`, `ApplicationDate`, `RegistrationNumber`,
+  `RegistrationDate` (registered marks only), `EntityName`, `MarkEvent` / `MarkEventDate`.
+- **Found by the probe:** the event's code and description sit one level down, under
+  `NationalMarkEvent`; the parser read none of them, so the event-near-notice-date check was dead.
+  Fixed.
+- **404 means two things.** An unknown serial answers 404 with "The status is currently unavailable
+  or data has not yet loaded". A wrong or inactive key also answers 404, with "BACKEND RESPONSE
+  STATUS: 404" (and so does any path, with any header value). Only the first is `not_found` now; the
+  second is `unavailable` ("check the API key"), so a bad key can no longer tell sellers that a real
+  serial does not exist.
+- `FIELDS_VERIFIED` is now `True`: a registration date read from TSDR may raise MAINTENANCE_NOT_DUE
+  to critical. Set it back to `False` to make TSDR advisory again.

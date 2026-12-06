@@ -47,10 +47,7 @@ def test_a_phone_call_asking_for_payment_is_a_likely_scam():
     assert "PHONE_PAYMENT_DEMAND_NEVER_USPTO" in _codes(out)
 
 
-def test_a_renewal_demand_before_the_window_opens_on_the_usptos_record_is_a_likely_scam(
-        monkeypatch):
-    # Only once the live probe has confirmed the TSDR element names.
-    monkeypatch.setattr(tsdr, "FIELDS_VERIFIED", True)
+def test_a_renewal_demand_before_the_window_opens_on_the_usptos_record_is_a_likely_scam():
     out = _check(_found("2024-03-12"), channel="email", serial_number="97123456",
                  amounts_usd=[325], stated_purpose="Section 8 renewal due now")
     assert out["risk"] == "likely_scam"
@@ -58,8 +55,10 @@ def test_a_renewal_demand_before_the_window_opens_on_the_usptos_record_is_a_like
     assert flag["severity"] == "critical" and "2029-03-12" in flag["message"]
 
 
-def test_before_the_probe_a_tsdr_date_cannot_make_it_critical():
-    assert tsdr.FIELDS_VERIFIED is False
+def test_with_the_switch_off_a_tsdr_date_cannot_make_it_critical(monkeypatch):
+    # FIELDS_VERIFIED is True since the live probe of 2026-12-06; False is the kill switch.
+    assert tsdr.FIELDS_VERIFIED is True
+    monkeypatch.setattr(tsdr, "FIELDS_VERIFIED", False)
     out = _check(_found("2024-03-12"), channel="email", serial_number="97123456",
                  amounts_usd=[325], stated_purpose="Section 8 renewal due now")
     assert out["risk"] == "suspicious"

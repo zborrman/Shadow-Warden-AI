@@ -14,9 +14,10 @@ Retrieval), for the trademark notice check.
   in Redis when it is reachable, otherwise in this process. A short lock keeps
   a burst of identical requests to one upstream call.
 
-The element names below follow the ST.96 trademark schema; they have not yet
-been checked against a live TSDR answer (no key yet). ``lookup()`` reports
-``unavailable`` rather than guessing when an answer cannot be read.
+The element names follow the ST.96 trademark schema and were checked against live TSDR
+answers on 2026-12-06 (serials 78787878 and 78787880). ``lookup()`` reports ``unavailable``
+rather than guessing when an answer cannot be read, and reads a 404 as "no such mark" only
+when the body says so.
 """
 from __future__ import annotations
 
@@ -41,6 +42,7 @@ STORE_LIMITS = ((60, 10), (3600, 60))   # live TSDR calls per store: 10 a minute
 LOCK_TTL_S = 15
 MAX_BYTES = 2_000_000
 TIMEOUT_S = 10.0
+_NOT_FOUND_TEXT = "data has not yet loaded"
 _SERIAL = re.compile(r"^\d{8}$")
 _PREFIX = "warden:tsdr:sn:"
 
@@ -140,10 +142,9 @@ def _local_name(tag: str) -> str:
 
 
 MAX_EVENTS = 50
-# Flip to True only after the live probe in docs/trademark-check-plan.md has
-# confirmed the element names parse_status() reads. Until then nothing read
-# from TSDR may raise a flag to critical.
-FIELDS_VERIFIED = False
+# Confirmed against live TSDR answers on 2026-12-06 (docs/trademark-check-plan.md), so a
+# date read from TSDR may raise a flag to critical. Set False to make it advisory again.
+FIELDS_VERIFIED = True
 _DATE = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})")
 
 
@@ -158,9 +159,9 @@ def parse_status(xml_bytes: bytes) -> dict:
 
     ``mark``, ``status_text``, ``status_code``, ``registration_number``,
     ``registration_date``, ``application_date``, ``owner`` and ``events`` (the
-    prosecution history: date, code, description; at most ``MAX_EVENTS``). The
-    element names are unverified until a live probe with a TSDR key
-    (docs/trademark-check-plan.md); a missing element is simply absent.
+    prosecution history: date, code, description; at most ``MAX_EVENTS``). Element
+    names were checked against live TSDR answers on 2026-12-06 (docs/trademark-check-plan.md);
+    a missing element is simply absent (an abandoned application has no registration date).
     """
     from defusedxml.ElementTree import fromstring
 
@@ -181,7 +182,12 @@ def parse_status(xml_bytes: bytes) -> dict:
     for el in root.iter():
         local = _local_name(el.tag)
         if local == "MarkEvent":
-            ev = {_local_name(ch.tag): (ch.text or "").strip() for ch in el}
+            # Live ST96 (2026-12-06): date and category are direct children, but the code,
+            # description and entry number sit one level down, under NationalMarkEvent.
+            ev: dict[str, str] = {}
+            for ch in el.iter():
+                if ch is not el:
+                    ev.setdefault(_local_name(ch.tag), (ch.text or "").strip())
             day = _iso_date(ev.get("MarkEventDate", ""))
             desc = ev.get("MarkEventDescriptionText", "")[:300]
             if day and desc and len(events) < MAX_EVENTS:
@@ -219,7 +225,15 @@ def _fetch(serial: str, client: httpx.Client | None) -> dict:
     try:
         with c.stream("GET", url, headers={"USPTO-API-KEY": _key(), "Accept": "application/xml"}) as resp:
             if resp.status_code == 404:
-                return {"status": "not_found"}
+                # Checked live 2026-12-06: an unknown serial answers 404 with this sentence;
+                # a bad or inactive key answers 404 too, with "BACKEND RESPONSE STATUS: 404".
+                # Only the first means "no such mark".
+                head = resp.read()[:400].decode("utf-8", "replace").lower()
+                if _NOT_FOUND_TEXT in head:
+                    return {"status": "not_found"}
+                record_failopen("tsdr", Reason.BACKEND_ERROR)
+                return {"status": "unavailable",
+                        "detail": "TSDR refused the request (check the API key)"}
             if resp.status_code == 429:
                 record_failopen("tsdr", Reason.BACKEND_ERROR)
                 return {"status": "unavailable",

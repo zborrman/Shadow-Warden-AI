@@ -166,6 +166,9 @@ def tsdr_key(monkeypatch):
     tsdr._local.clear()
 
 
+NOT_FOUND_BODY = "The status is currently unavailable or data has not yet loaded for this case."
+
+
 def _client(handler) -> httpx.Client:
     return httpx.Client(transport=httpx.MockTransport(handler))
 
@@ -207,7 +210,7 @@ def test_lookup_sends_the_key_to_the_fixed_host_and_caches(tsdr_key):
 
 
 def test_lookup_maps_404_to_not_found(tsdr_key):
-    r = tsdr.lookup("00000001", client=_client(lambda req: httpx.Response(404)))
+    r = tsdr.lookup("00000001", client=_client(lambda req: httpx.Response(404, text=NOT_FOUND_BODY)))
     assert r["status"] == "not_found"
 
 
