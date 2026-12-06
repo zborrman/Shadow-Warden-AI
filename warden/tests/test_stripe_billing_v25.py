@@ -125,11 +125,13 @@ class TestWebhookIdempotency:
 
         # Stub out Subscription.retrieve so invoice.paid events don't hit the API
         mock_sub = MagicMock()
-        mock_sub.get = lambda k, d=None: {
+        _fields = {
             "status": "active", "items": {"data": []},
             "current_period_end": None, "customer": "", "id": "",
             "metadata": {},
-        }.get(k, d)
+        }
+        mock_sub.get = lambda k, d=None: _fields.get(k, d)
+        mock_sub.to_dict = lambda: dict(_fields)  # what _refresh_subscription reads
 
         with patch("stripe.Webhook.construct_event", return_value=mock_event), \
              patch("stripe.Subscription.retrieve", return_value=mock_sub), \
@@ -168,9 +170,9 @@ class TestWebhookIdempotency:
         b._refresh_subscription = counting_refresh
 
         with patch("stripe.Subscription.retrieve", return_value=MagicMock(
-            get=lambda k, d=None: {"status": "active", "items": {"data": []},
+            to_dict=lambda: {"status": "active", "items": {"data": []},
                                    "current_period_end": None, "customer": "cus_d",
-                                   "id": "sub_d", "metadata": {"tenant_id": "dup_tenant"}}.get(k, d)
+                                   "id": "sub_d", "metadata": {"tenant_id": "dup_tenant"}},
         )):
             self._mock_stripe_and_handle(b, "evt_DUP", "invoice.paid", {"subscription": "sub_d"})
             self._mock_stripe_and_handle(b, "evt_DUP", "invoice.paid", {"subscription": "sub_d"})
@@ -197,10 +199,12 @@ class TestWebhookIdempotency:
         results = []
 
         mock_sub = MagicMock()
-        mock_sub.get = lambda k, d=None: {
+        _fields = {
             "status": "active", "items": {"data": []}, "current_period_end": None,
             "customer": "", "id": "sub_c", "metadata": {},
-        }.get(k, d)
+        }
+        mock_sub.get = lambda k, d=None: _fields.get(k, d)
+        mock_sub.to_dict = lambda: dict(_fields)  # what _refresh_subscription reads
 
         def deliver():
             payload   = _fake_event("evt_CONCURRENT", "invoice.paid", {"subscription": "sub_c"})

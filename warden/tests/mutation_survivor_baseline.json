@@ -16,7 +16,11 @@
     "x402_gate": {
       "source": "warden/marketplace/x402_gate.py",
       "tests": [
-        "warden/tests/test_x402_gate.py"
+        "warden/tests/test_x402_gate.py",
+        "warden/tests/test_x402_signed_identity.py",
+        "warden/tests/test_x402_settlement.py",
+        "warden/tests/test_x402_payer_binding.py",
+        "warden/tests/test_tenant_binding_body_and_header.py"
       ],
       "survived": 247,
       "last_reported": "259 (2026-08-03 sweep, SR-7.3)",

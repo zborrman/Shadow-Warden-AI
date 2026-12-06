@@ -115,8 +115,10 @@ test.describe('Global Navigation', () => {
       ['Build',   '/doc'],
       ['Account', '/price'],
     ];
+    // The hub heading link, not any link whose text contains the label: since the
+    // "Agentic Store Builder" quick link (#852), 'Build' also matched that one first.
     for (const [label, href] of checks) {
-      await expect(nav.locator('a', { hasText: label }).first()).toHaveAttribute('href', href);
+      await expect(nav.locator('a.sw-hub__link', { hasText: label }).first()).toHaveAttribute('href', href);
     }
   });
 

@@ -69,27 +69,26 @@ def _ocr_vision(image_bytes: bytes, media_type: str = "image/png") -> str | None
         import anthropic
 
         client = anthropic.Anthropic()
+        from anthropic.types import UserMessageParam
+
         b64 = base64.b64encode(image_bytes).decode()
-        msg = client.messages.create(
-            model=_VISION_MODEL,
-            max_tokens=1024,
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {  # type: ignore[list-item]
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": media_type,
-                                "data": b64,
-                            },
-                        },
-                        {"type": "text", "text": _VISION_PROMPT},
-                    ],
-                }
+        # Typed explicitly: the SDK's message union has several members with a
+        # "role" and a "content", so a bare dict literal is ambiguous to mypy.
+        user: UserMessageParam = {
+            "role": "user",
+            "content": [
+                {  # type: ignore[list-item]
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": media_type,
+                        "data": b64,
+                    },
+                },
+                {"type": "text", "text": _VISION_PROMPT},
             ],
-        )
+        }
+        msg = client.messages.create(model=_VISION_MODEL, max_tokens=1024, messages=[user])
         block = msg.content[0] if msg.content else None
         if block and block.type == "text":
             return block.text.strip()
