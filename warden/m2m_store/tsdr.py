@@ -28,21 +28,37 @@ import time
 
 import httpx
 
+from warden.m2m_store.store_quota import BoundedMap
 from warden.observability import Reason, record_failopen
 
 log = logging.getLogger("warden.m2m_store.tsdr")
 
 TSDR_BASE = "https://tsdrapi.uspto.gov/ts/cd/casestatus/sn{serial}/info.xml"
 CACHE_TTL_S = 43_200
-NOT_FOUND_TTL_S = 3_600
+NOT_FOUND_TTL_S = 600   # a 404 (unknown serial) is remembered briefly so junk input cannot spend the quota
+LOCAL_CACHE_MAX = 1024
+STORE_LIMITS = ((60, 10), (3600, 60))   # live TSDR calls per store: 10 a minute, 60 an hour
 LOCK_TTL_S = 15
 MAX_BYTES = 2_000_000
 TIMEOUT_S = 10.0
 _SERIAL = re.compile(r"^\d{8}$")
 _PREFIX = "warden:tsdr:sn:"
 
-_local: dict[str, tuple[float, str]] = {}
+# Process fallback for when Redis is down: bounded, so it cannot grow with the
+# number of serials asked about. Each value carries its own (shorter) expiry.
+_local: BoundedMap = BoundedMap(LOCAL_CACHE_MAX)
 _local_lock = threading.Lock()
+_last_fallback_warn = 0.0
+
+
+def _warn_fallback() -> None:
+    """One WARNING a minute while Redis is out; carries no serial and no tenant."""
+    global _last_fallback_warn
+    now = time.time()
+    if now - _last_fallback_warn >= 60:
+        _last_fallback_warn = now
+        log.warning("TSDR cache is using process memory (Redis unavailable) tsdr_cache_fallback=true",
+                    extra={"tsdr_cache_fallback": True})
 
 
 class TsdrNotConfiguredError(RuntimeError):
@@ -73,6 +89,7 @@ def _cache_get(serial: str) -> dict | None:
                 return json.loads(raw) | {"cache_source": "REDIS_CACHE_12H"}
         except Exception as exc:
             record_failopen("tsdr_cache", Reason.REDIS_UNAVAILABLE, exc)
+    _warn_fallback()
     with _local_lock:
         hit = _local.get(serial)
         if hit and hit[0] > time.time():
@@ -89,6 +106,7 @@ def _cache_put(serial: str, value: dict, ttl: int) -> None:
             return
         except Exception as exc:
             record_failopen("tsdr_cache", Reason.REDIS_UNAVAILABLE, exc)
+    _warn_fallback()
     with _local_lock:
         _local[serial] = (time.time() + ttl, raw)
 
@@ -227,13 +245,15 @@ def _fetch(serial: str, client: httpx.Client | None) -> dict:
             c.close()
 
 
-def lookup(serial: str, client: httpx.Client | None = None) -> dict:
+def lookup(serial: str, client: httpx.Client | None = None, *, store_id: str = "",
+           tenant_id: str = "") -> dict:
     """``{"status": found|not_found|unavailable, "record"?, "cache_source"}`` for one serial.
 
     ``cache_source`` is ``REDIS_CACHE_12H`` / ``PROCESS_CACHE_12H`` on a hit and
     ``TSDR_LIVE`` when TSDR was asked.
 
-    Raises ``TsdrNotConfiguredError`` when no key is set.
+    Raises ``TsdrNotConfiguredError`` when no key is set, and ``StoreQuotaError`` when
+    the caller's store has spent its live-call allowance (cache hits cost nothing).
     """
     if not _SERIAL.match(serial):
         raise ValueError("serial must be 8 digits")
@@ -254,6 +274,9 @@ def lookup(serial: str, client: httpx.Client | None = None) -> dict:
         return {"status": "unavailable", "detail": "TSDR lookup busy, try again",
                 "cache_source": "TSDR_LIVE"}
     try:
+        if store_id:
+            from warden.m2m_store import store_quota
+            store_quota.enforce("tsdr", tenant_id, store_id, STORE_LIMITS)
         result = _fetch(serial, client)
         if result["status"] == "found":
             _cache_put(serial, result, CACHE_TTL_S)

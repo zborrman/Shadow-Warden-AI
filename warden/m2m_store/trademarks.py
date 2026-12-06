@@ -173,11 +173,11 @@ class MarkIn(BaseModel):
         return v
 
 
-def _tsdr_fields(serial: str) -> dict[str, str]:
+def _tsdr_fields(serial: str, store_id: str = "", tenant_id: str = "") -> dict[str, str]:
     from . import tsdr
     if not tsdr.configured():
         return {"tsdr_status": "not_configured"}
-    got = tsdr.lookup(serial)
+    got = tsdr.lookup(serial, store_id=store_id, tenant_id=tenant_id)
     rec = got.get("record") or {}
     return {"tsdr_status": got["status"],
             **{k: str(rec.get(k, ""))[:300] for k in
@@ -206,7 +206,7 @@ def _mark_view(r: Any, today: date | None = None) -> dict[str, Any]:
 
 def add_mark(store_id: str, tenant_id: str, body: MarkIn) -> dict[str, Any]:
     sf.get_store(store_id, tenant_id)
-    fields = _tsdr_fields(body.serial_number)  # outside the DB lock: it may call TSDR
+    fields = _tsdr_fields(body.serial_number, store_id, tenant_id)  # outside the DB lock: it may call TSDR
     mid, now = uuid.uuid4().hex, _now()
     cols = {"mark": "", "status_text": "", "registration_date": "", "application_date": "",
             "owner": ""} | fields
@@ -245,8 +245,9 @@ def _mark_row(con: Any, tenant_id: str, mark_id: str) -> Any:
 
 def refresh_mark(tenant_id: str, mark_id: str) -> dict[str, Any]:
     with _db_lock, _conn() as con:
-        serial = _mark_row(con, tenant_id, mark_id)["serial_number"]
-    fields = _tsdr_fields(serial)
+        row = _mark_row(con, tenant_id, mark_id)
+        serial, store_id = row["serial_number"], row["store_id"]
+    fields = _tsdr_fields(serial, store_id, tenant_id)
     sets = ", ".join(f"{k}=?" for k in fields)
     with _db_lock, _conn() as con:
         con.execute(f"UPDATE m2m_trademarks SET {sets}, checked_at=? WHERE id=? AND tenant_id=?",

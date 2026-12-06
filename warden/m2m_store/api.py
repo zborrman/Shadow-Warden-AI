@@ -43,6 +43,7 @@ Storefront (buyer view of an active store)
 """
 from __future__ import annotations
 
+import functools
 import logging
 import time
 from collections.abc import Iterator
@@ -68,7 +69,7 @@ from warden.auth_guard import AuthResult, require_api_key
 from warden.limiter import limiter as _limiter
 from warden.m2m_store import customers as cust
 from warden.m2m_store import gtin as gtin_mod
-from warden.m2m_store import media, plans
+from warden.m2m_store import media, plans, store_quota
 from warden.m2m_store import order_requests as orq
 from warden.m2m_store import storefront as sf
 from warden.m2m_store import trademarks as tm
@@ -214,6 +215,9 @@ def _store_errors() -> Iterator[None]:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except orq.OrderRequestUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except store_quota.StoreQuotaError as exc:
+        raise HTTPException(status_code=429, detail=str(exc),
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
 
 
 def _rate_guard(agent_id: str) -> None:
@@ -613,6 +617,7 @@ async def get_image(image_id: str, auth: AuthResult = OwnerDep):
 # ``get_client_ip``), so one scraper cannot exhaust it for everyone.
 
 _PUBLIC_READ_LIMIT = "120/minute"
+BRAND_SETTINGS_LIMITS = ((60, 20),)   # saves per store a minute
 _PUBLIC_IMAGE_LIMIT = "600/minute"
 
 
@@ -850,7 +855,10 @@ async def trademark_check(request: Request, store_id: str, body: _TrademarkNotic
     official: dict | None = None
     if body.serial_number:
         if tsdr.configured():
-            official = await asyncio.to_thread(tsdr.lookup, body.serial_number)
+            with _store_errors():
+                official = await asyncio.to_thread(
+                    functools.partial(tsdr.lookup, body.serial_number, store_id=store_id,
+                                      tenant_id=auth.tenant_id))
         else:
             official = {"status": "not_configured"}
     result = tc.check_notice(body, official)
@@ -934,6 +942,8 @@ async def get_brand_settings(store_id: str, auth: AuthResult = OwnerDep):
 @router.put("/stores/{store_id}/brand-settings", response_model=dict)
 async def put_brand_settings(store_id: str, body: tm.BrandSettingsIn, auth: AuthResult = OwnerDep):
     with _store_errors():
+        tm.get_brand_settings(store_id, auth.tenant_id)   # 404 for another seller's store first
+        store_quota.enforce("brand_settings", auth.tenant_id, store_id, BRAND_SETTINGS_LIMITS)
         return tm.put_brand_settings(store_id, auth.tenant_id, body)
 
 
