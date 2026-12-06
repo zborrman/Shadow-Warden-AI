@@ -37,7 +37,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.7.0",
-    "eslint": "^8",
+    "eslint": "^10",
     "eslint-config-next": "^15.5.29",
     "playwright": "1.65.1",
     "postcss": "^8.5.33",
