@@ -517,3 +517,133 @@ def test_feed_text_is_never_logged(client, net, caplog):
         client.post(f"{API}/stores/{sid}/connected-sites/{v['id']}/sync")
     text = " ".join(r.getMessage() for r in caplog.records)
     assert "Steel" not in text and "Ignore all" not in text and "Acme" not in text
+
+
+# ── Review points: images, old items under quarantine, real TLS pinning ──────
+
+@pytest.mark.parametrize("img", [
+    "https://cdn.shopify.com/s/files/1/0001/p.jpg", "https://images.example-cdn.net/a.png",
+    "https://d1234.cloudfront.net/x.webp?v=2", "https://8.8.8.8/a.png",
+])
+def test_images_may_sit_on_any_public_https_cdn(img):
+    assert cs.clean_image_url(img) == img
+
+
+@pytest.mark.parametrize("img", [
+    "", "http://cdn.shopify.com/a.png", "https://127.0.0.1/a.png", "https://10.0.0.1/a.png",
+    "https://169.254.169.254/a.png", "https://100.64.0.1/a.png", "https://[::1]/a.png",
+    "https://user:pw@cdn.shopify.com/a.png", "https://cdn.shopify.com:8443/a.png",
+    "https://localhost/a.png", "https://x.internal/a.png", "javascript:alert(1)", "//cdn.shopify.com/a.png",
+    "https://cdn.shopify.com/a b.png",
+])
+def test_unsafe_images_are_dropped_not_fatal(img):
+    assert cs.clean_image_url(img) == ""
+    it = cs._item("1", "Bottle", "", "", "", f"https://{DOMAIN}/p", img, "")
+    assert it is not None and it["image_url"] == ""
+
+
+def test_an_external_cdn_image_never_quarantines_but_a_foreign_product_link_does(client, net):
+    sid = _store(client)
+    v = _verified(client, net, sid)
+    base = f"{API}/stores/{sid}/connected-sites/{v['id']}"
+    cdn = RSS.replace(f"https://{DOMAIN}/i/b.jpg".encode(), b"https://cdn.shopify.com/s/files/b.jpg")
+    net.put(DOMAIN, "/feed.xml", cdn)
+    assert client.post(f"{base}/sync").json()["status"] == "ACTIVE"
+    assert cs.screen_items([_it(image_url="https://cdn.shopify.com/x.jpg")], DOMAIN) is None
+    with pytest.raises(cs.QuarantineError):
+        cs.screen_items([_it(url="https://cdn.shopify.com/products/x")], DOMAIN)
+
+
+def test_items_of_a_quarantined_or_paused_source_are_not_publish_eligible(client, net):
+    sid = _store(client)
+    v = _verified(client, net, sid)
+    base = f"{API}/stores/{sid}/connected-sites/{v['id']}"
+    net.put(DOMAIN, "/feed.xml", RSS)
+    client.post(f"{base}/sync")
+    listed = client.get(f"{base}/items").json()
+    assert listed["source_status"] == "ACTIVE" and all(i["publish_eligible"] for i in listed["items"])
+    assert len(cs.eligible_items(sid, "tenant-a")) == 2
+    client.patch(base, json={"status": "PAUSED"})
+    assert cs.eligible_items(sid, "tenant-a") == []
+    client.patch(base, json={"status": "ACTIVE"})
+    net.put(DOMAIN, "/feed.xml", RSS.replace(f"https://{DOMAIN}/p/cap".encode(), b"https://pay.evil.example/c"))
+    assert client.post(f"{base}/sync").json()["status"] == "QUARANTINED"
+    listed = client.get(f"{base}/items").json()
+    assert listed["total"] == 2 and listed["source_status"] == "QUARANTINED"
+    assert not any(i["publish_eligible"] for i in listed["items"])
+    assert cs.eligible_items(sid, "tenant-a") == []
+    assert client.get(f"{base}/items/sku-1/handoff").status_code == 409        # no link while quarantined
+    net.put(DOMAIN, "/feed.xml", RSS)
+    assert client.post(f"{base}/sync").json()["status"] == "ACTIVE"
+    assert len(cs.eligible_items(sid, "tenant-a")) == 2
+    assert cs.eligible_items(sid, "tenant-b") == []                           # and never across tenants
+
+
+def test_a_real_tls_handshake_uses_the_domain_for_sni_and_certificate_checks(tmp_path, monkeypatch):
+    """No mocks below the socket: a local TLS server whose certificate names only the domain."""
+    import datetime
+    import http.server
+    import ssl
+    import threading
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    def nm(cn):
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    now = datetime.datetime.now(datetime.UTC)
+    span = dict(not_valid_before=now - datetime.timedelta(days=1), not_valid_after=now + datetime.timedelta(days=1))  # noqa: C408
+    ca_key, srv_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    ca = (x509.CertificateBuilder().subject_name(nm("ca")).issuer_name(nm("ca")).public_key(ca_key.public_key())
+          .serial_number(1).not_valid_before(span["not_valid_before"]).not_valid_after(span["not_valid_after"])
+          .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+          .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), False)
+          .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True)
+          .sign(ca_key, hashes.SHA256()))
+    leaf = (x509.CertificateBuilder().subject_name(nm(DOMAIN)).issuer_name(ca.subject)
+            .public_key(srv_key.public_key()).serial_number(2)
+            .not_valid_before(span["not_valid_before"]).not_valid_after(span["not_valid_after"])
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(DOMAIN)]), False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), False)
+            .sign(ca_key, hashes.SHA256()))
+    pem = serialization.Encoding.PEM
+    (tmp_path / "ca.pem").write_bytes(ca.public_bytes(pem))
+    (tmp_path / "leaf.pem").write_bytes(leaf.public_bytes(pem))
+    (tmp_path / "leaf.key").write_bytes(srv_key.private_bytes(
+        pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    seen: dict[str, str] = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen["host"] = self.headers["Host"]
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(tmp_path / "leaf.pem", tmp_path / "leaf.key")
+    ctx.sni_callback = lambda sock, name, c: seen.__setitem__("sni", name)
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        monkeypatch.setattr(cs, "_VERIFY", str(tmp_path / "ca.pem"))
+        monkeypatch.setattr(cs, "_assert_public_ip", lambda ip: None)       # the server is on loopback
+        pinned = lambda url: (f"https://127.0.0.1:{port}/", DOMAIN, DOMAIN)  # noqa: E731
+        monkeypatch.setattr(net_guard, "build_pinned_url", pinned)
+        assert cs.fetch(f"https://{DOMAIN}/x", DOMAIN) == b"ok"
+        assert seen == {"sni": DOMAIN, "host": DOMAIN}
+        # control: the same connection with the IP as the TLS name must fail the certificate check
+        monkeypatch.setattr(net_guard, "build_pinned_url", lambda url: (f"https://127.0.0.1:{port}/", DOMAIN, "evil.example"))
+        with pytest.raises(sf.StoreInvalidError):
+            cs.fetch(f"https://{DOMAIN}/x", DOMAIN)
+    finally:
+        server.shutdown()
+        server.server_close()

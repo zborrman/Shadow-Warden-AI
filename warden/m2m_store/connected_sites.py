@@ -166,6 +166,7 @@ def clean_feed_url(raw: str, domain: str) -> str:
 # ── Outbound fetch ────────────────────────────────────────────────────────────
 
 _TRANSPORT: Any = None          # tests inject an httpx.MockTransport
+_VERIFY: Any = True             # tests inject a CA bundle for a local TLS server
 _EXTRA_BLOCKED = tuple(ipaddress.ip_network(n) for n in (
     "100.64.0.0/10",    # carrier-grade NAT
     "198.18.0.0/15",    # benchmarking
@@ -208,7 +209,7 @@ def fetch(url: str, domain: str, *, accept: str = "*/*") -> bytes:
         headers = {"Host": host_header, "Accept": accept, "User-Agent": "ShadowWardenSiteCheck/1.0"}
         try:
             with httpx.Client(timeout=FETCH_TIMEOUT_S, follow_redirects=False,
-                              transport=_TRANSPORT) as client, \
+                              transport=_TRANSPORT, verify=_VERIFY) as client, \
                     client.stream("GET", connect_url, headers=headers,
                                   extensions={"sni_hostname": sni}) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):
@@ -262,6 +263,38 @@ def _text(value: Any, limit: int) -> str:
     return _SPACE_BEFORE_PUNCT.sub(lambda m: m.group(1), text)[:limit]
 
 
+BAD_CHARS = (" ", chr(9), chr(10), chr(13), chr(92))
+
+
+def clean_image_url(raw: str) -> str:
+    """A product image may sit on any public HTTPS CDN (cdn.shopify.com and the like).
+
+    Unlike a product or checkout link, an image is never fetched by this module and never
+    quarantines a source; it is kept only when it is a plain https address on the default
+    port with no credentials, and its host is not an IP literal in a blocked range. A bad
+    image is dropped (the product then scores without a photo), not an error.
+    """
+    if not raw or any(c in raw for c in BAD_CHARS) or not raw.isascii():
+        return ""
+    try:
+        p = urlparse(raw)
+        port = p.port
+    except ValueError:
+        return ""
+    host = (p.hostname or "").lower()
+    if p.scheme != "https" or not host or p.username or p.password or port not in (None, 443):
+        return ""
+    try:
+        _assert_public_ip(host)
+    except net_guard.SSRFError:
+        return ""
+    except ValueError:
+        pass                      # a name, not an IP literal
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        return ""
+    return raw
+
+
 def _item(ext_id: Any, title: Any, description: Any, brand: Any, gtin: Any, url: Any,
           image: Any, cart_ref: Any) -> dict[str, str] | None:
     ext = _text(str(ext_id) if ext_id not in (None, "") else "", 100)
@@ -274,10 +307,10 @@ def _item(ext_id: Any, title: Any, description: Any, brand: Any, gtin: Any, url:
             g = gtin_mod.normalize(str(gtin))
         except gtin_mod.GtinError:
             g = ""
-    img = _text(image, 500)
+    img = clean_image_url(_text(image, 500))
     return {"ext_id": ext, "title": name, "description": _text(description, 2000),
             "brand": _text(brand, 120), "gtin": g, "url": _text(url, 500),
-            "image_url": img if img.startswith("https://") else "",
+            "image_url": img,
             "cart_ref": _text(str(cart_ref) if cart_ref not in (None, "") else "", 40)}
 
 
@@ -539,7 +572,7 @@ def delete_site(site_id: str, store_id: str, tenant_id: str) -> None:
 
 def list_items(site_id: str, store_id: str, tenant_id: str, *, limit: int = 100,
                offset: int = 0) -> dict[str, Any]:
-    _owned(site_id, store_id, tenant_id)
+    site = _owned(site_id, store_id, tenant_id)
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
     with _db_lock, _conn() as con:
@@ -549,7 +582,25 @@ def list_items(site_id: str, store_id: str, tenant_id: str, *, limit: int = 100,
             (site_id, tenant_id, limit, offset)).fetchall()
         total = con.execute("SELECT COUNT(*) AS n FROM m2m_connected_items WHERE site_id=? AND tenant_id=?",
                             (site_id, tenant_id)).fetchone()["n"]
-    return {"items": [dict(r) for r in rows], "total": total}
+    eligible = site["status"] == "ACTIVE" and bool(site["verified_at"])
+    return {"items": [dict(r) | {"publish_eligible": eligible} for r in rows], "total": total,
+            "source_status": site["status"]}
+
+
+def eligible_items(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    """The only reader a future feed or storefront may use: items of ACTIVE, verified sources.
+
+    A source that is QUARANTINED or PAUSED keeps its earlier rows (so the seller can see what
+    was imported) but none of them is eligible until a clean sync makes the source ACTIVE again.
+    """
+    with _db_lock, _conn() as con:
+        rows = con.execute(
+            "SELECT i.site_id, i.ext_id, i.title, i.brand, i.gtin, i.url, i.image_url, i.score, i.tier"
+            " FROM m2m_connected_items i JOIN m2m_connected_sites s ON s.id = i.site_id"
+            " WHERE i.tenant_id=? AND i.store_id=? AND s.tenant_id=? AND s.status='ACTIVE'"
+            " AND s.verified_at IS NOT NULL ORDER BY i.site_id, i.ext_id",
+            (tenant_id, store_id, tenant_id)).fetchall()
+    return [dict(r) for r in rows]
 
 
 def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
