@@ -44,9 +44,9 @@ from warden.db.ddl_registry import register
 
 from . import agentic_profile as ap
 from . import gtin as gtin_mod
+from . import security as _security
 from . import storefront as sf
 from .inventory import _conn, _db_lock
-from .security import PromptInjectionError, validate_content_string
 
 log = logging.getLogger("warden.m2m_store.connected_sites")
 # httpx logs "HTTP Request: GET <url>" at INFO, and a feed URL may carry a token in its query.
@@ -382,7 +382,8 @@ def parse_shopify_json(data: bytes, domain: str) -> list[dict[str, Any]]:
         handle = _text(p.get("handle"), 200)
         link = f"https://{domain}/products/{handle}" if handle else ""
         attrs: dict[str, Any] = {"product_type": p.get("product_type")}
-        for opt in (p.get("options") or [])[:6]:
+        options = p.get("options")
+        for opt in (options if isinstance(options, list) else [])[:6]:
             if isinstance(opt, dict) and isinstance(opt.get("values"), list):
                 vals = [str(v) for v in opt["values"][:6] if v not in (None, "")]
                 if vals and str(opt.get("name", "")).lower() != "title":
@@ -454,21 +455,17 @@ def parse_feed(connector: str, data: bytes, domain: str) -> list[dict[str, Any]]
 
 # ── Screening and scoring ─────────────────────────────────────────────────────
 
-_CHUNK, _OVERLAP = 450, 100
+# The shared screen mixes prompt-injection and SQL-keyword patterns. Feed text is never put into SQL
+# (every query here is parameterised), and the bare "SELECT " / "UPDATE " pattern fires on ordinary
+# shop words ("Select Size", "Update your cart"), so it is left out; instruction, script, template
+# and statement-chaining payloads are still refused. Patterns run over the WHOLE text: the shared
+# 500-character limit and any windowing would let a payload straddle a boundary.
+_FEED_PATTERNS = tuple(p for p in _security._INJECTION_PATTERNS
+                       if not p.pattern.startswith("(DROP|DELETE|INSERT|UPDATE|SELECT)"))
 
 
 def _injected(text: str) -> bool:
-    """Screen all of *text*, not just its first 500 characters (the screen refuses longer input).
-
-    Windows overlap, so a phrase that straddles a boundary is still seen whole. Length itself is
-    never a reason to quarantine: a long, plain description is normal.
-    """
-    for start in range(0, max(len(text), 1), _CHUNK - _OVERLAP):
-        try:
-            validate_content_string(text[start:start + _CHUNK], "text")
-        except PromptInjectionError:
-            return True
-    return False
+    return any(p.search(text) for p in _FEED_PATTERNS)
 
 
 def screen_items(items: list[dict[str, Any]], domain: str) -> None:
@@ -591,13 +588,19 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
     scored = [(it, score_item(it)) for it in items]
     ready = sum(1 for _, r in scored if r["tier"] == "READY")
     with _db_lock, _conn() as con:
-        # The fetch above ran outside this transaction: re-check the source still exists and was
-        # not paused meanwhile, so a late sync can neither resurrect erased rows nor undo a pause.
-        cur = con.execute("SELECT status FROM m2m_connected_sites WHERE id=? AND tenant_id=?",
-                          (site_id, tenant_id)).fetchone()
-        if cur is None:
-            raise sf.StoreNotFoundError("connected site")
-        if cur["status"] == "PAUSED":
+        # The fetch above ran outside this transaction. The conditional UPDATE comes first so it takes
+        # SQLite's write lock: a pause or delete committed by another worker either landed before it
+        # (zero rows match, nothing is written) or waits behind this transaction.
+        cur = con.execute(
+            "UPDATE m2m_connected_sites SET status='ACTIVE', quarantine_reason=NULL, items_eligible=1,"
+            " imported_sku_count=?, ai_ready_sku_count=?, last_synced_at=?"
+            " WHERE id=? AND tenant_id=? AND status!='PAUSED' AND verified_at IS NOT NULL",
+            (len(scored), ready, _now(), site_id, tenant_id))
+        if cur.rowcount != 1:
+            gone = con.execute("SELECT 1 FROM m2m_connected_sites WHERE id=? AND tenant_id=?",
+                               (site_id, tenant_id)).fetchone() is None
+            if gone:
+                raise sf.StoreNotFoundError("connected site")
             raise sf.StoreConflictError("the source was paused while it was being read; nothing was changed")
         con.execute("DELETE FROM m2m_connected_items WHERE site_id=?", (site_id,))
         con.executemany(
@@ -607,9 +610,6 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
             [(site_id, it["ext_id"], tenant_id, store_id, it["title"], it["description"], it["brand"],
               it["gtin"], it["url"], it["image_url"], it["cart_ref"], r["readiness_score"], r["tier"])
              for it, r in scored])
-        con.execute("UPDATE m2m_connected_sites SET status='ACTIVE', quarantine_reason=NULL,"
-                    " items_eligible=1, imported_sku_count=?, ai_ready_sku_count=?, last_synced_at=?"
-                    " WHERE id=? AND tenant_id=?", (len(scored), ready, _now(), site_id, tenant_id))
     log.info("connected site synced items=%d ready=%d", len(scored), ready)
     return get_site(site_id, store_id, tenant_id)
 
