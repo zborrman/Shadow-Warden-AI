@@ -1116,64 +1116,89 @@ class ConnectedSitePatch(BaseModel):
 
 @router.get("/stores/{store_id}/connected-sites", response_model=list[dict])
 async def list_connected_sites(store_id: str, auth: AuthResult = OwnerDep):
+    import asyncio
     with _site_errors():
-        return csites.list_sites(store_id, auth.tenant_id)
+        return await asyncio.to_thread(csites.list_sites, store_id, auth.tenant_id)
+
+
+def _create_site_blocking(store_id: str, tenant_id: str, body: ConnectedSiteIn) -> dict[str, Any]:
+    sf.get_store(store_id, tenant_id)
+    store_quota.enforce("site_create", tenant_id, store_id, SITE_CREATE_LIMITS)
+    return csites.create_site(store_id, tenant_id, **body.model_dump())
 
 
 @router.post("/stores/{store_id}/connected-sites", response_model=dict, status_code=201)
 async def create_connected_site(store_id: str, body: ConnectedSiteIn, auth: AuthResult = OwnerDep):
     """Register a client's domain. Nothing is fetched until the owner proves control of it."""
+    import asyncio
     with _site_errors():
-        sf.get_store(store_id, auth.tenant_id)
-        store_quota.enforce("site_create", auth.tenant_id, store_id, SITE_CREATE_LIMITS)
-        return csites.create_site(store_id, auth.tenant_id, **body.model_dump())
+        return await asyncio.to_thread(_create_site_blocking, store_id, auth.tenant_id, body)
+
+
+def _outbound_blocking(scope: str, limits: tuple[tuple[int, int], ...], fn: Any, site_id: str,
+                       store_id: str, tenant_id: str) -> dict[str, Any]:
+    """Ownership check, then the per-store quota, then the outbound call: all off the event loop."""
+    csites.get_site(site_id, store_id, tenant_id)
+    store_quota.enforce(scope, tenant_id, store_id, limits)
+    return fn(site_id, store_id, tenant_id)
 
 
 @router.post("/stores/{store_id}/connected-sites/{site_id}/verify", response_model=dict)
 async def verify_connected_site(store_id: str, site_id: str, auth: AuthResult = OwnerDep):
     import asyncio
     with _site_errors():
-        csites.get_site(site_id, store_id, auth.tenant_id)
-        store_quota.enforce("site_verify", auth.tenant_id, store_id, SITE_VERIFY_LIMITS)
-        return await asyncio.to_thread(csites.verify_site, site_id, store_id, auth.tenant_id)
+        return await asyncio.to_thread(_outbound_blocking, "site_verify", SITE_VERIFY_LIMITS,
+                                       csites.verify_site, site_id, store_id, auth.tenant_id)
 
 
 @router.post("/stores/{store_id}/connected-sites/{site_id}/sync", response_model=dict)
 async def sync_connected_site(store_id: str, site_id: str, auth: AuthResult = OwnerDep):
     import asyncio
     with _site_errors():
-        csites.get_site(site_id, store_id, auth.tenant_id)
-        store_quota.enforce("site_sync", auth.tenant_id, store_id, SITE_SYNC_LIMITS)
-        return await asyncio.to_thread(csites.sync_site, site_id, store_id, auth.tenant_id)
+        return await asyncio.to_thread(_outbound_blocking, "site_sync", SITE_SYNC_LIMITS,
+                                       csites.sync_site, site_id, store_id, auth.tenant_id)
 
 
 @router.patch("/stores/{store_id}/connected-sites/{site_id}", response_model=dict)
 async def patch_connected_site(store_id: str, site_id: str, body: ConnectedSitePatch,
                                auth: AuthResult = OwnerDep):
+    import asyncio
     with _site_errors():
-        return csites.set_status(site_id, store_id, auth.tenant_id, body.status)
+        return await asyncio.to_thread(csites.set_status, site_id, store_id, auth.tenant_id, body.status)
 
 
 @router.delete("/stores/{store_id}/connected-sites/{site_id}", status_code=204)
 async def delete_connected_site(store_id: str, site_id: str, auth: AuthResult = OwnerDep):
+    import asyncio
     with _site_errors():
-        csites.delete_site(site_id, store_id, auth.tenant_id)
+        await asyncio.to_thread(csites.delete_site, site_id, store_id, auth.tenant_id)
 
 
 @router.get("/stores/{store_id}/connected-sites/{site_id}/items", response_model=dict)
 async def list_connected_items(store_id: str, site_id: str, limit: int = 100, offset: int = 0,
                                auth: AuthResult = OwnerDep):
+    import asyncio
     with _site_errors():
-        return csites.list_items(site_id, store_id, auth.tenant_id, limit=limit, offset=offset)
+        return await asyncio.to_thread(csites.list_items, site_id, store_id, auth.tenant_id,
+                                       limit=limit, offset=offset)
 
 
-@router.get("/stores/{store_id}/connected-sites/{site_id}/items/{ext_id}/handoff", response_model=dict)
+def _handoff_blocking(store_id: str, site_id: str, tenant_id: str, ext_id: str, qty: int) -> dict[str, Any]:
+    store_quota.enforce("site_handoff", tenant_id, store_id, SITE_HANDOFF_LIMITS)
+    return csites.build_handoff(site_id, store_id, tenant_id, ext_id, qty)
+
+
+@router.get("/stores/{store_id}/connected-sites/{site_id}/handoff", response_model=dict)
 async def connected_item_handoff(store_id: str, site_id: str, ext_id: str, quantity: int = 1,
                                  auth: AuthResult = OwnerDep):
-    """A signed link to the client's own page. No order is created and no money moves."""
+    """A signed link to the client's own page. No order is created and no money moves.
+
+    The product id is a query parameter: a feed id may contain slashes (a page URL), which a path
+    segment cannot carry.
+    """
+    import asyncio
     with _site_errors():
-        store_quota.enforce("site_handoff", auth.tenant_id, store_id, SITE_HANDOFF_LIMITS)
-        return csites.build_handoff(site_id, store_id, auth.tenant_id, ext_id, quantity)
+        return await asyncio.to_thread(_handoff_blocking, store_id, site_id, auth.tenant_id, ext_id, quantity)
 
 
 class ChatTurn(BaseModel):

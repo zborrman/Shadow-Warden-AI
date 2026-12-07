@@ -49,6 +49,8 @@ from .inventory import _conn, _db_lock
 from .security import PromptInjectionError, validate_content_string
 
 log = logging.getLogger("warden.m2m_store.connected_sites")
+# httpx logs "HTTP Request: GET <url>" at INFO, and a feed URL may carry a token in its query.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 CONNECTOR_TYPES = ("MERCHANT_XML", "SHOPIFY_JSON", "SCHEMA_JSONLD")
 VERIFICATION_METHODS = ("WELL_KNOWN_FILE", "DNS_TXT")
@@ -78,6 +80,7 @@ _DDL = """
         sync_interval_minutes INTEGER NOT NULL,
         status                TEXT NOT NULL,
         quarantine_reason     TEXT,
+        items_eligible        INTEGER NOT NULL DEFAULT 0,
         imported_sku_count    INTEGER NOT NULL DEFAULT 0,
         ai_ready_sku_count    INTEGER NOT NULL DEFAULT 0,
         last_synced_at        TEXT,
@@ -177,8 +180,8 @@ _EXTRA_BLOCKED = tuple(ipaddress.ip_network(n) for n in (
 
 def _assert_public_ip(ip_text: str) -> None:
     ip = ipaddress.ip_address(ip_text)
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        raise net_guard.SSRFError("IPv4-mapped addresses are refused")
     if any(ip in net for net in _EXTRA_BLOCKED) or net_guard._ip_is_blocked(ip):
         raise net_guard.SSRFError("the address is not on the public internet")
 
@@ -295,8 +298,23 @@ def clean_image_url(raw: str) -> str:
     return raw
 
 
+MAX_ATTRS = 12
+
+
+def _attrs(raw: Any) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            key, val = _text(str(k), 60), _text(v if isinstance(v, str) else str(v or ""), 200)
+            if key and val and key not in out:
+                out[key] = val
+            if len(out) >= MAX_ATTRS:
+                break
+    return out
+
+
 def _item(ext_id: Any, title: Any, description: Any, brand: Any, gtin: Any, url: Any,
-          image: Any, cart_ref: Any) -> dict[str, str] | None:
+          image: Any, cart_ref: Any, attrs: Any = None) -> dict[str, Any] | None:
     ext = _text(str(ext_id) if ext_id not in (None, "") else "", 100)
     name = _text(title, 200)
     if not ext or not name:
@@ -311,14 +329,18 @@ def _item(ext_id: Any, title: Any, description: Any, brand: Any, gtin: Any, url:
     return {"ext_id": ext, "title": name, "description": _text(description, 2000),
             "brand": _text(brand, 120), "gtin": g, "url": _text(url, 500),
             "image_url": img,
-            "cart_ref": _text(str(cart_ref) if cart_ref not in (None, "") else "", 40)}
+            "cart_ref": _text(str(cart_ref) if cart_ref not in (None, "") else "", 40),
+            "attrs": _attrs(attrs)}
 
 
 def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1].lower()
 
 
-def parse_merchant_xml(data: bytes) -> list[dict[str, str]]:
+XML_ATTRS = ("color", "material", "size", "pattern", "gender", "age_group", "condition", "product_type", "mpn")
+
+
+def parse_merchant_xml(data: bytes) -> list[dict[str, Any]]:
     from defusedxml.common import DefusedXmlException
     from defusedxml.ElementTree import ParseError
     from defusedxml.ElementTree import fromstring as safe_fromstring
@@ -333,7 +355,8 @@ def parse_merchant_xml(data: bytes) -> list[dict[str, str]]:
         f = {_local(c.tag): (c.text or "") for c in node}
         link = f.get("link", "") or next((c.get("href", "") for c in node if _local(c.tag) == "link"), "")
         it = _item(f.get("id"), f.get("title"), f.get("description") or f.get("summary"),
-                   f.get("brand"), f.get("gtin"), link, f.get("image_link"), f.get("id"))
+                   f.get("brand"), f.get("gtin"), link, f.get("image_link"), f.get("id"),
+                   {k: f[k] for k in XML_ATTRS if f.get(k)})
         if it:
             out.append(it)
         if len(out) >= MAX_ITEMS:
@@ -341,7 +364,7 @@ def parse_merchant_xml(data: bytes) -> list[dict[str, str]]:
     return out
 
 
-def parse_shopify_json(data: bytes, domain: str) -> list[dict[str, str]]:
+def parse_shopify_json(data: bytes, domain: str) -> list[dict[str, Any]]:
     try:
         doc = json.loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
@@ -358,8 +381,14 @@ def parse_shopify_json(data: bytes, domain: str) -> list[dict[str, str]]:
         images = [i for i in (p.get("images") or []) if isinstance(i, dict)]
         handle = _text(p.get("handle"), 200)
         link = f"https://{domain}/products/{handle}" if handle else ""
+        attrs: dict[str, Any] = {"product_type": p.get("product_type")}
+        for opt in (p.get("options") or [])[:6]:
+            if isinstance(opt, dict) and isinstance(opt.get("values"), list):
+                vals = [str(v) for v in opt["values"][:6] if v not in (None, "")]
+                if vals and str(opt.get("name", "")).lower() != "title":
+                    attrs[str(opt.get("name", ""))] = ", ".join(vals)
         it = _item(p.get("id"), p.get("title"), p.get("body_html"), p.get("vendor"),
-                   v0.get("barcode"), link, (images[0].get("src") if images else ""), v0.get("id"))
+                   v0.get("barcode"), link, (images[0].get("src") if images else ""), v0.get("id"), attrs)
         if it:
             out.append(it)
     return out
@@ -382,14 +411,20 @@ def _walk_products(node: Any, found: list[dict]) -> None:
         _walk_products(node.get("item"), found)
 
 
-def parse_jsonld(data: bytes) -> list[dict[str, str]]:
+def parse_jsonld(data: bytes) -> list[dict[str, Any]]:
     page = data.decode("utf-8", "replace")
     nodes: list[dict] = []
-    for block in _LD.findall(page):
+    blocks = _LD.findall(page)
+    parsed = 0
+    for block in blocks:
         try:
             _walk_products(json.loads(block), nodes)
+            parsed += 1
         except ValueError:
             continue
+    if parsed == 0:
+        # An unreadable page is a failed read, never an empty catalog: the old snapshot is kept.
+        raise sf.StoreInvalidError("no readable Schema.org JSON-LD was found on the page")
     out = []
     for n in nodes[:MAX_ITEMS]:
         brand = n.get("brand")
@@ -399,13 +434,17 @@ def parse_jsonld(data: bytes) -> list[dict[str, str]]:
         img = img.get("url") if isinstance(img, dict) else img
         gtin = next((n[k] for k in ("gtin", "gtin13", "gtin14", "gtin12", "gtin8") if n.get(k)), "")
         ext = n.get("sku") or n.get("productID") or n.get("url")
-        it = _item(ext, n.get("name"), n.get("description"), brand, gtin, n.get("url"), img, n.get("sku"))
+        cond = n.get("itemCondition")
+        attrs = {k: n.get(k) for k in ("color", "material", "size", "pattern", "category", "model")}
+        attrs["condition"] = cond.rsplit("/", 1)[-1] if isinstance(cond, str) else None
+        it = _item(ext, n.get("name"), n.get("description"), brand, gtin, n.get("url"), img,
+                   n.get("sku"), attrs)
         if it:
             out.append(it)
     return out
 
 
-def parse_feed(connector: str, data: bytes, domain: str) -> list[dict[str, str]]:
+def parse_feed(connector: str, data: bytes, domain: str) -> list[dict[str, Any]]:
     if connector == "MERCHANT_XML":
         return parse_merchant_xml(data)
     if connector == "SHOPIFY_JSON":
@@ -415,26 +454,41 @@ def parse_feed(connector: str, data: bytes, domain: str) -> list[dict[str, str]]
 
 # ── Screening and scoring ─────────────────────────────────────────────────────
 
-def screen_items(items: list[dict[str, str]], domain: str) -> None:
+_CHUNK, _OVERLAP = 450, 100
+
+
+def _injected(text: str) -> bool:
+    """Screen all of *text*, not just its first 500 characters (the screen refuses longer input).
+
+    Windows overlap, so a phrase that straddles a boundary is still seen whole. Length itself is
+    never a reason to quarantine: a long, plain description is normal.
+    """
+    for start in range(0, max(len(text), 1), _CHUNK - _OVERLAP):
+        try:
+            validate_content_string(text[start:start + _CHUNK], "text")
+        except PromptInjectionError:
+            return True
+    return False
+
+
+def screen_items(items: list[dict[str, Any]], domain: str) -> None:
     """Quarantine (raise) on an off-domain link or an injected payload. Never keeps content."""
     for it in items:
         if it["url"]:
             p = urlparse(it["url"])
             if p.scheme != "https" or (p.hostname or "").lower() != domain or p.username or p.password:
                 raise QuarantineError("off_domain_link")
-        for field in ("title", "description", "brand"):
-            try:
-                validate_content_string(it[field], "text")
-            except PromptInjectionError as exc:
-                raise QuarantineError("prompt_injection") from exc
+        texts = [it["title"], it["description"], it["brand"], *it["attrs"], *it["attrs"].values()]
+        if any(_injected(t) for t in texts):
+            raise QuarantineError("prompt_injection")
 
 
-def score_item(it: dict[str, str]) -> dict[str, Any]:
+def score_item(it: dict[str, Any]) -> dict[str, Any]:
     """The Task 09 readiness score for one imported product (the shop's own text, one photo if any)."""
     kind: Literal["GTIN", "SKU"] = "GTIN" if it["gtin"] else "SKU"
     value = it["gtin"] or it["ext_id"][:64]
     profile = ap.ProfileIn(brand_name=it["brand"], identifier_type=kind, identifier_value=value,
-                           plain_description=it["description"])
+                           plain_description=it["description"], technical_attributes=it["attrs"])
     return ap.evaluate(it["title"], it["description"], profile, 1 if it["image_url"] else 0)
 
 
@@ -528,13 +582,23 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
         screen_items(items, site["domain"])
     except QuarantineError as exc:
         with _db_lock, _conn() as con:
-            con.execute("UPDATE m2m_connected_sites SET status='QUARANTINED', quarantine_reason=?"
-                        " WHERE id=?", (exc.reason, site_id))
+            # An owner who paused or removed the source while it was being read keeps that decision.
+            con.execute("UPDATE m2m_connected_sites SET status='QUARANTINED', quarantine_reason=?,"
+                        " items_eligible=0 WHERE id=? AND tenant_id=? AND status!='PAUSED'",
+                        (exc.reason, site_id, tenant_id))
         log.warning("connected site quarantined reason=%s", exc.reason)
         return get_site(site_id, store_id, tenant_id)
     scored = [(it, score_item(it)) for it in items]
     ready = sum(1 for _, r in scored if r["tier"] == "READY")
     with _db_lock, _conn() as con:
+        # The fetch above ran outside this transaction: re-check the source still exists and was
+        # not paused meanwhile, so a late sync can neither resurrect erased rows nor undo a pause.
+        cur = con.execute("SELECT status FROM m2m_connected_sites WHERE id=? AND tenant_id=?",
+                          (site_id, tenant_id)).fetchone()
+        if cur is None:
+            raise sf.StoreNotFoundError("connected site")
+        if cur["status"] == "PAUSED":
+            raise sf.StoreConflictError("the source was paused while it was being read; nothing was changed")
         con.execute("DELETE FROM m2m_connected_items WHERE site_id=?", (site_id,))
         con.executemany(
             "INSERT OR REPLACE INTO m2m_connected_items(site_id, ext_id, tenant_id, store_id, title,"
@@ -544,8 +608,8 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
               it["gtin"], it["url"], it["image_url"], it["cart_ref"], r["readiness_score"], r["tier"])
              for it, r in scored])
         con.execute("UPDATE m2m_connected_sites SET status='ACTIVE', quarantine_reason=NULL,"
-                    " imported_sku_count=?, ai_ready_sku_count=?, last_synced_at=? WHERE id=?",
-                    (len(scored), ready, _now(), site_id))
+                    " items_eligible=1, imported_sku_count=?, ai_ready_sku_count=?, last_synced_at=?"
+                    " WHERE id=? AND tenant_id=?", (len(scored), ready, _now(), site_id, tenant_id))
     log.info("connected site synced items=%d ready=%d", len(scored), ready)
     return get_site(site_id, store_id, tenant_id)
 
@@ -559,7 +623,9 @@ def set_status(site_id: str, store_id: str, tenant_id: str, status: str) -> dict
     if site["status"] == "QUARANTINED":
         raise sf.StoreConflictError("a quarantined source clears only after a clean sync")
     with _db_lock, _conn() as con:
-        con.execute("UPDATE m2m_connected_sites SET status=? WHERE id=?", (status, site_id))
+        # Pausing or resuming never makes old rows eligible: only a clean sync does that.
+        con.execute("UPDATE m2m_connected_sites SET status=?, items_eligible=0 WHERE id=? AND tenant_id=?",
+                    (status, site_id, tenant_id))
     return get_site(site_id, store_id, tenant_id)
 
 
@@ -582,7 +648,7 @@ def list_items(site_id: str, store_id: str, tenant_id: str, *, limit: int = 100,
             (site_id, tenant_id, limit, offset)).fetchall()
         total = con.execute("SELECT COUNT(*) AS n FROM m2m_connected_items WHERE site_id=? AND tenant_id=?",
                             (site_id, tenant_id)).fetchone()["n"]
-    eligible = site["status"] == "ACTIVE" and bool(site["verified_at"])
+    eligible = site["status"] == "ACTIVE" and bool(site["verified_at"]) and bool(site["items_eligible"])
     return {"items": [dict(r) | {"publish_eligible": eligible} for r in rows], "total": total,
             "source_status": site["status"]}
 
@@ -591,14 +657,15 @@ def eligible_items(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
     """The only reader a future feed or storefront may use: items of ACTIVE, verified sources.
 
     A source that is QUARANTINED or PAUSED keeps its earlier rows (so the seller can see what
-    was imported) but none of them is eligible until a clean sync makes the source ACTIVE again.
+    was imported) but none of them is eligible until a clean sync: resuming a paused source does
+    not make them eligible again, only a successful read does.
     """
     with _db_lock, _conn() as con:
         rows = con.execute(
             "SELECT i.site_id, i.ext_id, i.title, i.brand, i.gtin, i.url, i.image_url, i.score, i.tier"
             " FROM m2m_connected_items i JOIN m2m_connected_sites s ON s.id = i.site_id"
             " WHERE i.tenant_id=? AND i.store_id=? AND s.tenant_id=? AND s.status='ACTIVE'"
-            " AND s.verified_at IS NOT NULL ORDER BY i.site_id, i.ext_id",
+            " AND s.verified_at IS NOT NULL AND s.items_eligible=1 ORDER BY i.site_id, i.ext_id",
             (tenant_id, store_id, tenant_id)).fetchall()
     return [dict(r) for r in rows]
 
@@ -607,7 +674,12 @@ def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
     with _db_lock, _conn() as con:
         sites = con.execute("SELECT * FROM m2m_connected_sites WHERE tenant_id=? AND store_id=?",
                             (tenant_id, store_id)).fetchall()
-    return {"connected_sites": [_view(s) for s in sites]}
+        items = con.execute(
+            "SELECT site_id, ext_id, title, description, brand, gtin, url, image_url, cart_ref, score, tier"
+            " FROM m2m_connected_items WHERE tenant_id=? AND store_id=? ORDER BY site_id, ext_id",
+            (tenant_id, store_id)).fetchall()
+    # Retained rows of paused and quarantined sources are included: export is not a publication feed.
+    return {"connected_sites": [_view(s) for s in sites], "connected_items": [dict(i) for i in items]}
 
 
 # ── Signed handoff ────────────────────────────────────────────────────────────
@@ -628,8 +700,8 @@ def _sign(site_id: str, ext_id: str, qty: int, expires: str, url: str) -> str:
 def build_handoff(site_id: str, store_id: str, tenant_id: str, ext_id: str, qty: int) -> dict[str, Any]:
     """A link to the client's own product or cart page. Nothing is bought here."""
     site = _owned(site_id, store_id, tenant_id)
-    if site["status"] != "ACTIVE":
-        raise sf.StoreConflictError("the source must be ACTIVE")
+    if site["status"] != "ACTIVE" or not site["items_eligible"]:
+        raise sf.StoreConflictError("the source must be ACTIVE and freshly read (press Read the feed now)")
     if not 1 <= qty <= 99:
         raise sf.StoreInvalidError("quantity must be between 1 and 99")
     with _db_lock, _conn() as con:

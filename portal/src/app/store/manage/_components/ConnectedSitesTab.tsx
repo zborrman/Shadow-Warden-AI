@@ -31,7 +31,7 @@ const QUARANTINE_TEXT: Record<string, string> = {
 }
 const EMPTY: ConnectedSiteInput = {
   domain: '', connector_type: 'MERCHANT_XML', feed_url: '', verification_method: 'WELL_KNOWN_FILE',
-  handoff_mode: 'PRODUCT_LINK', sync_interval_minutes: 60,
+  handoff_mode: 'PRODUCT_LINK', sync_interval_minutes: 60,  // stored by the server, not used: there is no scheduler
 }
 
 export function ConnectedSitesTab({ store }: { store: Store }) {
@@ -127,9 +127,8 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
               <option value="WOOCOMMERCE_QUERY">WooCommerce add-to-cart link</option>
             </SelectInput>
           </div>
-          <div className="flex flex-wrap items-end justify-between gap-3 border-t border-white/10 pt-3">
-            <TextInput label="Refresh interval (minutes, 15 to 1440)" type="number" min={15} max={1440} value={form.sync_interval_minutes}
-                       onChange={e => set('sync_interval_minutes', Math.min(1440, Math.max(15, Number(e.target.value) || 15)))} />
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3">
+            <p className="text-xs text-slate-500">Feeds are read only when you press &quot;Read the feed now&quot;. There is no automatic refresh.</p>
             <Button type="submit" disabled={create.isPending}>
               {create.isPending ? <Loader2 className="animate-spin" /> : <ShieldCheck />} Register and get the token
             </Button>
@@ -230,8 +229,15 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
   )
 }
 
+const PAGE = 50
+
 function Items({ store, site }: { store: Store; site: ConnectedSite }) {
-  const items = useQuery({ queryKey: ['m2m-site-items', site.id], queryFn: () => storeApi.connectedItems(store.id, site.id) })
+  const [page, setPage] = useState(0)
+  const items = useQuery({
+    queryKey: ['m2m-site-items', site.id, page],
+    queryFn: () => storeApi.connectedItems(store.id, site.id, PAGE, page * PAGE),
+    placeholderData: prev => prev,
+  })
   const [link, setLink] = useState<{ id: string; h: Handoff } | null>(null)
   const make = useMutation({
     mutationFn: (extId: string) => storeApi.connectedHandoff(store.id, site.id, extId, 1).then(h => ({ id: extId, h })),
@@ -252,19 +258,25 @@ function Items({ store, site }: { store: Store; site: ConnectedSite }) {
                 : i.tier === 'REVIEW_CLAIMS' ? 'border-red-500/40 text-red-300' : 'border-amber-400/40 text-amber-300')}>
               {i.tier === 'READY' ? 'Complete' : i.tier === 'REVIEW_CLAIMS' ? 'Review wording' : 'Needs facts'}
             </span>
-            {site.status === 'ACTIVE' && (
+            {i.publish_eligible && (
               <Button size="sm" variant="outline" disabled={make.isPending} onClick={() => make.mutate(i.ext_id)}>Signed link</Button>
             )}
           </li>
         ))}
       </ul>
-      {(items.data?.total ?? 0) > (items.data?.items.length ?? 0) && (
-        <p className="text-xs text-slate-500">Showing the first {items.data?.items.length} of {items.data?.total}.</p>
+      {(items.data?.total ?? 0) > PAGE && (
+        <div className="flex items-center justify-between text-xs text-slate-400">
+          <span>{page * PAGE + 1} to {Math.min((page + 1) * PAGE, items.data?.total ?? 0)} of {items.data?.total}</span>
+          <span className="flex gap-2">
+            <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(p => p - 1)}>Previous</Button>
+            <Button size="sm" variant="outline" disabled={(page + 1) * PAGE >= (items.data?.total ?? 0)} onClick={() => setPage(p => p + 1)}>Next</Button>
+          </span>
+        </div>
       )}
       {link && (
         <div className="rounded-lg border border-white/10 p-3 text-xs text-slate-300">
           <p className="break-all font-mono text-slate-100">{link.h.url}</p>
-          <p className="mt-1 text-slate-500">Valid until {new Date(link.h.expires_at).toLocaleTimeString()}. {link.h.note}</p>
+          <p className="mt-1 text-slate-500">Signature valid until {new Date(link.h.expires_at).toLocaleTimeString()}. {link.h.note}</p>
         </div>
       )}
       <p className="text-xs text-slate-500">

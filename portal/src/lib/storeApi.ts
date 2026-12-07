@@ -205,7 +205,7 @@ export interface ConnectedSiteInput {
   handoff_mode: SiteHandoff
   sync_interval_minutes: number
 }
-export interface ConnectedItem { ext_id: string; title: string; brand: string; gtin: string; url: string; score: number; tier: AgenticTier }
+export interface ConnectedItem { ext_id: string; title: string; brand: string; gtin: string; url: string; score: number; tier: AgenticTier; publish_eligible: boolean }
 export interface Handoff { url: string; quantity: number; expires_at: string; signature: string; note: string }
 
 const get  = <T,>(p: string) => api.get<T>(`${BASE}${p}`).then(r => r.data)
@@ -361,10 +361,11 @@ export const storeApi = {
   setConnectedSiteStatus: (storeId: string, id: string, status: 'ACTIVE' | 'PAUSED') =>
     send<ConnectedSite>('patch', `/stores/${storeId}/connected-sites/${id}`, { status }),
   deleteConnectedSite: (storeId: string, id: string) => del(`/stores/${storeId}/connected-sites/${id}`),
-  connectedItems: (storeId: string, id: string) =>
-    get<{ items: ConnectedItem[]; total: number }>(`/stores/${storeId}/connected-sites/${id}/items`),
+  connectedItems: (storeId: string, id: string, limit = 50, offset = 0) =>
+    get<{ items: ConnectedItem[]; total: number; source_status: SiteStatus }>(
+      `/stores/${storeId}/connected-sites/${id}/items?limit=${limit}&offset=${offset}`),
   connectedHandoff: (storeId: string, id: string, extId: string, quantity: number) =>
-    get<Handoff>(`/stores/${storeId}/connected-sites/${id}/items/${encodeURIComponent(extId)}/handoff?quantity=${quantity}`),
+    get<Handoff>(`/stores/${storeId}/connected-sites/${id}/handoff?ext_id=${encodeURIComponent(extId)}&quantity=${quantity}`),
   translateDraft: (productId: string, locales: string[]) =>
     send<Record<string, { name: string; description: string }>>('post', `/products/${productId}/translate-draft`, { locales }),
   /** The seller consultant (R8.6b): one reply to the conversation so far. */
