@@ -50,7 +50,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import (
     APIRouter,
@@ -69,6 +69,7 @@ from warden.admin_guard import require_admin_key
 from warden.auth_guard import AuthResult, require_api_key
 from warden.limiter import limiter as _limiter
 from warden.m2m_store import agentic_profile as agentic
+from warden.m2m_store import connected_sites as csites
 from warden.m2m_store import customers as cust
 from warden.m2m_store import gtin as gtin_mod
 from warden.m2m_store import media, plans, store_quota, tm_search
@@ -1079,6 +1080,100 @@ async def agentic_enrich(product_id: str, body: AgenticDraftIn, auth: AuthResult
         raise HTTPException(status_code=403, detail={"error": "ai_budget", "budget_usd": exc.budget}) from exc
     except assist.AssistUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+# ── Connected client sites (Task 10) ──────────────────────────────────────────
+
+SITE_CREATE_LIMITS = ((3600, 10),)             # registrations per store an hour
+SITE_VERIFY_LIMITS = ((60, 3), (3600, 20))     # outbound ownership checks per store
+SITE_SYNC_LIMITS = ((60, 2), (3600, 20))       # outbound feed fetches per store
+SITE_HANDOFF_LIMITS = ((60, 60),)
+
+
+@contextmanager
+def _site_errors() -> Iterator[None]:
+    try:
+        with _store_errors():
+            yield
+    except csites.SiteUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+class ConnectedSiteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    domain: str = Field(max_length=253)
+    connector_type: Literal["MERCHANT_XML", "SHOPIFY_JSON", "SCHEMA_JSONLD"]
+    feed_url: str = Field(max_length=500)
+    verification_method: Literal["WELL_KNOWN_FILE", "DNS_TXT"] = "WELL_KNOWN_FILE"
+    handoff_mode: Literal["PRODUCT_LINK", "SHOPIFY_CART_PERMALINK", "WOOCOMMERCE_QUERY"] = "PRODUCT_LINK"
+    sync_interval_minutes: int = Field(default=60, ge=15, le=1440)
+
+
+class ConnectedSitePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["ACTIVE", "PAUSED"]
+
+
+@router.get("/stores/{store_id}/connected-sites", response_model=list[dict])
+async def list_connected_sites(store_id: str, auth: AuthResult = OwnerDep):
+    with _site_errors():
+        return csites.list_sites(store_id, auth.tenant_id)
+
+
+@router.post("/stores/{store_id}/connected-sites", response_model=dict, status_code=201)
+async def create_connected_site(store_id: str, body: ConnectedSiteIn, auth: AuthResult = OwnerDep):
+    """Register a client's domain. Nothing is fetched until the owner proves control of it."""
+    with _site_errors():
+        sf.get_store(store_id, auth.tenant_id)
+        store_quota.enforce("site_create", auth.tenant_id, store_id, SITE_CREATE_LIMITS)
+        return csites.create_site(store_id, auth.tenant_id, **body.model_dump())
+
+
+@router.post("/stores/{store_id}/connected-sites/{site_id}/verify", response_model=dict)
+async def verify_connected_site(store_id: str, site_id: str, auth: AuthResult = OwnerDep):
+    import asyncio
+    with _site_errors():
+        csites.get_site(site_id, store_id, auth.tenant_id)
+        store_quota.enforce("site_verify", auth.tenant_id, store_id, SITE_VERIFY_LIMITS)
+        return await asyncio.to_thread(csites.verify_site, site_id, store_id, auth.tenant_id)
+
+
+@router.post("/stores/{store_id}/connected-sites/{site_id}/sync", response_model=dict)
+async def sync_connected_site(store_id: str, site_id: str, auth: AuthResult = OwnerDep):
+    import asyncio
+    with _site_errors():
+        csites.get_site(site_id, store_id, auth.tenant_id)
+        store_quota.enforce("site_sync", auth.tenant_id, store_id, SITE_SYNC_LIMITS)
+        return await asyncio.to_thread(csites.sync_site, site_id, store_id, auth.tenant_id)
+
+
+@router.patch("/stores/{store_id}/connected-sites/{site_id}", response_model=dict)
+async def patch_connected_site(store_id: str, site_id: str, body: ConnectedSitePatch,
+                               auth: AuthResult = OwnerDep):
+    with _site_errors():
+        return csites.set_status(site_id, store_id, auth.tenant_id, body.status)
+
+
+@router.delete("/stores/{store_id}/connected-sites/{site_id}", status_code=204)
+async def delete_connected_site(store_id: str, site_id: str, auth: AuthResult = OwnerDep):
+    with _site_errors():
+        csites.delete_site(site_id, store_id, auth.tenant_id)
+
+
+@router.get("/stores/{store_id}/connected-sites/{site_id}/items", response_model=dict)
+async def list_connected_items(store_id: str, site_id: str, limit: int = 100, offset: int = 0,
+                               auth: AuthResult = OwnerDep):
+    with _site_errors():
+        return csites.list_items(site_id, store_id, auth.tenant_id, limit=limit, offset=offset)
+
+
+@router.get("/stores/{store_id}/connected-sites/{site_id}/items/{ext_id}/handoff", response_model=dict)
+async def connected_item_handoff(store_id: str, site_id: str, ext_id: str, quantity: int = 1,
+                                 auth: AuthResult = OwnerDep):
+    """A signed link to the client's own page. No order is created and no money moves."""
+    with _site_errors():
+        store_quota.enforce("site_handoff", auth.tenant_id, store_id, SITE_HANDOFF_LIMITS)
+        return csites.build_handoff(site_id, store_id, auth.tenant_id, ext_id, quantity)
 
 
 class ChatTurn(BaseModel):

@@ -177,6 +177,37 @@ export function errorMessage(err: unknown): string {
 
 // ── Calls ─────────────────────────────────────────────────────────────────────
 
+export type SiteConnector = 'MERCHANT_XML' | 'SHOPIFY_JSON' | 'SCHEMA_JSONLD'
+export type SiteVerification = 'WELL_KNOWN_FILE' | 'DNS_TXT'
+export type SiteHandoff = 'PRODUCT_LINK' | 'SHOPIFY_CART_PERMALINK' | 'WOOCOMMERCE_QUERY'
+export type SiteStatus = 'PENDING_VERIFICATION' | 'ACTIVE' | 'QUARANTINED' | 'PAUSED'
+export interface ConnectedSite {
+  id: string
+  domain: string
+  connector_type: SiteConnector
+  feed_url: string
+  verification_method: SiteVerification
+  verification_token: string
+  handoff_mode: SiteHandoff
+  sync_interval_minutes: number
+  status: SiteStatus
+  quarantine_reason: string | null
+  imported_sku_count: number
+  ai_ready_sku_count: number
+  last_synced_at: string | null
+  verified_at: string | null
+}
+export interface ConnectedSiteInput {
+  domain: string
+  connector_type: SiteConnector
+  feed_url: string
+  verification_method: SiteVerification
+  handoff_mode: SiteHandoff
+  sync_interval_minutes: number
+}
+export interface ConnectedItem { ext_id: string; title: string; brand: string; gtin: string; url: string; score: number; tier: AgenticTier }
+export interface Handoff { url: string; quantity: number; expires_at: string; signature: string; note: string }
+
 const get  = <T,>(p: string) => api.get<T>(`${BASE}${p}`).then(r => r.data)
 const send = <T,>(method: 'post' | 'put' | 'patch', p: string, body: unknown) =>
   api.request<T>({ method, url: `${BASE}${p}`, data: body }).then(r => r.data)
@@ -320,6 +351,20 @@ export const storeApi = {
     send<AgenticEvaluation>('put', `/products/${productId}/agentic-profile`, body),
   agenticDraft: (productId: string, body: { brand_name: string; technical_attributes: Record<string, string> }) =>
     send<{ plain_description: string; faq_pairs: { question: string; answer: string }[] }>('post', `/products/${productId}/agentic-enrich`, body),
+  connectedSites: (storeId: string) => get<ConnectedSite[]>(`/stores/${storeId}/connected-sites`),
+  createConnectedSite: (storeId: string, body: ConnectedSiteInput) =>
+    send<ConnectedSite>('post', `/stores/${storeId}/connected-sites`, body),
+  verifyConnectedSite: (storeId: string, id: string) =>
+    send<ConnectedSite>('post', `/stores/${storeId}/connected-sites/${id}/verify`, {}),
+  syncConnectedSite: (storeId: string, id: string) =>
+    send<ConnectedSite>('post', `/stores/${storeId}/connected-sites/${id}/sync`, {}),
+  setConnectedSiteStatus: (storeId: string, id: string, status: 'ACTIVE' | 'PAUSED') =>
+    send<ConnectedSite>('patch', `/stores/${storeId}/connected-sites/${id}`, { status }),
+  deleteConnectedSite: (storeId: string, id: string) => del(`/stores/${storeId}/connected-sites/${id}`),
+  connectedItems: (storeId: string, id: string) =>
+    get<{ items: ConnectedItem[]; total: number }>(`/stores/${storeId}/connected-sites/${id}/items`),
+  connectedHandoff: (storeId: string, id: string, extId: string, quantity: number) =>
+    get<Handoff>(`/stores/${storeId}/connected-sites/${id}/items/${encodeURIComponent(extId)}/handoff?quantity=${quantity}`),
   translateDraft: (productId: string, locales: string[]) =>
     send<Record<string, { name: string; description: string }>>('post', `/products/${productId}/translate-draft`, { locales }),
   /** The seller consultant (R8.6b): one reply to the conversation so far. */

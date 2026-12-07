@@ -43,3 +43,12 @@ def test_a_non_finite_class_in_the_candidate_check_is_a_422(client):
                             '"identifiers": ["90000001"]}',
                     headers={"content-type": "application/json"})
     assert r.status_code == 422, r.text
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity"])
+def test_a_non_finite_sync_interval_is_a_422(client, token):
+    r = client.post("/m2m-store/stores/no-such-store/connected-sites",
+                    content='{"domain": "shop.example.com", "connector_type": "MERCHANT_XML", '
+                            f'"feed_url": "https://shop.example.com/f.xml", "sync_interval_minutes": {token}}}',
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 422, r.text

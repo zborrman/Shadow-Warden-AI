@@ -1,7 +1,7 @@
 'use client'
 import { useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
-import { ArrowLeft, FolderTree, Inbox, Package, Settings2, Truck, Users } from 'lucide-react'
+import { ArrowLeft, FolderTree, Globe, Inbox, Package, Settings2, Truck, Users } from 'lucide-react'
 import type { Store } from '@/lib/storeApi'
 import { SectionNav } from '@/components/ui/settings'
 import { ProductsTab } from './ProductsTab'
@@ -10,13 +10,15 @@ import { ShippingTab } from './ShippingTab'
 import { SettingsTab } from './SettingsTab'
 import { OrdersTab } from './OrdersTab'
 import { CustomersTab } from './CustomersTab'
+import { ConnectedSitesTab } from './ConnectedSitesTab'
 
-type TabId = 'products' | 'categories' | 'orders' | 'customers' | 'shipping' | 'settings'
+type TabId = 'products' | 'sites' | 'categories' | 'orders' | 'customers' | 'shipping' | 'settings'
 
 const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.ElementType }[] }[] = [
   { group: 'Catalog', items: [
     { id: 'products',   label: 'Products',   icon: Package },
     { id: 'categories', label: 'Categories', icon: FolderTree },
+    { id: 'sites', label: 'Connected sites', icon: Globe },
   ] },
   { group: 'Sales', items: [
     { id: 'orders',    label: 'Orders',    icon: Inbox },
@@ -58,6 +60,7 @@ export function StoreEditor({ store, onBack }: { store: Store; onBack: () => voi
           {tab === 'orders'     && <OrdersTab store={store} />}
           {tab === 'customers'  && <CustomersTab store={store} />}
           {tab === 'categories' && <CategoriesTab store={store} />}
+          {tab === 'sites'      && <ConnectedSitesTab store={store} />}
           {tab === 'shipping'   && <ShippingTab store={store} />}
           {tab === 'settings'   && <SettingsTab store={store} onDeleted={onBack} />}
         </div>
