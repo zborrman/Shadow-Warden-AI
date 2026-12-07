@@ -98,3 +98,37 @@ def test_a_rate_limit_reads_as_unavailable_with_a_reason():
     client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(429)))
     r = tsdr._fetch("97123456", client)
     assert r["status"] == "unavailable" and "rate limit" in r["detail"]
+
+
+# The live shape (2026-12-06, serial 78787878): the code and description of an event sit
+# under NationalMarkEvent, one level below MarkEvent; the date stays a direct child.
+LIVE_EVENT = b"""<?xml version="1.0"?>
+<ns2:TrademarkTransaction xmlns:ns1="c" xmlns:ns2="t"><ns2:MarkEventBag>
+ <ns2:MarkEvent>
+  <ns2:MarkEventCategory>National prosecution history entry</ns2:MarkEventCategory>
+  <ns2:NationalMarkEvent>
+   <ns2:MarkEventCode>MAILI</ns2:MarkEventCode>
+   <ns2:MarkEventDescriptionText>PAPER RECEIVED</ns2:MarkEventDescriptionText>
+   <ns2:MarkEventEntryNumber>16</ns2:MarkEventEntryNumber>
+  </ns2:NationalMarkEvent>
+  <ns2:MarkEventDate>2020-10-14</ns2:MarkEventDate>
+ </ns2:MarkEvent></ns2:MarkEventBag></ns2:TrademarkTransaction>"""
+
+
+def test_events_nested_under_national_mark_event_are_read():
+    ev = tsdr.parse_status(LIVE_EVENT)["events"]
+    assert ev == [{"date": "2020-10-14", "code": "MAILI", "description": "PAPER RECEIVED"}]
+
+
+def _status(code: int, text: str) -> dict:
+    import httpx
+
+    client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(code, text=text)))
+    return tsdr._fetch("97123456", client)
+
+
+def test_a_404_is_no_such_mark_only_when_the_body_says_so():
+    body = "The status is currently unavailable or data has not yet loaded for this case."
+    assert _status(404, body)["status"] == "not_found"
+    gateway = _status(404, " BACKEND RESPONSE STATUS: 404")        # what a bad or inactive key gets
+    assert gateway["status"] == "unavailable" and "key" in gateway["detail"]
