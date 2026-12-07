@@ -184,3 +184,30 @@ Trademark & IP moved out of the Store Builder's section list into the portal men
 US Patents (`/trademark/`). The data is still per store, so the page picks a store (the first, or a
 selector when there are several) and shows the same tab; with no store it points to the Store
 Builder. Label stays English, by the earlier decision.
+
+## Trademark search helpers (Task 07, 2026-12-07)
+
+The USPTO has no keyword-search API, and `tmsearch.uspto.gov` is a browser tool behind a
+bot filter whose rules forbid automated use. So the server never calls it. Two routes, both
+inside the existing store router and both owner-only:
+
+- `POST /m2m-store/stores/{id}/trademarks/search/build-queries` — writes up to four Expert
+  Mode strings (exact, contains-in-class, spelling/sound variants, goods and design code) for
+  the seller to paste into tmsearch. Text the seller types is reduced to `[a-z0-9]` words, so
+  it cannot add syntax; tags are uppercase, terms lowercase, wildcards never inside quotes,
+  classes zero-padded to three digits. Costs no TSDR quota; nothing is stored. The tag syntax
+  follows the brief and is **not** verified against the live help (it renders in JavaScript);
+  the UI tells the seller to check tmsearch's own help if a string is rejected.
+- `POST /m2m-store/stores/{id}/trademarks/search/check-candidates` — up to 10 eight-digit
+  serials, looked up through `tsdr.lookup` (cache, negative cache and the per-store quota all
+  apply). Quota behaviour: rows already read come back with `quota_exceeded` and
+  `retry_after`; with none read it is a 429 with `Retry-After`. Overlap is a technical signal:
+  `HIGH` (live, same name, or a shared word plus a shared class), `MEDIUM`, `LOW`, `DEAD_MARK`.
+  "Live" is a reading of the status text (abandoned, cancelled, expired = not live), not a
+  legal status. Nice classes come from `GoodsServicesClassification` blocks whose
+  `ClassificationKindCode` is `Nice` (checked live 2026-12-07 on serial 78787878).
+
+Not built: registration-number lookup (the `rn` URL form is unverified), xlsx upload (CSV only,
+read in the browser), and any use of the result in the UCP feed or storefront (owner decision
+2026-12-05). The copy never says a name is clear or safe; a federal search does not cover
+common-law or state marks.

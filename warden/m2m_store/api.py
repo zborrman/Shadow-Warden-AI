@@ -70,7 +70,7 @@ from warden.auth_guard import AuthResult, require_api_key
 from warden.limiter import limiter as _limiter
 from warden.m2m_store import customers as cust
 from warden.m2m_store import gtin as gtin_mod
-from warden.m2m_store import media, plans, store_quota
+from warden.m2m_store import media, plans, store_quota, tm_search
 from warden.m2m_store import order_requests as orq
 from warden.m2m_store import storefront as sf
 from warden.m2m_store import trademarks as tm
@@ -868,6 +868,71 @@ async def trademark_check(request: Request, store_id: str, body: _TrademarkNotic
             store_id, auth.tenant_id, result, channel=body.channel.value,
             serial_number=body.serial_number, evidence_sha256=body.evidence_sha256)
     return result
+
+
+@router.post("/stores/{store_id}/trademarks/search/build-queries", response_model=dict)
+@_limiter.limit("30/minute")
+async def trademark_build_queries(request: Request, store_id: str, body: tm_search.QueryRequest,
+                                  auth: AuthResult = OwnerDep):
+    """Query strings for tmsearch.uspto.gov, written for the seller to paste there.
+
+    Nothing is sent to the USPTO and nothing is stored, so it costs no TSDR quota.
+    """
+    with _store_errors():
+        sf.get_store(store_id, auth.tenant_id)
+    try:
+        return tm_search.build_clearance_queries(body)
+    except tm_search.QueryBuildError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/stores/{store_id}/trademarks/search/check-candidates", response_model=dict)
+@_limiter.limit("30/minute")
+async def trademark_check_candidates(request: Request, store_id: str,
+                                     body: tm_search.CandidateRequest,
+                                     auth: AuthResult = OwnerDep):
+    """TSDR record and technical overlap signals for serials the seller found in tmsearch.
+
+    Cached answers cost nothing; live ones spend the store's TSDR allowance. When it runs
+    out part-way, the rows already read come back with ``quota_exceeded`` and
+    ``retry_after``; with none read at all it is a 429.
+    """
+    import asyncio
+
+    from warden.m2m_store import tsdr
+    from warden.m2m_store.store_quota import StoreQuotaError
+
+    with _store_errors():
+        sf.get_store(store_id, auth.tenant_id)
+    if not tsdr.configured():
+        raise HTTPException(status_code=503, detail="TSDR is not configured")
+    rows: list[dict] = []
+    retry_after = 0
+    for serial in body.identifiers:
+        try:
+            res = await asyncio.to_thread(functools.partial(
+                tsdr.lookup, serial, store_id=store_id, tenant_id=auth.tenant_id))
+        except StoreQuotaError as exc:
+            if not rows:
+                with _store_errors():
+                    raise
+            retry_after = exc.retry_after
+            break
+        row: dict = {"serial": serial, "status": res.get("status"),
+                     "tsdr_url": tm_search.tsdr_link(serial)}
+        if res.get("status") == "found":
+            rec = res["record"]
+            row |= {"mark": rec.get("mark", ""), "owner": rec.get("owner", ""),
+                    "status_text": rec.get("status_text", ""), "classes": rec.get("classes", [])}
+            row |= tm_search.overlap(body.candidate_brand, body.candidate_classes, rec)
+        rows.append(row)
+    out: dict = {"results": rows, "quota_exceeded": bool(retry_after),
+                 "note": ("Technical signals from the USPTO record, not legal advice. A federal "
+                          "search does not cover common-law or state marks, and these results "
+                          "do not say a name is clear or safe to register.")}
+    if retry_after:
+        out["retry_after"] = retry_after
+    return out
 
 
 @router.get("/stores/{store_id}/trademark-checks", response_model=list[dict])

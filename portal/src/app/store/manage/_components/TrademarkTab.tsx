@@ -14,6 +14,7 @@ import { errorMessage, storeApi, type Store, type TrademarkNotice, type Trademar
 import { mailtoHref } from '@/lib/mailto'
 import { SelectInput, TextInput } from './fields'
 import { BrandCasesPanel, BrandRegistryPanel, CheckHistory, MarksPanel } from './TrademarkPanels'
+import { TrademarkSearch } from './TrademarkSearch'
 
 const MAX_FILE_BYTES = 2_000_000
 
@@ -238,6 +239,7 @@ export function TrademarkTab({ store }: { store: Store }) {
         </section>
       )}
 
+      <TrademarkSearch store={store} />
       <CheckHistory store={store} />
       <MarksPanel store={store} />
       <BrandRegistryPanel store={store} />

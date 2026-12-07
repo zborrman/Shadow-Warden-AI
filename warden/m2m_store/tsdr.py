@@ -158,7 +158,7 @@ def parse_status(xml_bytes: bytes) -> dict:
     """The fields the check and the marks list use, from one ST.96 status document.
 
     ``mark``, ``status_text``, ``status_code``, ``registration_number``,
-    ``registration_date``, ``application_date``, ``owner`` and ``events`` (the
+    ``registration_date``, ``application_date``, ``owner``, ``classes`` (Nice) and ``events`` (the
     prosecution history: date, code, description; at most ``MAX_EVENTS``). Element
     names were checked against live TSDR answers on 2026-12-06 (docs/trademark-check-plan.md);
     a missing element is simply absent (an abandoned application has no registration date).
@@ -179,8 +179,22 @@ def parse_status(xml_bytes: bytes) -> dict:
     }
     found: dict = {}
     events: list[dict] = []
+    classes: list[int] = []
     for el in root.iter():
         local = _local_name(el.tag)
+        if local == "GoodsServicesClassification":
+            # Live ST96 (2026-12-07): one block per kind (Primary, Nice, Domestic); only the
+            # Nice number is an international class.
+            kind = num = ""
+            for ch in el.iter():
+                n = _local_name(ch.tag)
+                if n == "ClassificationKindCode":
+                    kind = (ch.text or "").strip()
+                elif n == "ClassNumber":
+                    num = (ch.text or "").strip()
+            if kind == "Nice" and num.isdigit() and 1 <= int(num) <= 45 and int(num) not in classes:
+                classes.append(int(num))
+            continue
         if local == "MarkEvent":
             # Live ST96 (2026-12-06): date and category are direct children, but the code,
             # description and entry number sit one level down, under NationalMarkEvent.
@@ -213,6 +227,8 @@ def parse_status(xml_bytes: bytes) -> dict:
                 del found[k]
     if not found and not events:
         raise ValueError("No trademark fields in the TSDR answer")
+    if classes:
+        found["classes"] = sorted(classes)
     if events:
         found["events"] = sorted(events, key=lambda e: e["date"], reverse=True)
     return found

@@ -66,4 +66,13 @@ if [ "$check_id" != "-" ]; then
   if [ "$del" = "204" ]; then echo "PASS cleanup: history row $check_id deleted"
   else echo "FAIL cleanup: DELETE history row $check_id -> ${del:-no response} (want 204)"; fail=1; fi
 fi
+# c) the query builder (no USPTO call, no quota)
+out=$(call POST "/m2m-store/stores/$SID/trademarks/search/build-queries"       '{"brand_name": "Smoke Test", "nice_classes": [9]}')
+code=$(printf '%s' "$out" | status)
+exact=$(printf '%s' "$out" | body | python -c 'import json,sys; d=json.load(sys.stdin); print(next((q["query"] for q in d.get("queries",[]) if q["id"]=="exact"), ""))' 2>/dev/null)
+if [ "$code" = "200" ] && [ "$exact" = 'CM:"smoke test" AND LD:true' ]; then
+  echo "PASS c) build-queries -> 200, exact pass is valid"
+else
+  echo "FAIL c) build-queries -> $code, exact='${exact}'"; fail=1
+fi
 exit $fail
