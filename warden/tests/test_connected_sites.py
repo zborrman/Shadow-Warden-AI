@@ -846,6 +846,7 @@ def test_ordinary_shopify_option_names_do_not_quarantine_and_odd_options_do_not_
 def test_the_sync_update_that_takes_the_write_lock_is_conditional():
     import inspect
     src = inspect.getsource(cs.sync_site)
-    first_write = src.index("UPDATE m2m_connected_sites")
-    assert first_write < src.index("DELETE FROM m2m_connected_items")
-    assert "status!='PAUSED'" in src
+    clean = src[src.index("items_eligible=1") - 120:]
+    assert clean.index("UPDATE m2m_connected_sites") < clean.index("DELETE FROM m2m_connected_items")
+    assert "status!='PAUSED'" in clean.split("DELETE FROM m2m_connected_items")[0]
+    assert "SELECT status" not in clean.split("DELETE FROM m2m_connected_items")[0]

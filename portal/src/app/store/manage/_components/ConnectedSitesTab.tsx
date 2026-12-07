@@ -67,7 +67,10 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
   })
   const toggle = useMutation({
     mutationFn: (s: ConnectedSite) => storeApi.setConnectedSiteStatus(store.id, s.id, s.status === 'PAUSED' ? 'ACTIVE' : 'PAUSED'),
-    onSuccess: (_d, site) => { refresh(); qc.invalidateQueries({ queryKey: ['m2m-site-items', site.id] }) },
+    onSuccess: (_d, site) => {
+      refresh(); qc.invalidateQueries({ queryKey: ['m2m-site-items', site.id] })
+      if (site.status === 'PAUSED') toast.success('Source resumed. Read the feed again before creating signed links.')
+    },
     onError: fail,
   })
   const remove = useMutation({
@@ -267,7 +270,7 @@ function Items({ store, site }: { store: Store; site: ConnectedSite }) {
       </ul>
       {((items.data?.total ?? 0) > PAGE || page > 0) && (
         <div className="flex items-center justify-between text-xs text-slate-400">
-          <span>{(items.data?.total ?? 0) === 0 ? '0' : `${page * PAGE + 1} to ${Math.min((page + 1) * PAGE, items.data?.total ?? 0)}`} of {items.data?.total ?? 0}</span>
+          <span>{(items.data?.total ?? 0) === 0 ? '0' : page * PAGE >= (items.data?.total ?? 0) ? 'No products on this page' : `${page * PAGE + 1} to ${Math.min((page + 1) * PAGE, items.data?.total ?? 0)}`} of {items.data?.total ?? 0}</span>
           <span className="flex gap-2">
             <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(p => p - 1)}>Previous</Button>
             <Button size="sm" variant="outline" disabled={(page + 1) * PAGE >= (items.data?.total ?? 0)} onClick={() => setPage(p => p + 1)}>Next</Button>
