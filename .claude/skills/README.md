@@ -41,6 +41,7 @@ because this repo has no mobile or Apple app.
 | Skill | Use when |
 |-------|----------|
 | `emil-design-eng` | Polishing a component: the reasoning behind animation and interaction decisions. |
+| `vercel-react-best-practices` | Writing or reviewing React / Next.js code in `portal/` or `dashboard/` for performance: waterfalls, bundle size, re-renders, server components (70 rules, vendored from `vercel-labs/agent-skills`, MIT). |
 | `review-animations` | Reviewing motion code against a high bar. Cite its `STANDARDS.md`. |
 | `improve-animations` | Auditing a whole surface's motion and planning the fixes. |
 | `find-animation-opportunities` | Looking for missing motion. Read-only, and rejects most candidates. |
