@@ -788,6 +788,8 @@
     "POST /m2m-store/stores/{store_id}/shipping-zones",
     "POST /m2m-store/stores/{store_id}/trademark-check",
     "POST /m2m-store/stores/{store_id}/trademarks",
+    "POST /m2m-store/stores/{store_id}/trademarks/search/build-queries",
+    "POST /m2m-store/stores/{store_id}/trademarks/search/check-candidates",
     "POST /m2m-store/trademarks/{mark_id}/refresh",
     "PUT /m2m-store/admin/plans/{tenant_id}",
     "PUT /m2m-store/order-requests/{request_id}/payment-link",

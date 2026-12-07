@@ -35,3 +35,11 @@ def test_a_non_finite_number_is_a_422(client, token):
 def test_the_notice_model_refuses_non_finite_amounts(value):
     with pytest.raises(ValidationError):
         NoticeIn(channel="email", amounts_usd=[value])
+
+
+def test_a_non_finite_class_in_the_candidate_check_is_a_422(client):
+    r = client.post("/m2m-store/stores/no-such-store/trademarks/search/check-candidates",
+                    content='{"candidate_brand": "a", "candidate_classes": [NaN], '
+                            '"identifiers": ["90000001"]}',
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 422, r.text

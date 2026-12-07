@@ -166,6 +166,21 @@ const send = <T,>(method: 'post' | 'put' | 'patch', p: string, body: unknown) =>
   api.request<T>({ method, url: `${BASE}${p}`, data: body }).then(r => r.data)
 const del  = (p: string) => api.delete(`${BASE}${p}`).then(() => undefined)
 
+export type TmQuery = { id: string; label: string; query: string }
+export type TmQueryPack = { queries: TmQuery[]; warnings: string[]; launcher_url: string; note: string }
+export type TmQueryRequest = {
+  brand_name: string; nice_classes: number[]; coordinated_classes: number[]
+  goods_keywords: string[]; design_codes: string[]; live_only: boolean
+}
+export type TmCandidateRow = {
+  serial: string; status: string; tsdr_url: string
+  mark?: string; owner?: string; status_text?: string; classes?: number[]
+  is_live?: boolean; exact_name_match?: boolean; substring_overlap?: boolean
+  classes_known?: boolean; class_overlap?: number[]
+  overlap_level?: 'HIGH' | 'MEDIUM' | 'LOW' | 'DEAD_MARK'
+}
+export type TmCandidateResult = { results: TmCandidateRow[]; quota_exceeded: boolean; retry_after?: number; note: string }
+
 /** What the seller reads off a trademark notice; never the notice itself. */
 export type TrademarkNotice = {
   channel: 'email' | 'letter' | 'phone_call' | 'other'
@@ -293,6 +308,10 @@ export const storeApi = {
     send<TrademarkResult>('post', `/stores/${storeId}/trademark-check`, body),
   trademarkChecks: (storeId: string) => get<TrademarkCheckRow[]>(`/stores/${storeId}/trademark-checks`),
   deleteTrademarkCheck: (id: string) => del(`/trademark-checks/${id}`),
+  tmBuildQueries: (storeId: string, body: TmQueryRequest) =>
+    send<TmQueryPack>('post', `/stores/${storeId}/trademarks/search/build-queries`, body),
+  tmCheckCandidates: (storeId: string, body: { candidate_brand: string; candidate_classes: number[]; identifiers: string[] }) =>
+    send<TmCandidateResult>('post', `/stores/${storeId}/trademarks/search/check-candidates`, body),
   trademarks: (storeId: string) => get<TrademarkMark[]>(`/stores/${storeId}/trademarks`),
   addTrademark: (storeId: string, serial_number: string) =>
     send<TrademarkMark>('post', `/stores/${storeId}/trademarks`, { serial_number }),

@@ -22,7 +22,7 @@ const RISK_TONE: Record<string, string> = {
 }
 const human = (v: string) => v.replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase())
 
-function Section({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
+export function Section({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
   return (
     <section className="space-y-3 rounded-xl border border-white/10 bg-dark-800 p-4 sm:p-6">
       <div>
