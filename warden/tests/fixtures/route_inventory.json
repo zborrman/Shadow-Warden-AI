@@ -743,6 +743,7 @@
     "GET /m2m-store/orders/history",
     "GET /m2m-store/orders/{order_id}",
     "GET /m2m-store/plan",
+    "GET /m2m-store/products/{product_id}/agentic-profile",
     "GET /m2m-store/storefront/{slug}",
     "GET /m2m-store/storefront/{slug}/catalog/ucp",
     "GET /m2m-store/storefront/{slug}/images/{image_id}",
@@ -777,6 +778,7 @@
     "POST /m2m-store/orders",
     "POST /m2m-store/plan/trial",
     "POST /m2m-store/products",
+    "POST /m2m-store/products/{product_id}/agentic-enrich",
     "POST /m2m-store/products/{product_id}/images",
     "POST /m2m-store/products/{product_id}/translate-draft",
     "POST /m2m-store/storefront/{slug}/order-requests",
@@ -793,6 +795,7 @@
     "POST /m2m-store/trademarks/{mark_id}/refresh",
     "PUT /m2m-store/admin/plans/{tenant_id}",
     "PUT /m2m-store/order-requests/{request_id}/payment-link",
+    "PUT /m2m-store/products/{product_id}/agentic-profile",
     "PUT /m2m-store/products/{product_id}/prices",
     "PUT /m2m-store/products/{product_id}/translations/{locale}",
     "PUT /m2m-store/stores/{store_id}/brand-settings"
