@@ -16,6 +16,7 @@ import { EmptyState, SelectInput, TextArea, TextInput } from './fields'
 import { flatten, useCategories } from './CategoriesTab'
 import { LabelsPanel } from './LabelsPanel'
 import { ListingCheck } from './ListingCheck'
+import { AgenticDrawer, ReadinessBadge } from './AgenticDrawer'
 
 const ACCEPT = 'image/jpeg,image/png,image/webp'
 
@@ -24,6 +25,7 @@ export function ProductsTab({ store }: { store: Store }) {
   const products = useQuery({ queryKey: ['m2m-products', store.id], queryFn: () => storeApi.products(store.id) })
   const [editing, setEditing] = useState<StoreProduct | 'new' | null>(null)
   const [labels, setLabels] = useState(false)
+  const [profileFor, setProfileFor] = useState<StoreProduct | null>(null)
 
   if (editing) {
     const current = editing === 'new' ? null
@@ -52,9 +54,9 @@ export function ProductsTab({ store }: { store: Store }) {
       {products.data && products.data.length > 0 && (
         <ul className="divide-y divide-white/[0.06] rounded-xl border border-white/10 bg-dark-800">
           {products.data.map(p => (
-            <li key={p.id}>
+            <li key={p.id} className="flex items-center hover:bg-white/[0.03] transition-colors">
               <button onClick={() => setEditing(p)}
-                      className="flex w-full items-center gap-4 px-4 py-3 text-left hover:bg-white/[0.03] transition-colors">
+                      className="flex min-w-0 flex-1 items-center gap-4 px-4 py-3 text-left">
                 <Thumb image={p.images[0]} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-semibold text-slate-100">{p.name}</span>
@@ -65,10 +67,12 @@ export function ProductsTab({ store }: { store: Store }) {
                 <span className="text-xs text-slate-400">{fmt(t('In stock: {n}'), { n: p.available })}</span>
                 {!p.active && <span className="text-xs text-slate-500">{t('Hidden')}</span>}
               </button>
+              <ReadinessBadge product={p} onOpen={() => setProfileFor(p)} />
             </li>
           ))}
         </ul>
       )}
+      {profileFor && <AgenticDrawer store={store} product={profileFor} onClose={() => setProfileFor(null)} />}
     </div>
   )
 }

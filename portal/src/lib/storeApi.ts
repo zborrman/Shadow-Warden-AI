@@ -48,6 +48,20 @@ export interface ProductImage {
   height: number
 }
 
+export type AgenticTier = 'READY' | 'NEEDS_ENRICHMENT' | 'REVIEW_CLAIMS'
+export type AgenticProfile = {
+  brand_name: string; identifier_type: 'GTIN' | 'MPN' | 'SKU' | 'NONE'; identifier_value: string
+  plain_description: string; technical_attributes: Record<string, string>
+  use_cases: string[]; not_suitable_for: string[]; faq_pairs: { question: string; answer: string }[]
+  english_title: string; english_summary: string; return_policy_url: string
+}
+export type AgenticEvaluation = {
+  readiness_score: number; tier: AgenticTier; threshold: number
+  breakdown: { photo: number; identity: number; specs: number; conversational: number; english: number; trust: number }
+  missing_requirements: string[]
+  flags: { term: string; category: string; field: string; basis: string; suggestion: string }[]
+}
+
 export interface StoreProduct {
   id: string
   store_id: string
@@ -69,6 +83,8 @@ export interface StoreProduct {
   prices: Price[]
   translations: Record<string, { name: string; description: string }>
   images: ProductImage[]
+  /** Saved readiness score for AI shopping agents; null until a profile is saved. Seller-side only. */
+  agentic?: { score: number; tier: AgenticTier } | null
 }
 
 export interface ShippingZone {
@@ -298,6 +314,12 @@ export const storeApi = {
   lintListing: (body: { name: string; description: string }) =>
     send<{ term: string; category: string; field: string; basis: string; suggestion: string }[]>('post', '/listing-lint', body),
   /** AI draft of a product's translations (every storefront language but English). Returns drafts; saves nothing. */
+  agenticProfile: (productId: string) =>
+    get<{ profile: AgenticProfile; saved: boolean; evaluation: AgenticEvaluation }>(`/products/${productId}/agentic-profile`),
+  saveAgenticProfile: (productId: string, body: AgenticProfile) =>
+    send<AgenticEvaluation>('put', `/products/${productId}/agentic-profile`, body),
+  agenticDraft: (productId: string, body: { brand_name: string; technical_attributes: Record<string, string> }) =>
+    send<{ plain_description: string; faq_pairs: { question: string; answer: string }[] }>('post', `/products/${productId}/agentic-enrich`, body),
   translateDraft: (productId: string, locales: string[]) =>
     send<Record<string, { name: string; description: string }>>('post', `/products/${productId}/translate-draft`, { locales }),
   /** The seller consultant (R8.6b): one reply to the conversation so far. */

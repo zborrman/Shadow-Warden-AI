@@ -26,6 +26,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
+from . import agentic_profile as agentic
 from . import customers as cust
 from . import order_requests as orq
 from . import storefront as sf
@@ -70,7 +71,7 @@ def export_tenant(tenant_id: str) -> dict[str, Any]:
             "shipping_zones": sf.list_zones(sid),
             "order_requests": orq.list_for_seller(sid, tenant_id),
             "customers": customers,
-        } | tm.export_store(sid, tenant_id))
+        } | tm.export_store(sid, tenant_id) | agentic.export_store(sid, tenant_id))
     return {"tenant_id": tenant_id, "exported_at": _now(), "stores": stores}
 
 
@@ -102,7 +103,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
         removed["order_requests"] = con.execute(
             "DELETE FROM m2m_order_requests WHERE seller_tenant_id=?", (tenant_id,)).rowcount
 
-        for kind, sql in (_BY_TENANT | tm.PURGE_SQL).items():
+        for kind, sql in (_BY_TENANT | tm.PURGE_SQL | agentic.PURGE_SQL).items():
             removed[kind] = con.execute(sql, (tenant_id,)).rowcount
 
         removed["stores"] = con.execute(

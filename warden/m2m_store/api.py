@@ -63,11 +63,12 @@ from fastapi import (
     Response,
 )
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from warden.admin_guard import require_admin_key
 from warden.auth_guard import AuthResult, require_api_key
 from warden.limiter import limiter as _limiter
+from warden.m2m_store import agentic_profile as agentic
 from warden.m2m_store import customers as cust
 from warden.m2m_store import gtin as gtin_mod
 from warden.m2m_store import media, plans, store_quota, tm_search
@@ -564,7 +565,8 @@ async def delete_zone(zone_id: str, auth: AuthResult = OwnerDep):
 async def list_store_products(store_id: str, auth: AuthResult = OwnerDep):
     with _store_errors():
         products = sf.list_store_products(store_id, auth.tenant_id)
-    return [p | {"images": media.list_images(p["id"])} for p in products]
+    scores = agentic.summaries(store_id, auth.tenant_id)
+    return [p | {"images": media.list_images(p["id"]), "agentic": scores.get(p["id"])} for p in products]
 
 
 async def _read_capped(request: Request, limit: int) -> bytes:
@@ -1029,6 +1031,50 @@ async def translate_draft(product_id: str, body: TranslateIn, auth: AuthResult =
     try:
         with _store_errors():
             return await asyncio.to_thread(assist.translate_product, product_id, auth.tenant_id, body.locales)
+    except assist.AssistBudgetError as exc:
+        raise HTTPException(status_code=403, detail={"error": "ai_budget", "budget_usd": exc.budget}) from exc
+    except assist.AssistUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+AGENTIC_SAVE_LIMITS = ((60, 30),)         # profile saves per store a minute
+AGENTIC_DRAFT_LIMITS = ((60, 5), (3600, 30))  # AI drafts per store: 5 a minute, 30 an hour
+
+
+@router.get("/products/{product_id}/agentic-profile", response_model=dict)
+async def get_agentic_profile(product_id: str, auth: AuthResult = OwnerDep):
+    """The seller's saved profile for one product and its score. Seller-side only."""
+    with _store_errors():
+        return agentic.get_profile(product_id, auth.tenant_id)
+
+
+@router.put("/products/{product_id}/agentic-profile", response_model=dict)
+async def put_agentic_profile(product_id: str, body: agentic.ProfileIn, auth: AuthResult = OwnerDep):
+    """Save the profile and return its score. Nothing here is published."""
+    with _store_errors():
+        product = sf._owned_product(product_id, auth.tenant_id)
+        store_quota.enforce("agentic_profile", auth.tenant_id, product.store_id, AGENTIC_SAVE_LIMITS)
+        return agentic.put_profile(product_id, auth.tenant_id, body)
+
+
+class AgenticDraftIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    brand_name: str = Field(default="", max_length=120)
+    technical_attributes: dict[str, str] = Field(max_length=agentic.MAX_ATTRS)
+
+
+@router.post("/products/{product_id}/agentic-enrich", response_model=dict)
+async def agentic_enrich(product_id: str, body: AgenticDraftIn, auth: AuthResult = OwnerDep):
+    """Closed-world AI draft (description and answers) from confirmed attributes. Saves nothing."""
+    import asyncio
+
+    from warden.m2m_store import assist
+    try:
+        with _store_errors():
+            product = sf._owned_product(product_id, auth.tenant_id)
+            store_quota.enforce("agentic_draft", auth.tenant_id, product.store_id, AGENTIC_DRAFT_LIMITS)
+            return await asyncio.to_thread(agentic.draft, product_id, auth.tenant_id,
+                                           body.brand_name, body.technical_attributes)
     except assist.AssistBudgetError as exc:
         raise HTTPException(status_code=403, detail={"error": "ai_budget", "budget_usd": exc.budget}) from exc
     except assist.AssistUnavailableError as exc:
