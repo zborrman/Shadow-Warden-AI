@@ -1,7 +1,7 @@
 'use client'
 import { useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
-import { ArrowLeft, FolderTree, Globe, Inbox, Package, Radio, Settings2, Truck, Users } from 'lucide-react'
+import { ArrowLeft, Bot, FolderTree, Globe, Inbox, Package, Radio, Settings2, Truck, Users } from 'lucide-react'
 import type { Store } from '@/lib/storeApi'
 import { SectionNav } from '@/components/ui/settings'
 import { ProductsTab } from './ProductsTab'
@@ -11,9 +11,10 @@ import { SettingsTab } from './SettingsTab'
 import { OrdersTab } from './OrdersTab'
 import { CustomersTab } from './CustomersTab'
 import { AiFeedsTab } from './AiFeedsTab'
+import { SalesAgentTab } from './SalesAgentTab'
 import { ConnectedSitesTab } from './ConnectedSitesTab'
 
-type TabId = 'products' | 'sites' | 'feeds' | 'categories' | 'orders' | 'customers' | 'shipping' | 'settings'
+type TabId = 'products' | 'sites' | 'feeds' | 'agent' | 'categories' | 'orders' | 'customers' | 'shipping' | 'settings'
 
 const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.ElementType }[] }[] = [
   { group: 'Catalog', items: [
@@ -21,6 +22,7 @@ const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.El
     { id: 'categories', label: 'Categories', icon: FolderTree },
     { id: 'sites', label: 'Connected sites', icon: Globe },
     { id: 'feeds', label: 'AI Feeds', icon: Radio },
+    { id: 'agent', label: 'Sales Agent', icon: Bot },
   ] },
   { group: 'Sales', items: [
     { id: 'orders',    label: 'Orders',    icon: Inbox },
@@ -64,6 +66,7 @@ export function StoreEditor({ store, onBack }: { store: Store; onBack: () => voi
           {tab === 'categories' && <CategoriesTab store={store} />}
           {tab === 'sites'      && <ConnectedSitesTab store={store} />}
           {tab === 'feeds'      && <AiFeedsTab store={store} />}
+          {tab === 'agent'      && <SalesAgentTab store={store} />}
           {tab === 'shipping'   && <ShippingTab store={store} />}
           {tab === 'settings'   && <SettingsTab store={store} onDeleted={onBack} />}
         </div>

@@ -76,6 +76,15 @@ _KNOWN_OPEN: frozenset[str] = frozenset({
     # limit and a per-store cap on unanswered requests bound abuse, and the
     # seller decides. Cancelling needs the request's own secret token, which
     # is checked in-handler (constant-time, hash-at-rest).
+    # Task 12: the public sales agent and storefront MCP. A buyer or an AI agent
+    # talks to an open store with no key. Nothing is bought or written for the
+    # seller: replies come from the listed catalog, prices from the database, and
+    # the gate (store open AND feeds on) runs first, then 20/min per caller and
+    # 120/min per store and 20 turns per session an hour. Counters keep no text.
+    "POST /m2m-store/storefront/{slug}/agent/chat",
+    "POST /m2m-store/storefront/{slug}/agent/checkout-plan",
+    "POST /m2m-store/storefront/{slug}/mcp",
+
     "POST /m2m-store/storefront/{slug}/order-requests",
     "POST /m2m-store/storefront/{slug}/order-requests/{request_id}/cancel",
 })
