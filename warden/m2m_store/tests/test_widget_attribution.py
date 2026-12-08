@@ -400,8 +400,9 @@ def test_no_buyer_data_is_stored(client):
     with _db_lock, _conn() as con:
         cols = {r[1] for r in con.execute("PRAGMA table_info(m2m_attribution)").fetchall()}
         cols |= {r[1] for r in con.execute("PRAGMA table_info(m2m_attribution_seen)").fetchall()}
-        dump = json.dumps([list(map(str, r)) for t in ("m2m_attribution", "m2m_attribution_seen")
-                           for r in con.execute(f"SELECT * FROM {t}").fetchall()])
+        rows = (con.execute("SELECT * FROM m2m_attribution").fetchall()
+                + con.execute("SELECT * FROM m2m_attribution_seen").fetchall())
+        dump = json.dumps([list(map(str, r)) for r in rows])
     assert not {"email", "name", "ip", "session", "session_id", "message", "address"} & cols
     assert SESSION not in dump and _token(sid).split(".")[1] not in dump  # not the token, only its hash
 
