@@ -34,7 +34,7 @@ IP = "93.184.216.34"
 def _hex_site(sid, name="a", **kw):
     """A site whose id is the 32 hex characters the widget expects (the shared helper's is not)."""
     old = _site(sid, **kw)
-    new = hashlib.md5(name.encode()).hexdigest()
+    new = hashlib.sha256(name.encode()).hexdigest()[:32]
     with _db_lock, _conn() as con:
         con.execute("UPDATE m2m_connected_sites SET id=? WHERE id=?", (new, old))
     return new
@@ -420,3 +420,20 @@ def test_hosts():
     assert widget.request_host(None, None) is None
     assert widget.request_host("null", None) == ""
     assert widget.host_matches("a.com", "www.a.com") and not widget.host_matches("a.com", "b.a.com")
+
+
+def test_seen_tokens_and_old_buckets_are_pruned(client):
+    sid, _ = _attr_setup(client)
+    store = {"id": sid, "tenant_id": "tenant-a"}
+    now = 1_800_000_000 - (1_800_000_000 % 20)                       # a write on a pruning tick
+    with _db_lock, _conn() as con:
+        con.execute("INSERT INTO m2m_attribution_seen(token_hash, ts) VALUES('old', ?)", (now - 9 * 86400,))
+        con.execute("INSERT INTO m2m_attribution_seen(token_hash, ts) VALUES('fresh', ?)", (now - 3600,))
+        con.execute("INSERT INTO m2m_attribution VALUES(?,?,?,?,?,1,100)",
+                    (sid, "tenant-a", "", (now - 3 * 86400) // 3600, "USD"))
+    attribution.record(store, token=_token(sid, ts=now), session_id=SESSION, external_id="1", quantity=1,
+                       order_total=5, currency="USD", secret=KEY, now_unix=now)
+    with _db_lock, _conn() as con:
+        seen = {r[0] for r in con.execute("SELECT token_hash FROM m2m_attribution_seen").fetchall()}
+        buckets = con.execute("SELECT COUNT(*) FROM m2m_attribution").fetchone()[0]
+    assert "old" not in seen and "fresh" in seen and buckets == 1
