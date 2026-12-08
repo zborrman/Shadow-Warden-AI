@@ -69,10 +69,10 @@ from warden.admin_guard import require_admin_key
 from warden.auth_guard import AuthResult, require_api_key
 from warden.limiter import limiter as _limiter
 from warden.m2m_store import agentic_profile as agentic
+from warden.m2m_store import ai_feeds, media, plans, store_quota, tm_search
 from warden.m2m_store import connected_sites as csites
 from warden.m2m_store import customers as cust
 from warden.m2m_store import gtin as gtin_mod
-from warden.m2m_store import media, plans, store_quota, tm_search
 from warden.m2m_store import order_requests as orq
 from warden.m2m_store import storefront as sf
 from warden.m2m_store import trademarks as tm
@@ -467,16 +467,22 @@ async def get_order(order_id: str, auth: AuthResult = AuthDep):
 
 @router.delete("/products/{product_id}", status_code=204)
 async def delete_product(product_id: str, auth: AuthResult = OwnerDep):
-    if not get_inventory().delete_product(product_id, auth.tenant_id):
-        raise HTTPException(status_code=404, detail="Product not found")
+    try:
+        if not get_inventory().delete_product(product_id, auth.tenant_id):
+            raise HTTPException(status_code=404, detail="Product not found")
+    finally:
+        _bust_product(product_id)
 
 
 @router.put("/products/{product_id}/prices", response_model=list[dict])
 async def set_prices(product_id: str, prices: list[PriceIn], auth: AuthResult = OwnerDep):
     if not prices or len(prices) > 32:
         raise HTTPException(status_code=422, detail="between 1 and 32 prices")
-    with _store_errors():
-        return sf.set_prices(product_id, auth.tenant_id, prices)
+    try:
+        with _store_errors():
+            return sf.set_prices(product_id, auth.tenant_id, prices)
+    finally:
+        _bust_product(product_id)
 
 
 @router.put("/products/{product_id}/translations/{locale}", response_model=dict)
@@ -504,14 +510,20 @@ async def list_stores(auth: AuthResult = OwnerDep):
 @router.patch("/stores/{store_id}", response_model=dict)
 async def patch_store(store_id: str, body: StorePatch, auth: AuthResult = OwnerDep):
     _screen(body.name or "", body.description or "")
-    with _store_errors():
-        return sf.patch_store(store_id, auth.tenant_id, body)
+    try:
+        with _store_errors():
+            return sf.patch_store(store_id, auth.tenant_id, body)
+    finally:
+        ai_feeds.invalidate_store(store_id)
 
 
 @router.delete("/stores/{store_id}", status_code=204)
 async def delete_store(store_id: str, auth: AuthResult = OwnerDep):
-    with _store_errors():
-        sf.delete_store(store_id, auth.tenant_id)
+    try:
+        with _store_errors():
+            sf.delete_store(store_id, auth.tenant_id)
+    finally:
+        ai_feeds.invalidate_store(store_id)
 
 
 @router.post("/stores/{store_id}/categories", response_model=dict, status_code=201)
@@ -589,8 +601,11 @@ async def upload_image(product_id: str, request: Request, auth: AuthResult = Own
     if not request.headers.get("content-type", "").lower().startswith("image/"):
         raise HTTPException(status_code=415, detail="send the image itself with an image/* type")
     data = await _read_capped(request, media.MAX_IMAGE_BYTES)
-    with _store_errors():
-        return media.add_image(product_id, auth.tenant_id, data)
+    try:
+        with _store_errors():
+            return media.add_image(product_id, auth.tenant_id, data)
+    finally:
+        _bust_product(product_id)
 
 
 @router.delete("/images/{image_id}", status_code=204)
@@ -1055,7 +1070,10 @@ async def put_agentic_profile(product_id: str, body: agentic.ProfileIn, auth: Au
     with _store_errors():
         product = sf._owned_product(product_id, auth.tenant_id)
         store_quota.enforce("agentic_profile", auth.tenant_id, product.store_id, AGENTIC_SAVE_LIMITS)
-        return agentic.put_profile(product_id, auth.tenant_id, body)
+        try:
+            return agentic.put_profile(product_id, auth.tenant_id, body)
+        finally:
+            ai_feeds.invalidate_store(product.store_id)
 
 
 class AgenticDraftIn(BaseModel):
@@ -1146,32 +1164,45 @@ def _outbound_blocking(scope: str, limits: tuple[tuple[int, int], ...], fn: Any,
 @router.post("/stores/{store_id}/connected-sites/{site_id}/verify", response_model=dict)
 async def verify_connected_site(store_id: str, site_id: str, auth: AuthResult = OwnerDep):
     import asyncio
-    with _site_errors():
-        return await asyncio.to_thread(_outbound_blocking, "site_verify", SITE_VERIFY_LIMITS,
-                                       csites.verify_site, site_id, store_id, auth.tenant_id)
+    try:
+        with _site_errors():
+            return await asyncio.to_thread(_outbound_blocking, "site_verify", SITE_VERIFY_LIMITS,
+                                           csites.verify_site, site_id, store_id, auth.tenant_id)
+    finally:
+        ai_feeds.invalidate_store(store_id)
 
 
 @router.post("/stores/{store_id}/connected-sites/{site_id}/sync", response_model=dict)
 async def sync_connected_site(store_id: str, site_id: str, auth: AuthResult = OwnerDep):
     import asyncio
-    with _site_errors():
-        return await asyncio.to_thread(_outbound_blocking, "site_sync", SITE_SYNC_LIMITS,
-                                       csites.sync_site, site_id, store_id, auth.tenant_id)
+    try:
+        with _site_errors():
+            return await asyncio.to_thread(_outbound_blocking, "site_sync", SITE_SYNC_LIMITS,
+                                           csites.sync_site, site_id, store_id, auth.tenant_id)
+    finally:
+        ai_feeds.invalidate_store(store_id)
 
 
 @router.patch("/stores/{store_id}/connected-sites/{site_id}", response_model=dict)
 async def patch_connected_site(store_id: str, site_id: str, body: ConnectedSitePatch,
                                auth: AuthResult = OwnerDep):
     import asyncio
-    with _site_errors():
-        return await asyncio.to_thread(csites.set_status, site_id, store_id, auth.tenant_id, body.status)
+    try:
+        with _site_errors():
+            return await asyncio.to_thread(csites.set_status, site_id, store_id, auth.tenant_id,
+                                           body.status)
+    finally:
+        ai_feeds.invalidate_store(store_id)
 
 
 @router.delete("/stores/{store_id}/connected-sites/{site_id}", status_code=204)
 async def delete_connected_site(store_id: str, site_id: str, auth: AuthResult = OwnerDep):
     import asyncio
-    with _site_errors():
-        await asyncio.to_thread(csites.delete_site, site_id, store_id, auth.tenant_id)
+    try:
+        with _site_errors():
+            await asyncio.to_thread(csites.delete_site, site_id, store_id, auth.tenant_id)
+    finally:
+        ai_feeds.invalidate_store(store_id)
 
 
 @router.get("/stores/{store_id}/connected-sites/{site_id}/items", response_model=dict)
@@ -1319,3 +1350,58 @@ async def read_store_plan(tenant_id: str):
         "usage": plans.usage(tenant_id),
         "history": plans.history(tenant_id),
     }
+
+
+# ── AI discovery feeds (Task 11) ──────────────────────────────────────────────
+
+AI_FEEDS_PUT_LIMITS = ((60, 20),)
+AI_FEED_IP_LIMITS = ((60, 60),)      # per (client ip, slug)
+AI_FEED_SLUG_LIMITS = ((60, 300),)   # per slug, all callers
+
+
+def _bust_product(product_id: str) -> None:
+    p = get_inventory().get_product(product_id)
+    if p is not None and p.store_id:
+        ai_feeds.invalidate_store(p.store_id)
+
+
+class AiFeedsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    ai_feeds_enabled: bool
+
+
+@router.get("/stores/{store_id}/ai-feeds", response_model=dict)
+async def get_ai_feeds(store_id: str, auth: AuthResult = OwnerDep):
+    with _store_errors():
+        return await asyncio.to_thread(ai_feeds.seller_view, store_id, auth.tenant_id)
+
+
+@router.put("/stores/{store_id}/ai-feeds", response_model=dict)
+async def put_ai_feeds(store_id: str, body: AiFeedsIn, auth: AuthResult = OwnerDep):
+    def _go() -> dict[str, Any]:
+        sf.get_store(store_id, auth.tenant_id)  # 404 for another tenant's store, before any count
+        store_quota.enforce("ai_feeds_put", auth.tenant_id, store_id, AI_FEEDS_PUT_LIMITS)
+        ai_feeds.set_enabled(store_id, auth.tenant_id, body.ai_feeds_enabled)
+        ai_feeds.invalidate_store(store_id)
+        return ai_feeds.seller_view(store_id, auth.tenant_id)
+    with _store_errors():
+        return await asyncio.to_thread(_go)
+
+
+def _public_feed(request: Request, slug: str, kind: str) -> Response:
+    from warden.client_ip import get_client_ip
+
+    store_quota.enforce("ai_feed_ip", get_client_ip(request), slug, AI_FEED_IP_LIMITS)
+    store_quota.enforce("ai_feed_slug", "public", slug, AI_FEED_SLUG_LIMITS)
+    entry = ai_feeds.render(slug, kind)
+    headers = {"ETag": entry["etag"], "Cache-Control": f"public, max-age={ai_feeds.CACHE_TTL}"}
+    if request.headers.get("if-none-match", "").strip() == entry["etag"]:
+        return Response(status_code=304, headers=headers)
+    return Response(content=entry["body"], media_type=entry["content_type"], headers=headers)
+
+
+@router.get("/storefront/{slug}/ai/{kind}", response_class=Response)
+async def storefront_ai_feed(request: Request, slug: str, kind: str):
+    """Public by protocol: 404 unless the store is open and the seller switched feeds on."""
+    with _store_errors():
+        return await asyncio.to_thread(_public_feed, request, slug, kind)

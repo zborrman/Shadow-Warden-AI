@@ -65,6 +65,7 @@
     "GET /marketplace/proposals/{proposal_id}": "Governance proposals are public by design; nothing tenant-scoped.",
     "GET /payments/usdc/intent/{intent_id}": "Status of a payment intent whose unguessable id the caller must already hold (decision recorded on the handler).",
     "GET /public/incident/{ueciid}": "Explicitly public community surface.",
-    "GET /threat/neutralizer/families/{threat_id}": "Static reference taxonomy; no tenant data."
+    "GET /threat/neutralizer/families/{threat_id}": "Static reference taxonomy; no tenant data.",
+    "GET /m2m-store/storefront/{slug}/ai/{kind}": "Public by protocol (AI crawlers send no key): answers 404 in the probe because no store has feeds switched on; with them on it serves the cached feed. AI crawlers read a store's discovery feeds without a key; 404 unless the store is open to buyers and the seller switched feeds on, cached 300 s with an ETag, 60/min per caller and 300/min per store."
   }
 }
