@@ -64,19 +64,28 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from warden.admin_guard import require_admin_key
 from warden.auth_guard import AuthResult, require_api_key
 from warden.limiter import limiter as _limiter
 from warden.m2m_store import agentic_profile as agentic
-from warden.m2m_store import ai_feeds, media, plans, sales_agent, store_quota, tm_search
+from warden.m2m_store import (
+    ai_feeds,
+    attribution,
+    media,
+    plans,
+    sales_agent,
+    store_quota,
+    tm_search,
+)
 from warden.m2m_store import connected_sites as csites
 from warden.m2m_store import customers as cust
 from warden.m2m_store import gtin as gtin_mod
 from warden.m2m_store import order_requests as orq
 from warden.m2m_store import storefront as sf
 from warden.m2m_store import trademarks as tm
+from warden.m2m_store import widget as widget_mod
 from warden.m2m_store.catalog import get_catalog
 from warden.m2m_store.inventory import OwnershipError, get_inventory
 from warden.m2m_store.models import (
@@ -1130,7 +1139,20 @@ class ConnectedSiteIn(BaseModel):
 
 class ConnectedSitePatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    status: Literal["ACTIVE", "PAUSED"]
+    status: Literal["ACTIVE", "PAUSED"] | None = None
+    default_currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    currency_confirmed: bool | None = None
+
+    @model_validator(mode="after")
+    def _one_change(self) -> ConnectedSitePatch:
+        has_cur = self.default_currency is not None or self.currency_confirmed is not None
+        if self.status is None and not has_cur:
+            raise ValueError("nothing to change")
+        if self.status is not None and has_cur:
+            raise ValueError("change the status or the currency, not both")
+        if has_cur and (self.default_currency is None or self.currency_confirmed is None):
+            raise ValueError("default_currency and currency_confirmed go together")
+        return self
 
 
 @router.get("/stores/{store_id}/connected-sites", response_model=list[dict])
@@ -1190,6 +1212,10 @@ async def patch_connected_site(store_id: str, site_id: str, body: ConnectedSiteP
     import asyncio
     try:
         with _site_errors():
+            if body.status is None:
+                assert body.default_currency is not None and body.currency_confirmed is not None
+                return await asyncio.to_thread(csites.set_currency, site_id, store_id, auth.tenant_id,
+                                               body.default_currency, body.currency_confirmed)
             return await asyncio.to_thread(csites.set_status, site_id, store_id, auth.tenant_id,
                                            body.status)
     finally:
@@ -1421,6 +1447,18 @@ class AgentChatIn(BaseModel):
     message: str = Field(..., min_length=1, max_length=500)
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     max_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    source_id: str | None = Field(default=None, pattern=widget_mod.SOURCE_ID_RE)  # set by the embedded widget
+
+
+class AttributionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    sw_handoff: str = Field(..., min_length=3, max_length=80)
+    session_id: str = Field(..., pattern=sales_agent.SESSION_ID_RE)
+    external_id: str = Field(..., min_length=1, max_length=160)
+    source_id: str | None = Field(default=None, pattern=widget_mod.SOURCE_ID_RE)  # sw_src from the landing address
+    quantity: int = Field(..., ge=1, le=50)
+    order_total: float = Field(..., gt=0, allow_inf_nan=False)
+    currency: str = Field(..., pattern=r"^[A-Z]{3}$")
 
 
 class AgentCheckoutIn(BaseModel):
@@ -1428,6 +1466,7 @@ class AgentCheckoutIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(..., pattern=sales_agent.SESSION_ID_RE)
     items: list[sales_agent.CheckoutLineInput] = Field(..., min_length=1, max_length=sales_agent.MAX_CART_LINES)
+    source_id: str | None = Field(default=None, pattern=widget_mod.SOURCE_ID_RE)  # set by the embedded widget
 
 
 MCP_MAX_BYTES = 64 * 1024
@@ -1482,22 +1521,40 @@ async def _agent_body(request: Request, model: type[Any]) -> Any:
 async def storefront_agent_chat(request: Request, slug: str, store: dict[str, Any] = AgentStore):
     body: AgentChatIn = await _agent_body(request, AgentChatIn)
 
+    origin, referer = request.headers.get("origin"), request.headers.get("referer")
+    if body.source_id:  # a widget turn: the source must be this store's ACTIVE one, on its own domain
+        try:
+            await asyncio.to_thread(widget_mod.widget_site, store, body.source_id, origin, referer)
+        except widget_mod.WidgetNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+
     def _go() -> dict[str, Any]:
         sales_agent.take_turn(slug, body.session_id)
-        return sales_agent.respond(store, body.message, body.session_id,
-                                   currency=body.currency, max_price=body.max_price)
+        return sales_agent.respond(store, body.message, body.session_id, currency=body.currency,
+                                   max_price=body.max_price, source_id=body.source_id)
     with _store_errors():
-        return await asyncio.to_thread(_go)
+        out = await asyncio.to_thread(_go)
+    return JSONResponse(out, headers=widget_mod.cors_headers(origin if body.source_id else None))
 
 
 @router.post("/storefront/{slug}/agent/checkout-plan", response_model=dict)
 async def storefront_agent_checkout_plan(request: Request, slug: str, store: dict[str, Any] = AgentStore):
     body: AgentCheckoutIn = await _agent_body(request, AgentCheckoutIn)
+    origin = request.headers.get("origin")
+    if body.source_id:  # a widget call: this source, on its own domain, and only its own products
+        try:
+            await asyncio.to_thread(widget_mod.widget_site, store, body.source_id, origin,
+                                    request.headers.get("referer"))
+        except widget_mod.WidgetNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+        if any(not ln.product_id.startswith(body.source_id + ":") for ln in body.items):
+            raise HTTPException(status_code=422, detail="That product is not part of this source.")
 
     def _go() -> dict[str, Any]:
         return sales_agent.checkout_plan(store, body.session_id, body.items).model_dump()
     try:
-        return await asyncio.to_thread(_go)
+        return JSONResponse(await asyncio.to_thread(_go),
+                            headers=widget_mod.cors_headers(origin if body.source_id else None))
     except csites.SiteUnavailableError as exc:
         raise HTTPException(status_code=503, detail="Cart links are not available right now.") from exc
     except ValueError as exc:  # mixed sources, mixed currencies, unavailable product, short stock
@@ -1505,9 +1562,19 @@ async def storefront_agent_checkout_plan(request: Request, slug: str, store: dic
 
 
 @router.post("/storefront/{slug}/mcp", response_model=None)
-async def storefront_mcp(request: Request, slug: str, store: dict[str, Any] = AgentStore):
+async def storefront_mcp(request: Request, slug: str, store: dict[str, Any] = AgentStore,
+                         source_id: str | None = Query(None, pattern=widget_mod.SOURCE_ID_RE)):
     """Streamable-HTTP MCP, one JSON-RPC message per POST (batching was removed in 2025-06-18)."""
     import json as _json
+
+    origin = request.headers.get("origin")
+    if source_id:  # the widget's WebMCP tools: same gate as its chat, and CORS only after it
+        try:
+            await asyncio.to_thread(widget_mod.widget_site, store, source_id, origin,
+                                    request.headers.get("referer"))
+        except widget_mod.WidgetNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+    cors = widget_mod.cors_headers(origin if source_id else None)
 
     raw = b""
     async for chunk in request.stream():
@@ -1517,17 +1584,88 @@ async def storefront_mcp(request: Request, slug: str, store: dict[str, Any] = Ag
     try:
         doc = _json.loads(raw)
     except ValueError:
-        return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+        return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                            headers=cors)
     out = await asyncio.to_thread(sales_agent.handle_mcp, store, doc)
     if out is None:
-        return Response(status_code=202)
-    return JSONResponse(out)
+        return Response(status_code=202, headers=cors)
+    return JSONResponse(out, headers=cors)
+
+
+def widget_store(request: Request, slug: str) -> dict[str, Any]:
+    """Gate, then the widget limits (60/min per caller and store). A closed store is a 404 first."""
+    from warden.client_ip import get_client_ip
+
+    try:
+        store = ai_feeds.open_store(slug)
+    except sf.StoreNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    try:
+        store_quota.enforce("widget_ip", get_client_ip(request), slug, widget_mod.WIDGET_IP_LIMITS)
+        store_quota.enforce("widget_slug", "public", slug, widget_mod.WIDGET_SLUG_LIMITS)
+    except store_quota.StoreQuotaError as exc:
+        raise HTTPException(status_code=429, detail=str(exc),
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
+    return store
+
+
+WidgetStore = Depends(widget_store)
+
+
+@router.get("/storefront/{slug}/widget/config.json", response_model=None)
+async def storefront_widget_config(request: Request, slug: str, source_id: str = Query("", max_length=64),
+                                   store: dict[str, Any] = WidgetStore):
+    origin = request.headers.get("origin")
+    try:
+        site = await asyncio.to_thread(widget_mod.widget_site, store, source_id, origin,
+                                       request.headers.get("referer"))
+    except widget_mod.WidgetNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    return JSONResponse(widget_mod.config(store, site), headers=widget_mod.cors_headers(origin)
+                        | {"Cache-Control": "no-store"})
+
+
+@router.get("/storefront/{slug}/widget.js", response_model=None)
+async def storefront_widget_js(slug: str, store: dict[str, Any] = WidgetStore):
+    try:
+        body = widget_mod.script_for(store["slug"])
+    except widget_mod.WidgetNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    return Response(body, media_type="application/javascript; charset=utf-8",
+                    headers={"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/storefront/{slug}/agent/attribution/confirm", response_model=dict)
+async def storefront_attribution_confirm(request: Request, slug: str, store: dict[str, Any] = WidgetStore):
+    body: AttributionIn = await _agent_body(request, AttributionIn)
+    origin = request.headers.get("origin")
+
+    def _go() -> tuple[bool, dict[str, Any]]:
+        domain = attribution.source_domain(store["id"], body.external_id, body.source_id)
+        host = widget_mod.request_host(origin, request.headers.get("referer"))
+        if domain is not None and not widget_mod.host_matches(domain, host):
+            raise LookupError  # a browser callback from a page that is not the source's domain
+        # CORS is granted only to the one origin that was checked against a source's domain.
+        known = domain is not None and host is not None
+        return known, attribution.record(
+            store, token=body.sw_handoff, session_id=body.session_id, external_id=body.external_id,
+            quantity=body.quantity, order_total=body.order_total, currency=body.currency,
+            secret=csites._handoff_key(), source_id=body.source_id)
+    try:
+        known, out = await asyncio.to_thread(_go)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    except csites.SiteUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="Attribution is not available right now.") from exc
+    except ValueError as exc:  # the token or the amount; the code names the reason, never the secret
+        raise HTTPException(status_code=422, detail=ai_feeds.plain(str(exc), 60)) from exc
+    return JSONResponse(out, headers=widget_mod.cors_headers(origin if known else None))
 
 
 @router.get("/stores/{store_id}/agent-sales/summary", response_model=dict)
 async def agent_sales_summary(store_id: str, auth: AuthResult = OwnerDep):
     def _go() -> dict[str, Any]:
         sf.get_store(store_id, auth.tenant_id)  # 404 for another tenant's store
-        return sales_agent.summary(store_id, auth.tenant_id)
+        return sales_agent.summary(store_id, auth.tenant_id) | attribution.summary(store_id, auth.tenant_id)
     with _store_errors():
         return await asyncio.to_thread(_go)

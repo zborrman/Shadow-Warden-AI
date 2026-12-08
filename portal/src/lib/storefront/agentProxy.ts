@@ -10,9 +10,9 @@ const GATEWAY = process.env.WARDEN_INTERNAL_URL
   || process.env.NEXT_PUBLIC_API_URL
   || 'https://api.shadow-warden-ai.com'
 
-export type AgentPath = 'agent/chat' | 'agent/checkout-plan' | 'mcp'
+export type AgentPath = 'agent/chat' | 'agent/checkout-plan' | 'mcp' | 'agent/attribution/confirm'
 
-const PASS = ['content-type', 'retry-after'] as const
+const PASS = ['content-type', 'retry-after', 'access-control-allow-origin', 'vary'] as const
 const MAX_BODY = 64 * 1024
 
 export async function proxyAgent(req: Request, slug: string, path: AgentPath): Promise<Response> {
@@ -41,9 +41,17 @@ export async function proxyAgent(req: Request, slug: string, path: AgentPath): P
   // The gateway rate-limits per caller; hand it the real address the edge saw.
   const fwd = req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for')
   if (fwd) headers['X-Forwarded-For'] = fwd
+  // A widget on a client site is scoped to that site's domain; the gateway compares these.
+  for (const h of ['origin', 'referer']) {
+    const v = req.headers.get(h)
+    if (v) headers[h] = v
+  }
+  // The widget scopes its calls to one connected site with ?source_id=; the gateway checks it.
+  const src = new URL(req.url).searchParams.get('source_id')
+  const qs = src && /^[0-9a-f]{32}$/.test(src) ? `?source_id=${src}` : ''
   let res: Response
   try {
-    res = await fetch(`${GATEWAY}/m2m-store/storefront/${slug}/${path}`, {
+    res = await fetch(`${GATEWAY}/m2m-store/storefront/${slug}/${path}${qs}`, {
       method: 'POST', headers, body, cache: 'no-store',
     })
   } catch {
@@ -59,4 +67,53 @@ export async function proxyAgent(req: Request, slug: string, path: AgentPath): P
   out.set('Cache-Control', 'no-store')
   if (res.status === 202) return new Response(null, { status: 202, headers: out })
   return new Response(await res.text(), { status: res.status, headers: out })
+}
+
+/**
+ * The embeddable widget (Task 13): the script and its settings are public GETs the gateway gates
+ * (store open, feeds on, source ACTIVE, Origin on the source's own domain). The browser's Origin and
+ * Referer are forwarded; every refusal is the same 404.
+ */
+export async function proxyWidget(req: Request, slug: string, kind: 'script' | 'config'): Promise<Response> {
+  if (!SLUG_RE.test(slug)) return new Response('Not found', { status: 404 })
+  const headers: Record<string, string> = {}
+  const fwd = req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for')
+  if (fwd) headers['X-Forwarded-For'] = fwd
+  for (const h of ['origin', 'referer']) {
+    const v = req.headers.get(h)
+    if (v) headers[h] = v
+  }
+  const qs = kind === 'config' ? `?source_id=${encodeURIComponent(new URL(req.url).searchParams.get('source_id') || '')}` : ''
+  const path = kind === 'script' ? 'widget.js' : 'widget/config.json'
+  let res: Response
+  try {
+    res = await fetch(`${GATEWAY}/m2m-store/storefront/${slug}/${path}${qs}`, { headers, cache: 'no-store' })
+  } catch {
+    return new Response('Unavailable', { status: 502 })
+  }
+  if (![200, 404, 429].includes(res.status)) return new Response('Unavailable', { status: 502 })
+  if (res.status === 404) return new Response('Not found', { status: 404 })
+  const out = new Headers()
+  for (const h of [...PASS, 'cache-control', 'x-content-type-options'] as const) {
+    const v = res.headers.get(h)
+    if (v) out.set(h, v)
+  }
+  return new Response(await res.text(), { status: res.status, headers: out })
+}
+
+/**
+ * Preflight for a browser on a client site calling the widget's endpoints. It answers the same for
+ * every origin and exposes nothing: the real response carries `Access-Control-Allow-Origin` only
+ * when the gateway's gate passed, so a page on another domain is stopped by its own browser.
+ */
+export function widgetPreflight(req: Request): Response {
+  const origin = req.headers.get('origin')
+  const h: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Max-Age': '600',
+    Vary: 'Origin',
+  }
+  if (origin) h['Access-Control-Allow-Origin'] = origin
+  return new Response(null, { status: 204, headers: h })
 }

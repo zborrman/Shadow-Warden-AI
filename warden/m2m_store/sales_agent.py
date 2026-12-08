@@ -287,7 +287,7 @@ def build_comparison_matrix(
 def _sign_handoff_url(
     *, verified_domain: str, handoff_mode: CheckoutHandoffMode, product_url: str, external_id: str,
     external_variant_id: str | None, quantity: int, store_id: str, session_id: str,
-    hmac_secret: bytes, now_unix: int,
+    hmac_secret: bytes, now_unix: int, source_id: str | None = None,
 ) -> str:
     payload = f"{store_id}:{session_id}:{external_id}:{quantity}:{now_unix}"
     sig = hmac.new(hmac_secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
@@ -306,6 +306,11 @@ def _sign_handoff_url(
         raise ValueError("The product link is not on the verified domain")
     qp = dict(parse_qsl(parsed.query, keep_blank_values=True))
     qp["utm_source"] = "shadow_warden_agent"
+    # The token is bound to these values and a conversion callback must send them back; none is
+    # secret (the signature is). They sit before ``sw_handoff`` so it stays the last parameter.
+    qp["sw_session"], qp["sw_item"], qp["sw_qty"] = session_id, external_id, str(quantity)
+    if source_id:
+        qp["sw_src"] = source_id
     qp["sw_handoff"] = token
     return urlunparse(("https", parsed.netloc.lower(), parsed.path or "/", "", urlencode(qp), ""))
 
@@ -365,7 +370,7 @@ def prepare_server_priced_checkout(
                     verified_domain=it.seller_domain, handoff_mode=it.handoff_mode,
                     product_url=it.product_url, external_id=it.external_id or it.product_id,
                     external_variant_id=it.external_variant_id, quantity=qty, store_id=store_id,
-                    session_id=session_id, hmac_secret=hmac_secret, now_unix=ts)})
+                    session_id=session_id, hmac_secret=hmac_secret, now_unix=ts, source_id=it.source_id)})
         else:
             if it.stock_qty < qty:
                 raise ValueError(
@@ -595,7 +600,7 @@ def _spec_answer(message: str, item: SalesCatalogItem) -> str | None:
 
 def respond(
     store: dict[str, Any], message: str, session_id: str, *, currency: str | None = None,
-    max_price: float | None = None, hmac_secret: bytes | None = None,
+    max_price: float | None = None, hmac_secret: bytes | None = None, source_id: str | None = None,
 ) -> dict[str, Any]:
     """One buyer turn. Closed world: every sentence is built from retrieved catalog rows."""
     clean, injected = sanitize_buyer_query(message)
@@ -605,6 +610,8 @@ def respond(
         return base | {"reply_text": "I can only help with this store's products. "
                                      "Ask about a product, a price, or how two products differ."}
     items = load_catalog(store)
+    if source_id:  # the embedded widget answers for one connected site only
+        items = [i for i in items if i.source_id == source_id]
     if not items:
         return base | {"reply_text": "This store has no products I can recommend right now."}
     hits = hybrid_search_catalog(items, CatalogSearchFilter(
@@ -634,6 +641,8 @@ def respond(
             # Money-adjacent: read the catalog fresh, never the 30 s snapshot, so a source the seller
             # just paused cannot still get a signed link.
             live = load_catalog(store, fresh=True)
+            if source_id:
+                live = [i for i in live if i.source_id == source_id]
             secret = hmac_secret if hmac_secret is not None else _secret_for(live, buy_lines)
             plan = prepare_server_priced_checkout(
                 catalog_items=live,

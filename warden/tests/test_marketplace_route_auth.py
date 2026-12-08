@@ -84,6 +84,9 @@ _KNOWN_OPEN: frozenset[str] = frozenset({
     "POST /m2m-store/storefront/{slug}/agent/chat",
     "POST /m2m-store/storefront/{slug}/agent/checkout-plan",
     "POST /m2m-store/storefront/{slug}/mcp",
+    # Task 13: the client site reports a conversion with the signed handoff token (HMAC, constant-time
+    # compare, replay counts once, aggregates only). Gate first, then 60/min per caller.
+    "POST /m2m-store/storefront/{slug}/agent/attribution/confirm",
 
     "POST /m2m-store/storefront/{slug}/order-requests",
     "POST /m2m-store/storefront/{slug}/order-requests/{request_id}/cancel",

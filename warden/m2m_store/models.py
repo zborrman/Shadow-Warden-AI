@@ -20,6 +20,11 @@ MINOR_DIGITS: dict[str, int] = {
     "USD": 2, "EUR": 2, "GBP": 2, "CHF": 2, "CAD": 2, "AUD": 2, "JPY": 0,
 }
 
+# Currencies a connected client site may price in. A wider set than the native one on purpose: ILS
+# is read and quoted (a signed link to the client's own checkout) but a native product is never
+# priced in it and nothing here settles in it.
+EXTERNAL_MINOR_DIGITS: dict[str, int] = MINOR_DIGITS | {"ILS": 2}
+
 # Currencies an agent order can settle in. The Budget Guardian and the AP2
 # mandate both count in USD, so every product carries a USD price and agent
 # offers are always made from it.

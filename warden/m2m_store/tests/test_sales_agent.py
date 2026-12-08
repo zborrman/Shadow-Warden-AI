@@ -395,7 +395,8 @@ def test_the_summary_is_owner_only_and_counts_only(client):
     assert r.status_code == 200
     s = r.json()
     assert set(s) == {"active_sessions_24h", "searches_24h", "handoffs_generated_24h", "native_quotes_24h",
-                      "mcp_calls_24h"}
+                      "mcp_calls_24h", "attributed_orders_24h", "attributed_revenue_by_currency",
+                      "reported_by_client"}                          # the last three: Task 13 aggregates
     assert s["searches_24h"] == 1 and s["native_quotes_24h"] == 1 and s["handoffs_generated_24h"] == 1
     assert s["mcp_calls_24h"] == 1 and s["active_sessions_24h"] >= 1
     assert client.get(f"{API}/stores/{sid}/agent-sales/summary", headers={"X-Test-Tenant": "tenant-b"}
