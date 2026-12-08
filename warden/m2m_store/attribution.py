@@ -58,19 +58,21 @@ register("m2m_store", "attribution", _DDL)
 PURGE_SQL = {"attribution": "DELETE FROM m2m_attribution WHERE tenant_id=?"}
 _lock = threading.Lock()
 
-_OG_CURRENCY_RE = re.compile(
-    r'<meta[^>]+(?:property|name)=["\'](?:og:price:currency|product:price:currency)["\'][^>]+content=["\']([A-Z]{3})["\']',
-    re.IGNORECASE,
-)
+_META_TAG = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
+_ATTR = re.compile(r'([a-zA-Z:_-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
+_PRICE_META = ("og:price:currency", "product:price:currency")
 
 
 def extract_meta_currency(html_head: str) -> str | None:
-    """The page-level price currency a shop declares in a meta tag, or None."""
-    m = _OG_CURRENCY_RE.search(html_head[:32768])
-    if not m:
-        return None
-    code = m.group(1).upper()
-    return code if re.match(r"^[A-Z]{3}$", code) else None
+    """The page-level price currency a shop declares in a meta tag (either attribute order), or None."""
+    for tag in _META_TAG.findall(html_head[:32768]):
+        attrs = {m.group(1).lower(): (m.group(2) if m.group(2) is not None else m.group(3))
+                 for m in _ATTR.finditer(tag)}
+        key = (attrs.get("property") or attrs.get("name") or "").strip().lower()
+        code = (attrs.get("content") or "").strip().upper()
+        if key in _PRICE_META and re.fullmatch(r"[A-Z]{3}", code):
+            return code
+    return None
 
 
 def verify_signed_handoff_token(
@@ -82,6 +84,8 @@ def verify_signed_handoff_token(
     if len(parts) != 2 or not (parts[0].isascii() and parts[0].isdigit()) or len(parts[1]) != 32:
         return False, "MALFORMED_TOKEN"
     ts = int(parts[0])
+    if parts[0] != str(ts):  # "0123" would verify as 123: one signed token, many spellings
+        return False, "MALFORMED_TOKEN"
     now = int(now_unix if now_unix is not None else time.time())
     if ts > now + FUTURE_SKEW_SECONDS:
         return False, "TOKEN_TIMESTAMP_IN_FUTURE"
@@ -107,17 +111,25 @@ def _minor(total: float, currency: str) -> int:
     return int((amount * (Decimal(10) ** digits)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
-def _source_for(con: Any, store_id: str, external_id: str) -> str:
-    """The one connected site whose item carries this id, else '' (never guessed between two)."""
+def _source_for(con: Any, store_id: str, external_id: str, source_id: str | None = None) -> str:
+    """The connected site an item belongs to, else '' (never guessed between two).
+
+    Two feeds can both use id ``1``, so a callback names its source (``sw_src`` on the landing
+    address); it counts only if that source of this store really holds the item.
+    """
+    if source_id:
+        row = con.execute("SELECT 1 FROM m2m_connected_items WHERE store_id=? AND site_id=? AND ext_id=?",
+                          (store_id, source_id, external_id)).fetchone()
+        return source_id if row else ""
     rows = con.execute("SELECT DISTINCT site_id FROM m2m_connected_items WHERE store_id=? AND ext_id=?",
                        (store_id, external_id)).fetchall()
     return rows[0]["site_id"] if len(rows) == 1 else ""
 
 
-def source_domain(store_id: str, external_id: str) -> str | None:
+def source_domain(store_id: str, external_id: str, source_id: str | None = None) -> str | None:
     """The domain of the source an external id belongs to, for the Origin check on a callback."""
     with _db_lock, _conn() as con:
-        site = _source_for(con, store_id, external_id)
+        site = _source_for(con, store_id, external_id, source_id)
         if not site:
             return None
         row = con.execute("SELECT domain FROM m2m_connected_sites WHERE id=? AND store_id=?",
@@ -126,7 +138,8 @@ def source_domain(store_id: str, external_id: str) -> str | None:
 
 
 def record(store: dict[str, Any], *, token: str, session_id: str, external_id: str, quantity: int,
-           order_total: float, currency: str, secret: bytes, now_unix: int | None = None) -> dict[str, Any]:
+           order_total: float, currency: str, secret: bytes, now_unix: int | None = None,
+           source_id: str | None = None) -> dict[str, Any]:
     """Verify, deduplicate and count one conversion. ``ValueError`` carries the refusal code."""
     ok, code = verify_signed_handoff_token(
         token=token, store_id=store["id"], session_id=session_id, external_id=external_id,
@@ -135,13 +148,14 @@ def record(store: dict[str, Any], *, token: str, session_id: str, external_id: s
         raise ValueError(code)
     minor = _minor(order_total, currency)
     now = int(now_unix if now_unix is not None else time.time())
-    h = hashlib.sha256(token.strip().lower().encode()).hexdigest()
+    stamp, sig = token.strip().split(".")
+    h = hashlib.sha256(f"{int(stamp)}.{sig.lower()}".encode()).hexdigest()  # the canonical form
     with _lock, _db_lock, _conn() as con:
         fresh = con.execute("INSERT OR IGNORE INTO m2m_attribution_seen(token_hash, ts) VALUES(?,?)",
                             (h, now)).rowcount == 1
         if not fresh:
             return {"recorded": False, "already_recorded": True}
-        source = _source_for(con, store["id"], external_id)
+        source = _source_for(con, store["id"], external_id, source_id)
         con.execute(
             "INSERT INTO m2m_attribution(store_id, tenant_id, source_id, hour, currency, conversions,"
             " amount_minor) VALUES(?,?,?,?,?,1,?) ON CONFLICT(store_id, source_id, hour, currency)"
@@ -174,4 +188,12 @@ def summary(store_id: str, tenant_id: str, source_id: str | None = None) -> dict
 
 
 def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
-    return {"attribution_24h": summary(store_id, tenant_id)}
+    """The 24 h figures and every retained hourly bucket (the purge deletes them all)."""
+    with _db_lock, _conn() as con:
+        rows = con.execute(
+            "SELECT source_id, hour, currency, conversions, amount_minor FROM m2m_attribution"
+            " WHERE tenant_id=? AND store_id=? ORDER BY hour, source_id, currency", (tenant_id, store_id)).fetchall()
+    return {"attribution_24h": summary(store_id, tenant_id),
+            "attribution_buckets": [{"source_id": r["source_id"], "hour_start_unix": int(r["hour"]) * 3600,
+                                     "currency": r["currency"], "conversions": int(r["conversions"]),
+                                     "amount_minor": int(r["amount_minor"])} for r in rows]}

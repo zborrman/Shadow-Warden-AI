@@ -1455,6 +1455,7 @@ class AttributionIn(BaseModel):
     sw_handoff: str = Field(..., min_length=3, max_length=80)
     session_id: str = Field(..., pattern=sales_agent.SESSION_ID_RE)
     external_id: str = Field(..., min_length=1, max_length=160)
+    source_id: str | None = Field(default=None, pattern=widget_mod.SOURCE_ID_RE)  # sw_src from the landing address
     quantity: int = Field(..., ge=1, le=50)
     order_total: float = Field(..., gt=0, allow_inf_nan=False)
     currency: str = Field(..., pattern=r"^[A-Z]{3}$")
@@ -1640,7 +1641,7 @@ async def storefront_attribution_confirm(request: Request, slug: str, store: dic
     origin = request.headers.get("origin")
 
     def _go() -> tuple[bool, dict[str, Any]]:
-        domain = attribution.source_domain(store["id"], body.external_id)
+        domain = attribution.source_domain(store["id"], body.external_id, body.source_id)
         host = widget_mod.request_host(origin, request.headers.get("referer"))
         if domain is not None and not widget_mod.host_matches(domain, host):
             raise LookupError  # a browser callback from a page that is not the source's domain
@@ -1649,7 +1650,7 @@ async def storefront_attribution_confirm(request: Request, slug: str, store: dic
         return known, attribution.record(
             store, token=body.sw_handoff, session_id=body.session_id, external_id=body.external_id,
             quantity=body.quantity, order_total=body.order_total, currency=body.currency,
-            secret=csites._handoff_key())
+            secret=csites._handoff_key(), source_id=body.source_id)
     try:
         known, out = await asyncio.to_thread(_go)
     except LookupError as exc:

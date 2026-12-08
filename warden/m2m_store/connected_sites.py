@@ -479,13 +479,10 @@ def parse_shopify_json(data: bytes, domain: str, currency: str | None = None) ->
                 vals = [str(v) for v in opt["values"][:6] if v not in (None, "")]
                 if vals and str(opt.get("name", "")).lower() != "title":
                     attrs[str(opt.get("name", ""))] = ", ".join(vals)
-        if currency:
-            # The price and the stock are those of the variant the cart link adds (the first one).
-            in_stock = bool(v0.get("available", True))
-            price = v0.get("price")
-        else:
-            in_stock = (not variants) or any(v.get("available", True) for v in variants)
-            price = None
+        # The price and the stock are those of the variant the cart link adds (the first one).
+        price = v0.get("price") if currency else None
+        # Stock is the first variant's with or without a currency: the cart link adds that variant.
+        in_stock = bool(v0.get("available", True))
         it = _item(p.get("id"), p.get("title"), p.get("body_html"), p.get("vendor"),
                    v0.get("barcode"), link, (images[0].get("src") if images else ""), v0.get("id"), attrs,
                    price=price, currency=currency, in_stock=in_stock)
@@ -701,17 +698,22 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
         # The fetch above ran outside this transaction. The conditional UPDATE comes first so it takes
         # SQLite's write lock: a pause or delete committed by another worker either landed before it
         # (zero rows match, nothing is written) or waits behind this transaction.
+        # The currency the feed was read under must still be the seller's answer: a change made
+        # while the fetch was in flight would otherwise be undone by this write.
         cur = con.execute(
             "UPDATE m2m_connected_sites SET status='ACTIVE', quarantine_reason=NULL, items_eligible=1,"
             " imported_sku_count=?, ai_ready_sku_count=?, last_synced_at=?"
-            " WHERE id=? AND tenant_id=? AND status!='PAUSED' AND verified_at IS NOT NULL",
-            (len(scored), ready, _now(), site_id, tenant_id))
+            " WHERE id=? AND tenant_id=? AND status!='PAUSED' AND verified_at IS NOT NULL"
+            " AND default_currency=? AND currency_confirmed=?",
+            (len(scored), ready, _now(), site_id, tenant_id, site["default_currency"],
+             1 if site["currency_confirmed"] else 0))
         if cur.rowcount != 1:
             gone = con.execute("SELECT 1 FROM m2m_connected_sites WHERE id=? AND tenant_id=?",
                                (site_id, tenant_id)).fetchone() is None
             if gone:
                 raise sf.StoreNotFoundError("connected site")
-            raise sf.StoreConflictError("the source was paused while it was being read; nothing was changed")
+            raise sf.StoreConflictError(
+                "the source was paused or its currency changed while it was being read; nothing was changed")
         con.execute("DELETE FROM m2m_connected_items WHERE site_id=?", (site_id,))
         con.executemany(
             "INSERT OR REPLACE INTO m2m_connected_items(site_id, ext_id, tenant_id, store_id, title,"
@@ -752,6 +754,8 @@ def set_currency(site_id: str, store_id: str, tenant_id: str, currency: str, con
     cur = str(currency or "").strip().upper()
     if cur not in EXTERNAL_MINOR_DIGITS:
         raise sf.StoreInvalidError("unsupported currency")
+    if site["default_currency"] == cur and bool(site["currency_confirmed"]) == confirmed:
+        return get_site(site_id, store_id, tenant_id)  # the same answer again: keep what was read
     with _db_lock, _conn() as con:
         con.execute("UPDATE m2m_connected_sites SET default_currency=?, currency_confirmed=?, items_eligible=0"
                     " WHERE id=? AND tenant_id=?", (cur, 1 if confirmed else 0, site_id, tenant_id))

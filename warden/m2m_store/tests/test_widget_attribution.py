@@ -438,3 +438,97 @@ def test_seen_tokens_and_old_buckets_are_pruned(client):
         seen = {r[0] for r in con.execute("SELECT token_hash FROM m2m_attribution_seen").fetchall()}
         buckets = con.execute("SELECT COUNT(*) FROM m2m_attribution").fetchone()[0]
     assert "old" not in seen and "fresh" in seen and buckets == 1
+
+
+def test_the_landing_address_carries_what_the_callback_needs(client):
+    sid, src = _attr_setup(client)
+    plan = _plan(client, [{"product_id": f"{src}:1", "quantity": 2}]).json()
+    from urllib.parse import parse_qs, urlsplit
+    q = {k: v[0] for k, v in parse_qs(urlsplit(plan["handoff_urls"][0]["handoff_url"]).query).items()}
+    assert (q["sw_session"], q["sw_item"], q["sw_qty"], q["sw_src"]) == (SESSION, "1", "2", src)
+    r = _confirm(client, q["sw_handoff"], session_id=q["sw_session"], external_id=q["sw_item"],
+                 quantity=int(q["sw_qty"]), source_id=q["sw_src"])
+    assert r.status_code == 200 and r.json()["recorded"] is True
+    assert attribution.summary(sid, "tenant-a", src)["attributed_orders_24h"] == 1
+
+
+def test_two_sources_may_share_an_item_id_and_the_callback_names_its_source(client):
+    sid = _store(client)
+    _enable(client, sid)
+    a, b = _hex_site(sid, "a"), _hex_site(sid, "b", domain="other.client-brand.com")
+    _ext_item(a, sid, ext="1")
+    _ext_item(b, sid, ext="1", url="https://other.client-brand.com/p/1")
+    assert attribution.source_domain(sid, "1") is None               # ambiguous without a source
+    r = _confirm(client, _token(sid), source_id=b)
+    assert r.status_code == 200
+    assert attribution.summary(sid, "tenant-a", b)["attributed_orders_24h"] == 1
+    assert attribution.summary(sid, "tenant-a", a)["attributed_orders_24h"] == 0
+    wrong = _confirm(client, _token(sid, ts=int(time.time()) - 3), source_id="f" * 32)
+    assert wrong.status_code == 200
+    with _db_lock, _conn() as con:                                   # unknown source: kept apart, not guessed
+        n = con.execute("SELECT COALESCE(SUM(conversions),0) FROM m2m_attribution WHERE source_id=''").fetchone()[0]
+    assert n == 1 and attribution.summary(sid, "tenant-a")["attributed_orders_24h"] == 2
+
+
+def test_a_zero_padded_timestamp_is_not_a_second_spelling_of_the_same_token(client):
+    sid, _ = _attr_setup(client)
+    tok = _token(sid)
+    ts, sig = tok.split(".")
+    assert _confirm(client, tok).status_code == 200
+    assert _confirm(client, "0" + ts + "." + sig).status_code == 422
+    assert _confirm(client, ts + "." + sig.upper()).json()["already_recorded"] is True
+    assert attribution.summary(sid, "tenant-a")["attributed_orders_24h"] == 1
+
+
+def test_meta_currency_in_either_attribute_order():
+    for tag in ('<meta content="ils" property="product:price:currency">',
+                "<meta name='og:price:currency' content='ILS'/>",
+                '<META PROPERTY="og:price:currency" CONTENT="ILS">'):
+        assert attribution.extract_meta_currency(tag) == "ILS", tag
+    assert attribution.extract_meta_currency('<meta property="og:title" content="ILS">') is None
+    assert attribution.extract_meta_currency('<meta property="og:price:currency" content="shekel">') is None
+
+
+def test_export_carries_the_retained_buckets(client):
+    sid, src = _attr_setup(client)
+    _confirm(client, _token(sid), source_id=src)
+    ex = attribution.export_store(sid, "tenant-a")
+    assert ex["attribution_buckets"] and ex["attribution_buckets"][0]["source_id"] == src
+    assert ex["attribution_buckets"][0]["amount_minor"] == 1999
+
+
+def test_confirming_the_same_currency_again_keeps_the_prices(client, net):
+    sid = _store(client)
+    _enable(client, sid)
+    site = _hex_site(sid, "shop")
+    base = f"{API}/stores/{sid}/connected-sites/{site}"
+    client.patch(base, json={"default_currency": "CAD", "currency_confirmed": True})
+    client.post(f"{base}/sync")
+    assert _prices(site)["5"] == ("29.00", "CAD")
+    assert client.patch(base, json={"default_currency": "CAD", "currency_confirmed": True}).status_code == 200
+    assert _prices(site)["5"] == ("29.00", "CAD")                    # unchanged answer: nothing cleared
+
+
+def test_a_currency_change_during_a_read_is_not_undone_by_it(client, net, monkeypatch):
+    sid = _store(client)
+    _enable(client, sid)
+    site = _hex_site(sid, "shop")
+    base = f"{API}/stores/{sid}/connected-sites/{site}"
+    client.patch(base, json={"default_currency": "EUR", "currency_confirmed": True})
+    real = cs.fetch
+
+    def withdraw_while_reading(*a, **k):
+        data = real(*a, **k)
+        cs.set_currency(site, sid, "tenant-a", "EUR", False)       # the seller withdraws mid-read
+        return data
+    monkeypatch.setattr(cs, "fetch", withdraw_while_reading)
+    assert client.post(f"{base}/sync").status_code == 409
+    assert all(v[0] is None for v in _prices(site).values())         # nothing priced under a withdrawn answer
+
+
+def test_shopify_stock_is_the_first_variants_even_without_a_currency(client, monkeypatch):
+    doc = {"products": [{"id": 7, "title": "Lamp", "handle": "lamp",
+                         "variants": [{"id": 1, "available": False, "price": "5.00"},
+                                      {"id": 2, "available": True, "price": "6.00"}]}]}
+    item = cs.parse_shopify_json(json.dumps(doc).encode(), DOMAIN)[0]
+    assert item["in_stock"] is False and item["price_amount"] is None

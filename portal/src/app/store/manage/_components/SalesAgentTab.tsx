@@ -174,8 +174,11 @@ export function SalesAgentTab({ store }: { store: Store }) {
           ))}
         </dl>
         <p className="mt-2 text-xs text-slate-400">
-          Conversions are reported by your site: on the thank-you page or from your server, send the <span className="font-mono">sw_handoff</span> value
-          from the shopper&rsquo;s landing address to <span className="font-mono">{base ? `${base}/agent/attribution/confirm` : '…'}</span>.
+          Conversions are reported by your site. The shopper&rsquo;s landing address carries <span className="font-mono">sw_handoff</span>,
+          <span className="font-mono"> sw_session</span>, <span className="font-mono">sw_item</span>, <span className="font-mono">sw_qty</span> and
+          <span className="font-mono"> sw_src</span>; keep them until the order is placed, then POST JSON to{' '}
+          <span className="font-mono">{base ? `${base}/agent/attribution/confirm/` : '…'}</span>:{' '}
+          <span className="break-all font-mono">{'{"sw_handoff", "session_id": sw_session, "external_id": sw_item, "source_id": sw_src, "quantity": sw_qty, "order_total", "currency"}'}</span>.
           They are counts and sums only, never buyer details, and they are estimates, not proof of revenue. Last 24 hours.
         </p>
       </section>

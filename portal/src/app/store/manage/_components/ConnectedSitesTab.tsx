@@ -238,7 +238,8 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
 }
 
 const PAGE = 50
-const CONFIRM_CURRENCIES = ['USD', 'EUR', 'ILS', 'GBP'] as const
+// Every currency the gateway accepts for a connected site (models.EXTERNAL_MINOR_DIGITS).
+const CONFIRM_CURRENCIES = ['USD', 'EUR', 'GBP', 'ILS', 'CHF', 'CAD', 'AUD', 'JPY'] as const
 
 /** Shopify's public products.json has no currency. Prices are read only after the seller names one. */
 function CurrencyConfirm({ store, site }: { store: Store; site: ConnectedSite }) {

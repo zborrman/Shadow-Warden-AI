@@ -94,11 +94,12 @@ if(!sess||!/^[0-9a-f]{32}$/.test(sess)){
 const b=new Uint8Array(16);crypto.getRandomValues(b);
 sess=Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
 try{sessionStorage.setItem('sw_sid',sess)}catch(e){}}
+// The portal redirects a path without its trailing slash, and a preflight cannot follow a redirect.
 const j=(path,body)=>fetch(P+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit'}).then(r=>r.ok?r.json():Promise.reject(r.status));
 const money=(a,c)=>a==null?'price not listed':a.toFixed(2)+' '+c;
 function mk(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
 let CFG=null,domain='';
-const go=(pid,q)=>j('/agent/checkout-plan',{session_id:sess,source_id:SID,items:[{product_id:pid,quantity:q||1}]}).then(p=>{
+const go=(pid,q)=>j('/agent/checkout-plan/',{session_id:sess,source_id:SID,items:[{product_id:pid,quantity:q||1}]}).then(p=>{
 const h=(p.handoff_urls||[])[0];
 if(!h)return null;
 const u=new URL(h.handoff_url);
@@ -107,16 +108,16 @@ return u.href});
 const tools=[
 {name:'search_site_catalog',description:'Search the products this website has listed.',
 inputSchema:{type:'object',properties:{query:{type:'string',maxLength:500}},required:['query'],additionalProperties:false},
-execute:async a=>({content:[{type:'text',text:JSON.stringify(await j('/agent/chat',{session_id:sess,message:String(a.query||'').slice(0,500),source_id:SID}))}]})},
+execute:async a=>({content:[{type:'text',text:JSON.stringify(await j('/agent/chat/',{session_id:sess,message:String(a.query||'').slice(0,500),source_id:SID}))}]})},
 {name:'compare_site_products',description:'Compare 2 to 4 listed products of this website.',
 inputSchema:{type:'object',properties:{product_ids:{type:'array',items:{type:'string'},minItems:2,maxItems:4}},required:['product_ids'],additionalProperties:false},
 execute:async a=>{const ids=(a.product_ids||[]).filter(x=>String(x).startsWith(SID+':'));
-const r=await j('/mcp?source_id='+SID,{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'compare_products',arguments:{product_ids:ids}}});
+const r=await j('/mcp/?source_id='+SID,{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'compare_products',arguments:{product_ids:ids}}});
 return r.result||{content:[{type:'text',text:'Could not compare.'}],isError:true}}},
 {name:'prepare_site_cart_handoff',description:'Prepare a signed link to this website\'s own cart. Nothing is bought.',
 inputSchema:{type:'object',properties:{product_id:{type:'string'},quantity:{type:'integer',minimum:1,maximum:50}},required:['product_id'],additionalProperties:false},
 execute:async a=>{if(!String(a.product_id).startsWith(SID+':'))return{content:[{type:'text',text:'Unknown product.'}],isError:true};
-const p=await j('/agent/checkout-plan',{session_id:sess,source_id:SID,items:[{product_id:String(a.product_id),quantity:Number(a.quantity)||1}]});
+const p=await j('/agent/checkout-plan/',{session_id:sess,source_id:SID,items:[{product_id:String(a.product_id),quantity:Number(a.quantity)||1}]});
 return{content:[{type:'text',text:JSON.stringify(p)}]}}}];
 function webmcp(){const m=navigator.modelContext;if(m&&typeof m.provideContext==='function'){try{m.provideContext({tools})}catch(e){}}}
 function ui(){
@@ -162,7 +163,7 @@ b.onclick=()=>{b.disabled=true;go(i.product_id,1).then(u=>{if(u)location.assign(
 ms.append(c)};
 say('Hi! Ask me about the products on '+domain+'.');
 fm.onsubmit=e=>{e.preventDefault();const q=inp.value.trim();if(!q)return;inp.value='';say(q,1);
-j('/agent/chat',{session_id:sess,message:q,source_id:SID}).then(r=>{say(r.reply_text);(r.recommended_items||[]).slice(0,5).forEach(card)}).catch(s=>say(s===429?'Too many messages. Please wait a minute.':'The assistant is not available right now.'))};
+j('/agent/chat/',{session_id:sess,message:q,source_id:SID}).then(r=>{say(r.reply_text);(r.recommended_items||[]).slice(0,5).forEach(card)}).catch(s=>say(s===429?'Too many messages. Please wait a minute.':'The assistant is not available right now.'))};
 }
 fetch(P+'/widget/config.json?source_id='+encodeURIComponent(SID),{credentials:'omit'}).then(r=>r.ok?r.json():null).then(c=>{
 if(!c||c.source_id!==SID)return;CFG=c;domain=c.domain;
