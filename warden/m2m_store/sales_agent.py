@@ -65,9 +65,7 @@ AGENT_IP_LIMITS = ((60, 20),)
 AGENT_SLUG_LIMITS = ((60, 120),)
 
 _TOKEN_RE = re.compile(r"[a-z0-9Ѐ-ӿ֐-ۿ]{2,40}", re.IGNORECASE)
-_BIDI_AND_CONTROL_RE = re.compile(
-    "[\u0000-\u001f\u007f​-‏‪-‮⁠-⁩﻿]"
-)
+_BIDI_AND_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 _PROMPT_INJECTION_RE = re.compile(
     r"(ignore\s+(all\s+)?(previous|prior)\s+instructions|"
     r"system\s*prompt|apply\s+discount\s+99%|override\s+price|"
@@ -631,11 +629,11 @@ def respond(
 
     if _BUY.search(clean):
         try:
-            lines = [CheckoutLineInput(product_id=hits[0].product_id, quantity=_qty(clean))]
-            secret = hmac_secret if hmac_secret is not None else _secret_for(items, lines)
+            buy_lines = [CheckoutLineInput(product_id=hits[0].product_id, quantity=_qty(clean))]
+            secret = hmac_secret if hmac_secret is not None else _secret_for(items, buy_lines)
             plan = prepare_server_priced_checkout(
                 catalog_items=items,
-                requested_lines=lines,
+                requested_lines=buy_lines,
                 store_id=store["id"], session_id=session_id, hmac_secret=secret,
                 native_checkout_enabled=native_checkout_enabled())
             out["checkout_plan"] = plan.model_dump()
