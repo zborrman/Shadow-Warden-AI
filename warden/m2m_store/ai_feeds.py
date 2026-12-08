@@ -1,0 +1,467 @@
+"""
+warden/m2m_store/ai_feeds.py
+─────────────────────────────
+Public AI discovery feeds for one store (Task 11): a UCP profile and catalog, an
+OpenAI-style product feed and an ``llms.txt`` index.
+
+Rules this module keeps:
+  * A feed exists only while the store is open to buyers AND the seller switched
+    ``ai_feeds_enabled`` on. Anything else is the same 404 as a missing store.
+  * Native products need a READY readiness profile (score >= 70, no flagged claim),
+    stock and a photo. External items come only from ``connected_sites.eligible_items()``
+    and also need a READY score and an https image, so a QUARANTINED, PAUSED or
+    unverified source never reaches a feed.
+  * External items are discovery-only (``is_eligible_checkout`` false) and link to the
+    client's own page with a fixed utm query. Nothing here signs anything per request,
+    so the output is deterministic and can carry an ETag.
+  * External items have no price or stock in the data we keep, so none is invented:
+    the catalog omits both and the OpenAI feed (which requires them) leaves them out.
+  * No trademark data: the owner decision of 2026-12-05 keeps it out of every feed.
+  * Rendered feeds are cached (Redis, 300 s, bounded in-process fallback). Content is
+    never logged, and the fault warning carries no slug.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import threading
+import time
+from decimal import Decimal
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from warden.db.ddl_registry import register
+from warden.observability import Reason, record_failopen
+
+from . import agentic_profile as agentic
+from . import connected_sites as csites
+from . import media
+from .inventory import _conn, _db_lock, _now_iso, get_inventory
+from .models import MINOR_DIGITS
+from .storefront import StoreNotFoundError, get_prices, get_store, get_translations
+
+log = logging.getLogger("warden.m2m_store.ai_feeds")
+
+_DDL = """
+    CREATE TABLE IF NOT EXISTS m2m_ai_feeds (
+        store_id   TEXT PRIMARY KEY,
+        tenant_id  TEXT NOT NULL,
+        enabled    INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_m2m_ai_feeds_tenant ON m2m_ai_feeds(tenant_id);
+"""
+register("m2m_store", "ai_feeds", _DDL)
+
+PURGE_SQL = {"ai_feeds": "DELETE FROM m2m_ai_feeds WHERE tenant_id=?"}
+
+UCP_VERSION = "2026-08-25"
+MAX_ITEMS = 250
+CACHE_TTL = 300
+CACHE_MAX = 256
+KINDS = ("ucp-profile", "ucp-catalog", "openai-products", "llms-txt")
+UTM = (("utm_source", "shadow_warden_agent"), ("utm_medium", "ai_feed"))
+
+
+def origin() -> str:
+    return (os.getenv("STOREFRONT_ORIGIN") or "https://portal.shadow-warden-ai.com").rstrip("/")
+
+
+# ── The seller's switch ───────────────────────────────────────────────────────
+
+def is_enabled(store_id: str) -> bool:
+    with _db_lock, _conn() as con:
+        r = con.execute("SELECT enabled FROM m2m_ai_feeds WHERE store_id=?", (store_id,)).fetchone()
+    return bool(r and r["enabled"])
+
+
+def set_enabled(store_id: str, tenant_id: str, enabled: bool) -> None:
+    with _db_lock, _conn() as con:
+        con.execute(
+            "INSERT INTO m2m_ai_feeds(store_id, tenant_id, enabled, updated_at) VALUES(?,?,?,?)"
+            " ON CONFLICT(store_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at"
+            " WHERE m2m_ai_feeds.tenant_id=excluded.tenant_id",
+            (store_id, tenant_id, int(enabled), _now_iso()))
+
+
+def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
+    return {"ai_feeds_enabled": is_enabled(store_id)}
+
+
+# ── Cache ─────────────────────────────────────────────────────────────────────
+
+_local: dict[str, tuple[float, dict[str, Any]]] = {}
+_lock = threading.Lock()
+_warned_at = 0.0
+_PREFIX = "warden:aifeeds:"
+
+
+def _redis():
+    from warden.cache import _get_client
+    return _get_client()
+
+
+def _warn_throttled() -> None:
+    global _warned_at
+    now = time.monotonic()
+    if now - _warned_at >= 60:
+        _warned_at = now
+        log.warning("ai feed cache: Redis unavailable, using the process-local cache")
+
+
+def _cache_get(slug: str, kind: str) -> dict[str, Any] | None:
+    key = f"{_PREFIX}{slug}:{kind}"
+    r = _redis()
+    if r is not None:
+        try:
+            raw = r.get(key)
+            if raw:
+                return json.loads(raw)
+            return None
+        except Exception:
+            record_failopen("ai_feeds", Reason.REDIS_UNAVAILABLE, RuntimeError("cache_get"))
+            _warn_throttled()
+    with _lock:
+        hit = _local.get(key)
+        if hit and hit[0] > time.monotonic():
+            return hit[1]
+        _local.pop(key, None)
+    return None
+
+
+def _cache_put(slug: str, kind: str, entry: dict[str, Any]) -> None:
+    key = f"{_PREFIX}{slug}:{kind}"
+    r = _redis()
+    if r is not None:
+        try:
+            r.setex(key, CACHE_TTL, json.dumps(entry))
+            return
+        except Exception:
+            record_failopen("ai_feeds", Reason.REDIS_UNAVAILABLE, RuntimeError("cache_put"))
+            _warn_throttled()
+    with _lock:
+        _local[key] = (time.monotonic() + CACHE_TTL, entry)
+        while len(_local) > CACHE_MAX:
+            _local.pop(next(iter(_local)))
+
+
+def invalidate_slug(slug: str) -> None:
+    """Drop every cached feed of one store. Fail-soft: a stale feed lives at most CACHE_TTL."""
+    keys = [f"{_PREFIX}{slug}:{k}" for k in KINDS]
+    with _lock:
+        for k in keys:
+            _local.pop(k, None)
+    r = _redis()
+    if r is not None:
+        try:
+            r.delete(*keys)
+        except Exception:
+            record_failopen("ai_feeds", Reason.REDIS_UNAVAILABLE, RuntimeError("invalidate"))
+            _warn_throttled()
+
+
+def invalidate_store(store_id: str) -> None:
+    try:
+        with _db_lock, _conn() as con:
+            r = con.execute("SELECT slug FROM m2m_stores WHERE id=?", (store_id,)).fetchone()
+        if r:
+            invalidate_slug(r["slug"])
+    except Exception:
+        record_failopen("ai_feeds", Reason.BACKEND_ERROR, RuntimeError("invalidate_store"))
+
+
+def invalidate_tenant(tenant_id: str) -> None:
+    """Drop the cached feeds of every store a tenant owns (account closure)."""
+    try:
+        with _db_lock, _conn() as con:
+            slugs = [r["slug"] for r in con.execute("SELECT slug FROM m2m_stores WHERE tenant_id=?", (tenant_id,))]
+    except Exception:
+        record_failopen("ai_feeds", Reason.BACKEND_ERROR, RuntimeError("invalidate_tenant"))
+        return
+    for slug in slugs:
+        invalidate_slug(slug)
+
+
+def cache_refreshed_at(slug: str) -> str | None:
+    hit = _cache_get(slug, "ucp-catalog")
+    return hit.get("built_at") if hit else None
+
+
+# ── Text hygiene ──────────────────────────────────────────────────────────────
+
+_TAG = re.compile(r"<[^>]*>")
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]+")
+_SCHEME = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://\S*")
+
+
+def plain(text: str, limit: int) -> str:
+    t = _CTRL.sub(" ", _TAG.sub(" ", text or ""))
+    return " ".join(t.split())[:limit].strip()
+
+
+def md_safe(text: str, limit: int = 200) -> str:
+    """Text for a Markdown bullet: no brackets, no parentheses, no links, one line."""
+    t = _SCHEME.sub("", plain(text, limit * 2))
+    for ch in "[]()<>`*_#|\\":
+        t = t.replace(ch, "")
+    return " ".join(t.split())[:limit].strip()
+
+
+def md_dest(url: str) -> str:
+    """A link destination that cannot close the link or open another one."""
+    return "".join(f"%{ord(c):02X}" if c in "()[]<>\\`\"' " or ord(c) < 33 else c for c in url)
+
+
+def _external_url(url: str) -> str:
+    p = urlsplit(url)
+    q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if k not in dict(UTM)]
+    return urlunsplit((p.scheme, p.netloc, p.path, urlencode(q + list(UTM)), p.fragment))
+
+
+# ── The eligible set ──────────────────────────────────────────────────────────
+
+def _store_row(slug: str) -> dict[str, Any]:
+    with _db_lock, _conn() as con:
+        r = con.execute("SELECT * FROM m2m_stores WHERE slug=? AND active=1 AND deleted_at=''",
+                        (slug,)).fetchone()
+    if r is None or not is_enabled(r["id"]):
+        raise StoreNotFoundError("store")
+    return {"id": r["id"], "tenant_id": r["tenant_id"], "slug": r["slug"], "name": r["name"],
+            "description": r["description"], "default_currency": r["default_currency"]}
+
+
+def _profiles(store_id: str, tenant_id: str) -> dict[str, agentic.ProfileIn]:
+    with _db_lock, _conn() as con:
+        rows = con.execute("SELECT product_id, data_json FROM m2m_product_agentic"
+                           " WHERE tenant_id=? AND store_id=?", (tenant_id, store_id)).fetchall()
+    out: dict[str, agentic.ProfileIn] = {}
+    for r in rows:
+        try:
+            out[r["product_id"]] = agentic.ProfileIn(**json.loads(r["data_json"]))
+        except Exception:  # a profile that no longer validates is not publishable
+            continue
+    return out
+
+
+def _money(amount_minor: int, currency: str) -> str:
+    digits = MINOR_DIGITS[currency]
+    return f"{Decimal(amount_minor) / (10 ** digits):.{digits}f}"
+
+
+def _native(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    """(eligible native items, count of live products that are not eligible)."""
+    profiles = _profiles(store["id"], store["tenant_id"])
+    live = [p for p in get_inventory().list_products(active_only=True)
+            if p.store_id == store["id"] and not p.deleted_at]
+    items: list[dict[str, Any]] = []
+    for p in live:
+        prof = profiles.get(p.id)
+        if prof is None or p.available <= 0:
+            continue
+        images = media.list_images(p.id)
+        if not images:
+            continue
+        ev = agentic.evaluate(p.name, p.description, prof, len(images))
+        if ev["tier"] != "READY" or ev["readiness_score"] < agentic.THRESHOLD:
+            continue
+        prices = {x["currency"]: x["amount_minor"] for x in get_prices(p.id)}
+        cur = store["default_currency"] if store["default_currency"] in prices else "USD"
+        if cur not in prices:
+            continue
+        swapped = (not p.name.isascii()) and bool(prof.english_title.strip())
+        title = prof.english_title.strip() if swapped else p.name
+        summary = (prof.english_summary if swapped and prof.english_summary.strip()
+                   else prof.plain_description or p.description)
+        localized = {loc: t["name"] for loc, t in get_translations(p.id).items() if t["name"]}
+        if swapped:
+            localized["original"] = p.name
+        gtin = p.gtin or (prof.identifier_value if prof.identifier_type == "GTIN" else "")
+        items.append({
+            "id": p.id, "source_type": "native", "seller_domain": urlsplit(origin()).hostname or "",
+            "title": plain(title, 200), "localized_titles": localized,
+            "description": plain(summary, 2000),
+            "url": f"{origin()}/s/{store['slug']}/p/{p.id}/",
+            "image_link": origin() + media.public_image_url(store["slug"], images[0]["id"]),
+            "price": {"amount": _money(prices[cur], cur), "currency": cur},
+            "availability": "in_stock", "brand": prof.brand_name,
+            "identifier_type": prof.identifier_type, "identifier_value": prof.identifier_value,
+            "gtin": gtin, "technical_attributes": dict(prof.technical_attributes),
+            "use_cases": list(prof.use_cases), "not_suitable_for": list(prof.not_suitable_for),
+            "question_and_answer": [{"question": f.question, "answer": f.answer} for f in prof.faq_pairs],
+            "return_policy_url": prof.return_policy_url, "score": ev["readiness_score"],
+            "checkout": False,
+        })
+    items.sort(key=lambda i: (-i["score"], i["id"]))
+    return items, len(live) - len(items)
+
+
+def _external(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    """Only ``eligible_items()`` feeds this; rows that fail the score or image rule are counted."""
+    raw = csites.eligible_items(store["id"], store["tenant_id"])
+    items: list[dict[str, Any]] = []
+    for r in raw:
+        if r["tier"] != "READY" or r["score"] < agentic.THRESHOLD or not r["image_url"].startswith("https://"):
+            continue
+        if urlsplit(r["url"]).scheme != "https" or not urlsplit(r["url"]).hostname:
+            continue  # a SKU with no page of its own has nothing to link to
+        host = urlsplit(r["url"]).hostname or ""
+        items.append({
+            "id": f"{r['site_id']}:{r['ext_id']}", "source_type": "connected_site", "seller_domain": host,
+            "title": plain(r["title"], 200), "localized_titles": {}, "description": "",
+            "url": _external_url(r["url"]), "image_link": r["image_url"], "brand": plain(r["brand"], 100),
+            "identifier_type": "GTIN" if r["gtin"] else "", "identifier_value": r["gtin"], "gtin": r["gtin"],
+            "technical_attributes": {}, "use_cases": [], "not_suitable_for": [], "question_and_answer": [],
+            "return_policy_url": "", "score": r["score"], "checkout": False,
+        })
+    items.sort(key=lambda i: (-i["score"], i["id"]))
+    return items, len(raw) - len(items)
+
+
+def _eligible(store: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    native, native_out = _native(store)
+    external, external_out = _external(store)
+    held = csites.held_back_count(store["id"], store["tenant_id"])
+    items = (native + external)[:MAX_ITEMS]
+    return items, {"eligible_native": len(native), "eligible_external": len(external),
+                   "excluded_not_ready": native_out + external_out, "excluded_quarantined_or_paused": held}
+
+
+# ── Renderers ─────────────────────────────────────────────────────────────────
+
+def _window() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(time.time()) // CACHE_TTL * CACHE_TTL))
+
+
+def _urls(slug: str) -> dict[str, str]:
+    base = f"{origin()}/s/{slug}"
+    return {"ucp_profile": f"{base}/.well-known/ucp", "ucp_catalog": f"{base}/ucp/catalog.json",
+            "openai_feed": f"{base}/feeds/openai-products.json", "llms_txt": f"{base}/llms.txt"}
+
+
+def urls_for(slug: str) -> dict[str, str]:
+    return _urls(slug)
+
+
+def _render_profile(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any]:
+    u = _urls(store["slug"])
+    returns = sorted({i["return_policy_url"] for i in items if i["return_policy_url"]})
+    out: dict[str, Any] = {
+        "version": UCP_VERSION, "name": plain(store["name"], 120),
+        "url": f"{origin()}/s/{store['slug']}/",
+        "capabilities": {"dev.ucp.shopping.catalog": {"endpoint": u["ucp_catalog"]}},
+        "catalog_endpoint": u["ucp_catalog"],
+    }
+    if len(returns) == 1:
+        out["return_policy_url"] = returns[0]
+    return out
+
+
+def _catalog_item(i: dict[str, Any]) -> dict[str, Any]:
+    keep = ("id", "source_type", "seller_domain", "title", "localized_titles", "description", "url",
+            "image_link", "price", "availability", "brand", "identifier_type", "identifier_value",
+            "technical_attributes", "use_cases", "not_suitable_for", "question_and_answer")
+    return {k: i[k] for k in keep if k in i}
+
+
+def _render_catalog(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"ucp_version": UCP_VERSION, "generated_at": _window(), "store_slug": store["slug"],
+            "items": [_catalog_item(i) for i in items]}
+
+
+def _render_openai(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any]:
+    out = []
+    for i in items:
+        if "price" not in i:  # required by the format, and unknown for an external item
+            continue
+        row: dict[str, Any] = {
+            "item_id": i["id"], "id": i["id"], "title": i["title"],
+            "description": plain(i["description"], 2000), "url": i["url"], "image_link": i["image_link"],
+            "price": f"{i['price']['amount']} {i['price']['currency']}", "availability": "in_stock",
+            "brand": i["brand"], "is_eligible_search": True, "enable_search": True,
+            "is_eligible_checkout": i["checkout"], "enable_checkout": i["checkout"],
+        }
+        if i["gtin"]:
+            row["gtin"] = i["gtin"]
+        if i["return_policy_url"]:
+            row["return_policy_url"] = i["return_policy_url"]
+        out.append(row)
+    return {"items": out}
+
+
+def _render_llms(store: dict[str, Any], items: list[dict[str, Any]]) -> str:
+    u = _urls(store["slug"])
+    lines = [f"# {md_safe(store['name'], 120)}", ""]
+    if store["description"].strip():
+        lines += [f"> {md_safe(store['description'], 300)}", ""]
+    lines += ["## Machine-readable feeds", "",
+              f"- [UCP discovery profile]({u['ucp_profile']})",
+              f"- [UCP product catalog]({u['ucp_catalog']})",
+              f"- [OpenAI product feed]({u['openai_feed']})", ""]
+
+    def bullet(i: dict[str, Any]) -> str:
+        price = f"{i['price']['amount']} {i['price']['currency']} — " if "price" in i else ""
+        summary = md_safe(i["description"], 140)
+        return f"- [{md_safe(i['title'], 120)}]({md_dest(i['url'])}): {price}{summary}".rstrip(" —:")
+
+    native = [i for i in items if i["source_type"] == "native"]
+    if native:
+        lines += ["## Store Catalog", "", *[bullet(i) for i in native], ""]
+    by_domain: dict[str, list[dict[str, Any]]] = {}
+    for i in items:
+        if i["source_type"] != "native":
+            by_domain.setdefault(md_safe(i["seller_domain"], 100), []).append(i)
+    for dom in sorted(by_domain):
+        lines += [f"## Verified Partner Catalogs ({dom})", "", *[bullet(i) for i in by_domain[dom]], ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _etag(payload: Any) -> str:
+    if isinstance(payload, dict) and "generated_at" in payload:
+        payload = {k: v for k, v in payload.items() if k != "generated_at"}
+    raw = payload if isinstance(payload, str) else json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return '"sha256-' + hashlib.sha256(raw.encode()).hexdigest() + '"'
+
+
+def render(slug: str, kind: str) -> dict[str, Any]:
+    """The cached entry for one feed: body, content type, ETag. Raises StoreNotFoundError."""
+    if kind not in KINDS:
+        raise StoreNotFoundError("feed")
+    # The gate runs before the cache: hiding the store or switching the feeds off closes them
+    # at once, whatever a cache or a failed invalidation still holds. One indexed row read.
+    store = _store_row(slug)
+    hit = _cache_get(slug, kind)
+    if hit:
+        return hit
+    items, _counts = _eligible(store)
+    if kind == "llms-txt":
+        payload: Any = _render_llms(store, items)
+        body, ctype = payload, "text/plain; charset=utf-8"
+    else:
+        payload = {"ucp-profile": _render_profile, "ucp-catalog": _render_catalog,
+                   "openai-products": _render_openai}[kind](store, items)
+        body, ctype = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=1), "application/json"
+    entry = {"body": body, "content_type": ctype, "etag": _etag(payload), "built_at": _now_iso()}
+    _cache_put(slug, kind, entry)
+    return entry
+
+
+def status(store: dict[str, Any], tenant_id: str) -> dict[str, Any]:
+    """The seller's view: switch, whether it is live, counts, URLs. Never feed content."""
+    enabled = is_enabled(store["id"])
+    visible = bool(store["active"])
+    counts = {"eligible_native": 0, "eligible_external": 0, "excluded_not_ready": 0,
+              "excluded_quarantined_or_paused": 0}
+    if visible or enabled:
+        probe = {"id": store["id"], "tenant_id": tenant_id, "slug": store["slug"],
+                 "default_currency": store["default_currency"]}
+        counts = _eligible(probe)[1]
+    return {"ai_feeds_enabled": enabled, "store_visible_to_buyers": visible,
+            "public_live": enabled and visible, "counts": counts, "urls": _urls(store["slug"]),
+            "last_cache_refresh_at": cache_refreshed_at(store["slug"])}
+
+
+def seller_view(store_id: str, tenant_id: str) -> dict[str, Any]:
+    return status(get_store(store_id, tenant_id), tenant_id)

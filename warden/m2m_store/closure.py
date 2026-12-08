@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import agentic_profile as agentic
+from . import ai_feeds
 from . import connected_sites as csites
 from . import customers as cust
 from . import order_requests as orq
@@ -73,7 +74,8 @@ def export_tenant(tenant_id: str) -> dict[str, Any]:
             "order_requests": orq.list_for_seller(sid, tenant_id),
             "customers": customers,
         } | tm.export_store(sid, tenant_id) | agentic.export_store(sid, tenant_id)
-        | csites.export_store(sid, tenant_id))
+        | csites.export_store(sid, tenant_id)
+        | ai_feeds.export_store(sid, tenant_id))
     return {"tenant_id": tenant_id, "exported_at": _now(), "stores": stores}
 
 
@@ -81,6 +83,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
     """Delete the tenant's store data. Returns row counts per kind; never raises on an empty tenant."""
     removed: dict[str, int] = {}
     object_keys: list[str] = []
+    ai_feeds.invalidate_tenant(tenant_id)  # before the rows go: the slugs are read from them
     with _db_lock, _conn() as con:
         pids = _product_ids(con, tenant_id)
         object_keys = [r["object_key"] for r in con.execute(
@@ -105,7 +108,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
         removed["order_requests"] = con.execute(
             "DELETE FROM m2m_order_requests WHERE seller_tenant_id=?", (tenant_id,)).rowcount
 
-        for kind, sql in (_BY_TENANT | tm.PURGE_SQL | agentic.PURGE_SQL | csites.PURGE_SQL).items():
+        for kind, sql in (_BY_TENANT | tm.PURGE_SQL | agentic.PURGE_SQL | csites.PURGE_SQL | ai_feeds.PURGE_SQL).items():
             removed[kind] = con.execute(sql, (tenant_id,)).rowcount
 
         removed["stores"] = con.execute(

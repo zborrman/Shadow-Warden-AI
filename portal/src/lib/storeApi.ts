@@ -351,6 +351,9 @@ export const storeApi = {
     send<AgenticEvaluation>('put', `/products/${productId}/agentic-profile`, body),
   agenticDraft: (productId: string, body: { brand_name: string; technical_attributes: Record<string, string> }) =>
     send<{ plain_description: string; faq_pairs: { question: string; answer: string }[] }>('post', `/products/${productId}/agentic-enrich`, body),
+  aiFeeds: (storeId: string) => get<AiFeedsStatus>(`/stores/${storeId}/ai-feeds`),
+  setAiFeeds: (storeId: string, enabled: boolean) =>
+    send<AiFeedsStatus>('put', `/stores/${storeId}/ai-feeds`, { ai_feeds_enabled: enabled }),
   connectedSites: (storeId: string) => get<ConnectedSite[]>(`/stores/${storeId}/connected-sites`),
   createConnectedSite: (storeId: string, body: ConnectedSiteInput) =>
     send<ConnectedSite>('post', `/stores/${storeId}/connected-sites`, body),
@@ -398,4 +401,19 @@ export const storeApi = {
   useLabels: (count: number) => send<{ used: number; limit: number }>('post', '/labels/usage', { count }),
   deleteJournal: (storeId: string, id: string, entryId: string) =>
     del(`/stores/${storeId}/customers/${id}/journal/${entryId}`),
+}
+
+/** Public AI discovery feeds (Task 11): the seller's switch, what is eligible, and the public URLs. */
+export interface AiFeedsStatus {
+  ai_feeds_enabled: boolean
+  store_visible_to_buyers: boolean
+  public_live: boolean
+  counts: {
+    eligible_native: number
+    eligible_external: number
+    excluded_not_ready: number
+    excluded_quarantined_or_paused: number
+  }
+  urls: { ucp_profile: string; ucp_catalog: string; openai_feed: string; llms_txt: string }
+  last_cache_refresh_at: string | null
 }

@@ -670,6 +670,14 @@ def eligible_items(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def held_back_count(store_id: str, tenant_id: str) -> int:
+    """How many retained items are not publishable (a count only; content stays with eligible_items)."""
+    with _db_lock, _conn() as con:
+        n = con.execute("SELECT COUNT(*) AS n FROM m2m_connected_items WHERE tenant_id=? AND store_id=?",
+                        (tenant_id, store_id)).fetchone()["n"]
+    return max(0, n - len(eligible_items(store_id, tenant_id)))
+
+
 def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
     with _db_lock, _conn() as con:
         sites = con.execute("SELECT * FROM m2m_connected_sites WHERE tenant_id=? AND store_id=?",

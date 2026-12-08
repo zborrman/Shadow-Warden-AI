@@ -746,11 +746,13 @@
     "GET /m2m-store/plan",
     "GET /m2m-store/products/{product_id}/agentic-profile",
     "GET /m2m-store/storefront/{slug}",
+    "GET /m2m-store/storefront/{slug}/ai/{kind}",
     "GET /m2m-store/storefront/{slug}/catalog/ucp",
     "GET /m2m-store/storefront/{slug}/images/{image_id}",
     "GET /m2m-store/storefront/{slug}/order-requests/{request_id}",
     "GET /m2m-store/storefront/{slug}/shipping/quote",
     "GET /m2m-store/stores",
+    "GET /m2m-store/stores/{store_id}/ai-feeds",
     "GET /m2m-store/stores/{store_id}/brand-cases",
     "GET /m2m-store/stores/{store_id}/brand-settings",
     "GET /m2m-store/stores/{store_id}/categories",
@@ -806,6 +808,7 @@
     "PUT /m2m-store/products/{product_id}/agentic-profile",
     "PUT /m2m-store/products/{product_id}/prices",
     "PUT /m2m-store/products/{product_id}/translations/{locale}",
+    "PUT /m2m-store/stores/{store_id}/ai-feeds",
     "PUT /m2m-store/stores/{store_id}/brand-settings"
   ],
   "warden.main": [
