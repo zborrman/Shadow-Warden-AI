@@ -410,10 +410,12 @@ def render(slug: str, kind: str) -> dict[str, Any]:
     """The cached entry for one feed: body, content type, ETag. Raises StoreNotFoundError."""
     if kind not in KINDS:
         raise StoreNotFoundError("feed")
+    # The gate runs before the cache: hiding the store or switching the feeds off closes them
+    # at once, whatever a cache or a failed invalidation still holds. One indexed row read.
+    store = _store_row(slug)
     hit = _cache_get(slug, kind)
     if hit:
         return hit
-    store = _store_row(slug)
     items, _counts = _eligible(store)
     if kind == "llms-txt":
         payload: Any = _render_llms(store, items)

@@ -239,14 +239,14 @@ def test_markdown_in_titles_cannot_become_links(client):
 
 # 4 ── ETag, cache, limits ──────────────────────────────────────────────────────
 
-def test_etag_gives_304_without_touching_the_database(client, monkeypatch):
+def test_etag_gives_304_without_rebuilding_the_feed(client, monkeypatch):
     sid = _store(client)
     _product(client, sid)
     _enable(client, sid)
     r = _get(client, "shop-a", "ucp-catalog")
     etag = r.headers["etag"]
     assert etag.startswith('"sha256-') and r.headers["cache-control"] == "public, max-age=300"
-    monkeypatch.setattr(ai_feeds, "_store_row", lambda s: (_ for _ in ()).throw(AssertionError("db read")))
+    monkeypatch.setattr(ai_feeds, "_eligible", lambda s: (_ for _ in ()).throw(AssertionError("rebuilt")))
     r2 = _get(client, "shop-a", "ucp-catalog", headers={"If-None-Match": etag})
     assert r2.status_code == 304 and r2.content == b""
 
@@ -380,3 +380,20 @@ def test_md_safe_and_plain_helpers():
     assert "[" not in ai_feeds.md_safe("[x](http://e.tld)") and "e.tld" not in ai_feeds.md_safe("[x](http://e.tld)")
     assert len(ai_feeds.plain("a" * 5000, 2000)) == 2000
     assert ap.THRESHOLD == 70 and cs.eligible_items.__name__ == "eligible_items"
+
+
+def test_the_gate_is_checked_before_the_cache_even_if_invalidation_never_ran(client, monkeypatch):
+    sid = _store(client)
+    _product(client, sid)
+    _enable(client, sid)
+    assert _get(client, "shop-a", "llms-txt").status_code == 200          # now cached
+    monkeypatch.setattr(ai_feeds, "invalidate_store", lambda s: None)     # a lost invalidation
+    monkeypatch.setattr(ai_feeds, "invalidate_slug", lambda s: None)
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE m2m_stores SET active=0 WHERE id=?", (sid,))
+    for k in FEEDS:
+        assert _get(client, "shop-a", k).status_code == 404
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE m2m_stores SET active=1 WHERE id=?", (sid,))
+        con.execute("UPDATE m2m_ai_feeds SET enabled=0 WHERE store_id=?", (sid,))
+    assert _get(client, "shop-a", "llms-txt").status_code == 404
