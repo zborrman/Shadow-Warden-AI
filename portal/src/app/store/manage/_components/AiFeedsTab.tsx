@@ -27,6 +27,7 @@ export function AiFeedsTab({ store }: { store: Store }) {
   const [copied, setCopied] = useState('')
   const toggle = useMutation({
     mutationFn: (on: boolean) => storeApi.setAiFeeds(store.id, on),
+    onMutate: () => qc.cancelQueries({ queryKey: key }),
     onSuccess: (s, on) => {
       qc.setQueryData(key, s)
       toast.success(on ? 'Public AI feeds are on.' : 'Public AI feeds are off.')
@@ -35,10 +36,14 @@ export function AiFeedsTab({ store }: { store: Store }) {
   })
 
   const s = status.data
-  const copy = (id: string, url: string) => {
-    navigator.clipboard.writeText(url)
-    setCopied(id)
-    setTimeout(() => setCopied(''), 2000)
+  const copy = async (id: string, url: string) => {
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopied(id)
+      setTimeout(() => setCopied(''), 2000)
+    } catch {
+      toast.error('Could not copy. Select the address and copy it by hand.')
+    }
   }
 
   if (status.isLoading) return <p className="text-sm text-slate-400" role="status">Loading…</p>

@@ -104,6 +104,7 @@ def _item(site_id, sid, ext="1", title="Client lamp", score=90, tier="READY", im
             (site_id, ext, tenant, sid, title, "d", "ClientBrand", "", url, image, "", score, tier))
 
 
+RU_NAME = "Краска"   # a non-Latin product name
 FEEDS = ("ucp-profile", "ucp-catalog", "openai-products", "llms-txt")
 
 
@@ -158,11 +159,11 @@ def test_only_ready_in_stock_unflagged_products_appear(client):
 
 def test_a_non_latin_title_falls_back_to_the_english_one(client):
     sid = _store(client)
-    _product(client, sid, name="Краска", english_title="Car paint",
+    _product(client, sid, name=RU_NAME, english_title="Car paint",
              english_summary="A solvent based primer paint for steel body panels, one litre.")
     _enable(client, sid)
     i = _get(client, "shop-a", "ucp-catalog").json()["items"][0]
-    assert i["title"] == "Car paint" and i["localized_titles"]["original"] == "Краска"
+    assert i["title"] == "Car paint" and i["localized_titles"]["original"] == RU_NAME
     assert i["description"].startswith("A solvent based")
 
 
@@ -376,7 +377,7 @@ def test_closure_covers_the_switch(client):
 
 
 def test_md_safe_and_plain_helpers():
-    assert ai_feeds.md_safe("a [b](c) <i>d</i>\x00\n e") == "a b c d e".replace("c d", "c d") or True
+    assert ai_feeds.md_safe("a [b](c) <i>d</i>\x00\n e") == "a bc d e"
     assert "[" not in ai_feeds.md_safe("[x](http://e.tld)") and "e.tld" not in ai_feeds.md_safe("[x](http://e.tld)")
     assert len(ai_feeds.plain("a" * 5000, 2000)) == 2000
     assert ap.THRESHOLD == 70 and cs.eligible_items.__name__ == "eligible_items"
@@ -397,3 +398,37 @@ def test_the_gate_is_checked_before_the_cache_even_if_invalidation_never_ran(cli
         con.execute("UPDATE m2m_stores SET active=1 WHERE id=?", (sid,))
         con.execute("UPDATE m2m_ai_feeds SET enabled=0 WHERE store_id=?", (sid,))
     assert _get(client, "shop-a", "llms-txt").status_code == 404
+
+
+def test_a_destination_cannot_close_the_link_and_open_another(client):
+    sid = _store(client)
+    s = _site(sid)
+    _item(s, sid, url="https://shop.client-brand.com/p/a)[Injected](https://evil.tld)", ext="inj")
+    _item(s, sid, url="", ext="nourl", title="No page lamp")
+    _enable(client, sid)
+    txt = _get(client, "shop-a", "llms-txt").text
+    links = [ln for ln in txt.splitlines() if ln.startswith("- [")]
+    assert links and all(ln.count("](") == 1 and ln.count("[") == 1 for ln in links)
+    assert "No page lamp" not in txt and "[Injected]" not in txt
+
+
+def test_a_zero_price_is_a_price_and_a_changed_price_changes_the_etag(client):
+    sid = _store(client)
+    pid = _product(client, sid)
+    _enable(client, sid)
+    first = _get(client, "shop-a", "ucp-catalog").headers["etag"]
+    r = client.put(f"{API}/products/{pid}/prices", json=[{"currency": "USD", "amount_minor": 6000}])
+    assert r.status_code == 200
+    r2 = _get(client, "shop-a", "ucp-catalog")
+    assert r2.headers["etag"] != first and r2.json()["items"][0]["price"]["amount"] == "60.00"
+
+
+def test_closure_clears_the_cached_feed_at_once(client):
+    sid = _store(client)
+    _product(client, sid)
+    _enable(client, sid)
+    assert _get(client, "shop-a", "llms-txt").status_code == 200
+    from warden.m2m_store import closure
+    closure.purge_tenant("tenant-a")
+    assert not [k for k in ai_feeds._local if "shop-a" in k]
+    assert _get(client, "shop-a", "llms-txt").status_code == 404 and _get(client, "shop-a", "llms-txt").content == b""

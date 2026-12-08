@@ -83,6 +83,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
     """Delete the tenant's store data. Returns row counts per kind; never raises on an empty tenant."""
     removed: dict[str, int] = {}
     object_keys: list[str] = []
+    ai_feeds.invalidate_tenant(tenant_id)  # before the rows go: the slugs are read from them
     with _db_lock, _conn() as con:
         pids = _product_ids(con, tenant_id)
         object_keys = [r["object_key"] for r in con.execute(

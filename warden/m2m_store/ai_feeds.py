@@ -173,6 +173,18 @@ def invalidate_store(store_id: str) -> None:
         record_failopen("ai_feeds", Reason.BACKEND_ERROR, RuntimeError("invalidate_store"))
 
 
+def invalidate_tenant(tenant_id: str) -> None:
+    """Drop the cached feeds of every store a tenant owns (account closure)."""
+    try:
+        with _db_lock, _conn() as con:
+            slugs = [r["slug"] for r in con.execute("SELECT slug FROM m2m_stores WHERE tenant_id=?", (tenant_id,))]
+    except Exception:
+        record_failopen("ai_feeds", Reason.BACKEND_ERROR, RuntimeError("invalidate_tenant"))
+        return
+    for slug in slugs:
+        invalidate_slug(slug)
+
+
 def cache_refreshed_at(slug: str) -> str | None:
     hit = _cache_get(slug, "ucp-catalog")
     return hit.get("built_at") if hit else None
@@ -196,6 +208,11 @@ def md_safe(text: str, limit: int = 200) -> str:
     for ch in "[]()<>`*_#|\\":
         t = t.replace(ch, "")
     return " ".join(t.split())[:limit].strip()
+
+
+def md_dest(url: str) -> str:
+    """A link destination that cannot close the link or open another one."""
+    return "".join(f"%{ord(c):02X}" if c in "()[]<>\\`\"' " or ord(c) < 33 else c for c in url)
 
 
 def _external_url(url: str) -> str:
@@ -252,7 +269,7 @@ def _native(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
             continue
         prices = {x["currency"]: x["amount_minor"] for x in get_prices(p.id)}
         cur = store["default_currency"] if store["default_currency"] in prices else "USD"
-        if not prices.get(cur):
+        if cur not in prices:
             continue
         swapped = (not p.name.isascii()) and bool(prof.english_title.strip())
         title = prof.english_title.strip() if swapped else p.name
@@ -288,6 +305,8 @@ def _external(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     for r in raw:
         if r["tier"] != "READY" or r["score"] < agentic.THRESHOLD or not r["image_url"].startswith("https://"):
             continue
+        if urlsplit(r["url"]).scheme != "https" or not urlsplit(r["url"]).hostname:
+            continue  # a SKU with no page of its own has nothing to link to
         host = urlsplit(r["url"]).hostname or ""
         items.append({
             "id": f"{r['site_id']}:{r['ext_id']}", "source_type": "connected_site", "seller_domain": host,
@@ -385,7 +404,7 @@ def _render_llms(store: dict[str, Any], items: list[dict[str, Any]]) -> str:
     def bullet(i: dict[str, Any]) -> str:
         price = f"{i['price']['amount']} {i['price']['currency']} — " if "price" in i else ""
         summary = md_safe(i["description"], 140)
-        return f"- [{md_safe(i['title'], 120)}]({i['url']}): {price}{summary}".rstrip(" —:")
+        return f"- [{md_safe(i['title'], 120)}]({md_dest(i['url'])}): {price}{summary}".rstrip(" —:")
 
     native = [i for i in items if i["source_type"] == "native"]
     if native:

@@ -18,7 +18,10 @@ export function SettingsTab({ store, onDeleted }: { store: Store; onDeleted: () 
   const [locales, setLocales] = useState(store.locales)
   const { t } = useUi()
 
-  const refresh = () => qc.invalidateQueries({ queryKey: ['m2m-stores'] })
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['m2m-stores'] })
+    qc.invalidateQueries({ queryKey: ['m2m-ai-feeds', store.id] })
+  }
   const save = useMutation({
     mutationFn: () => storeApi.patchStore(store.id, { name: name.trim(), description: description.trim(), active }),
     onSuccess: () => { refresh(); toast.success(t('Saved')) },
