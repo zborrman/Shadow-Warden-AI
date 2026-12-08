@@ -35,7 +35,10 @@ import logging
 import re
 import secrets
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal
 from urllib.parse import urljoin, urlparse
 
@@ -46,7 +49,9 @@ from . import agentic_profile as ap
 from . import gtin as gtin_mod
 from . import security as _security
 from . import storefront as sf
-from .inventory import _conn, _db_lock
+from .inventory import _conn as _base_conn
+from .inventory import _db_lock
+from .models import MINOR_DIGITS
 
 log = logging.getLogger("warden.m2m_store.connected_sites")
 # httpx logs "HTTP Request: GET <url>" at INFO, and a feed URL may carry a token in its query.
@@ -104,6 +109,9 @@ _DDL = """
         cart_ref    TEXT NOT NULL,
         score       INTEGER NOT NULL CHECK (score BETWEEN 0 AND 100),
         tier        TEXT NOT NULL,
+        price_amount TEXT,
+        currency    TEXT NOT NULL DEFAULT 'USD',
+        in_stock    INTEGER NOT NULL DEFAULT 1,
         PRIMARY KEY (site_id, ext_id)
     );
     CREATE INDEX IF NOT EXISTS idx_m2m_connected_items_tenant
@@ -115,6 +123,28 @@ PURGE_SQL = {
     "connected_items": "DELETE FROM m2m_connected_items WHERE tenant_id=?",
     "connected_sites": "DELETE FROM m2m_connected_sites WHERE tenant_id=?",
 }
+
+
+_PRICE_COLUMNS = (("price_amount", "TEXT"), ("currency", "TEXT NOT NULL DEFAULT 'USD'"),
+                  ("in_stock", "INTEGER NOT NULL DEFAULT 1"))
+
+
+@contextmanager
+def _conn() -> Generator[Any, None, None]:
+    """The shared connection, plus the additive Task 12 columns on a database that predates them.
+
+    ``ALTER TABLE ADD COLUMN`` is not idempotent, so it cannot sit in the registered DDL; the
+    column list is read first and only what is missing is added.
+    """
+    with _base_conn() as con:
+        have = {r[1] for r in con.execute("PRAGMA table_info(m2m_connected_items)").fetchall()}
+        for name, decl in _PRICE_COLUMNS:
+            if name not in have:
+                try:
+                    con.execute(f"ALTER TABLE m2m_connected_items ADD COLUMN {name} {decl}")
+                except Exception:  # another worker added it between the read and the ALTER
+                    log.debug("connected items column %s already present", name)
+        yield con
 
 
 class SiteUnavailableError(Exception):
@@ -313,8 +343,42 @@ def _attrs(raw: Any) -> dict[str, str]:
     return out
 
 
+MAX_PRICE = Decimal("9999999999.99")
+_CENT = Decimal("0.01")
+
+
+def clean_price(amount: Any, currency: Any) -> tuple[str | None, str]:
+    """A feed price as ("19.99" | None, "USD"). A price with no known currency is no price.
+
+    The amount is parsed as a decimal (never a float), must be finite and above zero, and is kept
+    with two places. A currency the store cannot name is dropped together with the amount: a number
+    in an unknown currency would be a claim nobody can check.
+    """
+    cur = str(currency or "").strip().upper()
+    if cur not in MINOR_DIGITS:
+        return None, "USD"
+    raw = str(amount if amount is not None else "").strip().replace(",", "")
+    if not raw or len(raw) > 20:
+        return None, cur
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        return None, cur
+    if not value.is_finite() or value <= 0 or value > MAX_PRICE:
+        return None, cur
+    value = value.quantize(_CENT, rounding=ROUND_HALF_UP)
+    return (str(value) if value > 0 else None), cur
+
+
+def _stock_flag(raw: Any) -> bool:
+    """Unknown availability counts as in stock; only an explicit "out of stock" does not."""
+    word = re.sub(r"[^a-z]", "", str(raw or "").rsplit("/", 1)[-1].lower())
+    return word not in ("outofstock", "soldout", "discontinued", "unavailable")
+
+
 def _item(ext_id: Any, title: Any, description: Any, brand: Any, gtin: Any, url: Any,
-          image: Any, cart_ref: Any, attrs: Any = None) -> dict[str, Any] | None:
+          image: Any, cart_ref: Any, attrs: Any = None, *, price: Any = None, currency: Any = None,
+          in_stock: bool = True) -> dict[str, Any] | None:
     ext = _text(str(ext_id) if ext_id not in (None, "") else "", 100)
     name = _text(title, 200)
     if not ext or not name:
@@ -326,11 +390,12 @@ def _item(ext_id: Any, title: Any, description: Any, brand: Any, gtin: Any, url:
         except gtin_mod.GtinError:
             g = ""
     img = clean_image_url(_text(image, 500))
+    amount, cur = clean_price(price, currency)
     return {"ext_id": ext, "title": name, "description": _text(description, 2000),
             "brand": _text(brand, 120), "gtin": g, "url": _text(url, 500),
             "image_url": img,
             "cart_ref": _text(str(cart_ref) if cart_ref not in (None, "") else "", 40),
-            "attrs": _attrs(attrs)}
+            "attrs": _attrs(attrs), "price_amount": amount, "currency": cur, "in_stock": bool(in_stock)}
 
 
 def _local(tag: str) -> str:
@@ -354,9 +419,11 @@ def parse_merchant_xml(data: bytes) -> list[dict[str, Any]]:
             continue
         f = {_local(c.tag): (c.text or "") for c in node}
         link = f.get("link", "") or next((c.get("href", "") for c in node if _local(c.tag) == "link"), "")
+        amount, _, cur = f.get("price", "").strip().partition(" ")  # Google format: "19.99 USD"
         it = _item(f.get("id"), f.get("title"), f.get("description") or f.get("summary"),
                    f.get("brand"), f.get("gtin"), link, f.get("image_link"), f.get("id"),
-                   {k: f[k] for k in XML_ATTRS if f.get(k)})
+                   {k: f[k] for k in XML_ATTRS if f.get(k)},
+                   price=amount, currency=cur, in_stock=_stock_flag(f.get("availability")))
         if it:
             out.append(it)
         if len(out) >= MAX_ITEMS:
@@ -389,7 +456,8 @@ def parse_shopify_json(data: bytes, domain: str) -> list[dict[str, Any]]:
                 if vals and str(opt.get("name", "")).lower() != "title":
                     attrs[str(opt.get("name", ""))] = ", ".join(vals)
         it = _item(p.get("id"), p.get("title"), p.get("body_html"), p.get("vendor"),
-                   v0.get("barcode"), link, (images[0].get("src") if images else ""), v0.get("id"), attrs)
+                   v0.get("barcode"), link, (images[0].get("src") if images else ""), v0.get("id"), attrs,
+                   in_stock=(not variants) or any(v.get("available", True) for v in variants))
         if it:
             out.append(it)
     return out
@@ -438,8 +506,12 @@ def parse_jsonld(data: bytes) -> list[dict[str, Any]]:
         cond = n.get("itemCondition")
         attrs = {k: n.get(k) for k in ("color", "material", "size", "pattern", "category", "model")}
         attrs["condition"] = cond.rsplit("/", 1)[-1] if isinstance(cond, str) else None
+        offers = n.get("offers")
+        offer = next((o for o in (offers if isinstance(offers, list) else [offers])
+                      if isinstance(o, dict)), {})
         it = _item(ext, n.get("name"), n.get("description"), brand, gtin, n.get("url"), img,
-                   n.get("sku"), attrs)
+                   n.get("sku"), attrs, price=offer.get("price"), currency=offer.get("priceCurrency"),
+                   in_stock=_stock_flag(offer.get("availability")))
         if it:
             out.append(it)
     return out
@@ -605,10 +677,11 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
         con.execute("DELETE FROM m2m_connected_items WHERE site_id=?", (site_id,))
         con.executemany(
             "INSERT OR REPLACE INTO m2m_connected_items(site_id, ext_id, tenant_id, store_id, title,"
-            " description, brand, gtin, url, image_url, cart_ref, score, tier)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " description, brand, gtin, url, image_url, cart_ref, score, tier, price_amount, currency,"
+            " in_stock) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(site_id, it["ext_id"], tenant_id, store_id, it["title"], it["description"], it["brand"],
-              it["gtin"], it["url"], it["image_url"], it["cart_ref"], r["readiness_score"], r["tier"])
+              it["gtin"], it["url"], it["image_url"], it["cart_ref"], r["readiness_score"], r["tier"],
+              it["price_amount"], it["currency"], 1 if it["in_stock"] else 0)
              for it, r in scored])
     log.info("connected site synced items=%d ready=%d", len(scored), ready)
     return get_site(site_id, store_id, tenant_id)
@@ -643,7 +716,8 @@ def list_items(site_id: str, store_id: str, tenant_id: str, *, limit: int = 100,
     offset = max(0, int(offset))
     with _db_lock, _conn() as con:
         rows = con.execute(
-            "SELECT ext_id, title, brand, gtin, url, score, tier FROM m2m_connected_items"
+            "SELECT ext_id, title, brand, gtin, url, score, tier, price_amount, currency, in_stock"
+            " FROM m2m_connected_items"
             " WHERE site_id=? AND tenant_id=? ORDER BY ext_id LIMIT ? OFFSET ?",
             (site_id, tenant_id, limit, offset)).fetchall()
         total = con.execute("SELECT COUNT(*) AS n FROM m2m_connected_items WHERE site_id=? AND tenant_id=?",
@@ -662,7 +736,8 @@ def eligible_items(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
     """
     with _db_lock, _conn() as con:
         rows = con.execute(
-            "SELECT i.site_id, i.ext_id, i.title, i.brand, i.gtin, i.url, i.image_url, i.score, i.tier"
+            "SELECT i.site_id, i.ext_id, i.title, i.brand, i.gtin, i.url, i.image_url, i.score, i.tier,"
+            " i.price_amount, i.currency, i.in_stock, i.cart_ref, i.description, s.domain, s.handoff_mode"
             " FROM m2m_connected_items i JOIN m2m_connected_sites s ON s.id = i.site_id"
             " WHERE i.tenant_id=? AND i.store_id=? AND s.tenant_id=? AND s.status='ACTIVE'"
             " AND s.verified_at IS NOT NULL AND s.items_eligible=1 ORDER BY i.site_id, i.ext_id",
@@ -683,8 +758,9 @@ def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
         sites = con.execute("SELECT * FROM m2m_connected_sites WHERE tenant_id=? AND store_id=?",
                             (tenant_id, store_id)).fetchall()
         items = con.execute(
-            "SELECT site_id, ext_id, title, description, brand, gtin, url, image_url, cart_ref, score, tier"
-            " FROM m2m_connected_items WHERE tenant_id=? AND store_id=? ORDER BY site_id, ext_id",
+            "SELECT site_id, ext_id, title, description, brand, gtin, url, image_url, cart_ref, score, tier,"
+            " price_amount, currency, in_stock FROM m2m_connected_items"
+            " WHERE tenant_id=? AND store_id=? ORDER BY site_id, ext_id",
             (tenant_id, store_id)).fetchall()
     # Retained rows of paused and quarantined sources are included: export is not a publication feed.
     return {"connected_sites": [_view(s) for s in sites], "connected_items": [dict(i) for i in items]}

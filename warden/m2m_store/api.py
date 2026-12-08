@@ -62,6 +62,7 @@ from fastapi import (
     Request,
     Response,
 )
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -69,7 +70,7 @@ from warden.admin_guard import require_admin_key
 from warden.auth_guard import AuthResult, require_api_key
 from warden.limiter import limiter as _limiter
 from warden.m2m_store import agentic_profile as agentic
-from warden.m2m_store import ai_feeds, media, plans, store_quota, tm_search
+from warden.m2m_store import ai_feeds, media, plans, sales_agent, store_quota, tm_search
 from warden.m2m_store import connected_sites as csites
 from warden.m2m_store import customers as cust
 from warden.m2m_store import gtin as gtin_mod
@@ -1410,3 +1411,96 @@ async def storefront_ai_feed(request: Request, slug: str, kind: str):
         if exc.status_code == 404:  # the contract: no body, nothing to tell a crawler
             return Response(status_code=404)
         raise
+
+
+# ── Public sales agent and MCP (Task 12) ──────────────────────────────────────
+
+class AgentChatIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(..., pattern=sales_agent.SESSION_ID_RE)
+    message: str = Field(..., min_length=1, max_length=500)
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    max_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+
+class AgentCheckoutIn(BaseModel):
+    """Lines carry a product id and a quantity and nothing else: a price here is a 422."""
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(..., pattern=sales_agent.SESSION_ID_RE)
+    items: list[sales_agent.CheckoutLineInput] = Field(..., min_length=1, max_length=sales_agent.MAX_CART_LINES)
+
+
+def agent_store(request: Request, slug: str) -> dict[str, Any]:
+    """Gate, then limits. Runs before the body is validated: a hidden store answers 404 first.
+
+    The gate is one indexed lookup (the store is open AND the seller switched feeds on); only then
+    are the 20/min per (IP, store) and 120/min per store limits counted.
+    """
+    from warden.client_ip import get_client_ip
+
+    try:
+        store = ai_feeds.open_store(slug)
+    except sf.StoreNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    try:
+        store_quota.enforce("agent_ip", get_client_ip(request), slug, sales_agent.AGENT_IP_LIMITS)
+        store_quota.enforce("agent_slug", "public", slug, sales_agent.AGENT_SLUG_LIMITS)
+    except store_quota.StoreQuotaError as exc:
+        raise HTTPException(status_code=429, detail=str(exc),
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
+    return store
+
+
+AgentStore = Depends(agent_store)
+
+
+@router.post("/storefront/{slug}/agent/chat", response_model=dict)
+async def storefront_agent_chat(slug: str, body: AgentChatIn, store: dict[str, Any] = AgentStore):
+    def _go() -> dict[str, Any]:
+        sales_agent.take_turn(slug, body.session_id)
+        return sales_agent.respond(store, body.message, body.session_id,
+                                   currency=body.currency, max_price=body.max_price)
+    with _store_errors():
+        return await asyncio.to_thread(_go)
+
+
+@router.post("/storefront/{slug}/agent/checkout-plan", response_model=dict)
+async def storefront_agent_checkout_plan(slug: str, body: AgentCheckoutIn, store: dict[str, Any] = AgentStore):
+    def _go() -> dict[str, Any]:
+        return sales_agent.checkout_plan(store, body.session_id, body.items).model_dump()
+    try:
+        return await asyncio.to_thread(_go)
+    except csites.SiteUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="Cart links are not available right now.") from exc
+    except ValueError as exc:  # mixed sources, mixed currencies, unavailable product, short stock
+        raise HTTPException(status_code=422, detail=ai_feeds.plain(str(exc), 200)) from exc
+
+
+MCP_MAX_BYTES = 64 * 1024
+
+
+@router.post("/storefront/{slug}/mcp", response_model=None)
+async def storefront_mcp(request: Request, slug: str, store: dict[str, Any] = AgentStore):
+    """Streamable-HTTP MCP, one JSON-RPC message per POST (batching was removed in 2025-06-18)."""
+    import json as _json
+
+    raw = await request.body()
+    if len(raw) > MCP_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Request too large")
+    try:
+        doc = _json.loads(raw)
+    except ValueError:
+        return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+    out = await asyncio.to_thread(sales_agent.handle_mcp, store, doc)
+    if out is None:
+        return Response(status_code=202)
+    return JSONResponse(out)
+
+
+@router.get("/stores/{store_id}/agent-sales/summary", response_model=dict)
+async def agent_sales_summary(store_id: str, auth: AuthResult = OwnerDep):
+    def _go() -> dict[str, Any]:
+        sf.get_store(store_id, auth.tenant_id)  # 404 for another tenant's store
+        return sales_agent.summary(store_id, auth.tenant_id)
+    with _store_errors():
+        return await asyncio.to_thread(_go)

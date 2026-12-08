@@ -14,8 +14,9 @@ Rules this module keeps:
   * External items are discovery-only (``is_eligible_checkout`` false) and link to the
     client's own page with a fixed utm query. Nothing here signs anything per request,
     so the output is deterministic and can carry an ETag.
-  * External items have no price or stock in the data we keep, so none is invented:
-    the catalog omits both and the OpenAI feed (which requires them) leaves them out.
+  * An external item carries a price only when its feed gave one in a currency we know and
+    the item is in stock (Task 12 stores both at sync). Otherwise the catalog omits price and
+    availability and the OpenAI feed (which requires them) leaves the item out. None is invented.
   * No trademark data: the owner decision of 2026-12-05 keeps it out of every feed.
   * Rendered feeds are cached (Redis, 300 s, bounded in-process fallback). Content is
     never logged, and the fault warning carries no slug.
@@ -292,7 +293,7 @@ def _native(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
             "use_cases": list(prof.use_cases), "not_suitable_for": list(prof.not_suitable_for),
             "question_and_answer": [{"question": f.question, "answer": f.answer} for f in prof.faq_pairs],
             "return_policy_url": prof.return_policy_url, "score": ev["readiness_score"],
-            "checkout": False,
+            "checkout": False, "stock_qty": p.available,
         })
     items.sort(key=lambda i: (-i["score"], i["id"]))
     return items, len(live) - len(items)
@@ -315,7 +316,16 @@ def _external(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
             "identifier_type": "GTIN" if r["gtin"] else "", "identifier_value": r["gtin"], "gtin": r["gtin"],
             "technical_attributes": {}, "use_cases": [], "not_suitable_for": [], "question_and_answer": [],
             "return_policy_url": "", "score": r["score"], "checkout": False,
+            # internal keys for the sales agent; none is in _catalog_item's keep list
+            "site_id": r["site_id"], "site_domain": r["domain"], "handoff_mode": r["handoff_mode"],
+            "ext_id": r["ext_id"], "cart_ref": r["cart_ref"], "raw_url": r["url"],
+            "in_stock": bool(r["in_stock"]), "search_text": plain(r["description"], 500),
         })
+        # A price is published only when the feed gave one in a currency we know AND the item is in
+        # stock; otherwise the key is absent (never zero, never a guess).
+        if r.get("price_amount") is not None and r.get("in_stock"):
+            items[-1]["price"] = {"amount": r["price_amount"], "currency": r["currency"]}
+            items[-1]["availability"] = "in_stock"
     items.sort(key=lambda i: (-i["score"], i["id"]))
     return items, len(raw) - len(items)
 
@@ -339,6 +349,16 @@ def _urls(slug: str) -> dict[str, str]:
     base = f"{origin()}/s/{slug}"
     return {"ucp_profile": f"{base}/.well-known/ucp", "ucp_catalog": f"{base}/ucp/catalog.json",
             "openai_feed": f"{base}/feeds/openai-products.json", "llms_txt": f"{base}/llms.txt"}
+
+
+def open_store(slug: str) -> dict[str, Any]:
+    """The Task 11 gate for other public surfaces: 404 unless the store is open and feeds are on."""
+    return _store_row(slug)
+
+
+def agent_items(store: dict[str, Any]) -> list[dict[str, Any]]:
+    """Eligible items with their internal keys, for the sales agent (same eligibility as the feeds)."""
+    return _eligible(store)[0]
 
 
 def urls_for(slug: str) -> dict[str, str]:

@@ -354,6 +354,9 @@ export const storeApi = {
   aiFeeds: (storeId: string) => get<AiFeedsStatus>(`/stores/${storeId}/ai-feeds`),
   setAiFeeds: (storeId: string, enabled: boolean) =>
     send<AiFeedsStatus>('put', `/stores/${storeId}/ai-feeds`, { ai_feeds_enabled: enabled }),
+  agentSalesSummary: (storeId: string) => get<AgentSalesSummary>(`/stores/${storeId}/agent-sales/summary`),
+  agentChat: (slug: string, body: AgentChatInput) =>
+    send<AgentChatReply>('post', `/storefront/${slug}/agent/chat`, body),
   connectedSites: (storeId: string) => get<ConnectedSite[]>(`/stores/${storeId}/connected-sites`),
   createConnectedSite: (storeId: string, body: ConnectedSiteInput) =>
     send<ConnectedSite>('post', `/stores/${storeId}/connected-sites`, body),
@@ -416,4 +419,38 @@ export interface AiFeedsStatus {
   }
   urls: { ucp_profile: string; ucp_catalog: string; openai_feed: string; llms_txt: string }
   last_cache_refresh_at: string | null
+}
+
+/** Task 12: the public sales agent. Counters only; no buyer text is kept. */
+export interface AgentSalesSummary {
+  active_sessions_24h: number
+  searches_24h: number
+  handoffs_generated_24h: number
+  native_quotes_24h: number
+  mcp_calls_24h: number
+}
+
+export interface AgentChatInput { session_id: string; message: string; currency?: string; max_price?: number }
+
+export interface AgentHit {
+  product_id: string
+  source_type: 'native' | 'connected_site'
+  title: string
+  price_amount: number | null
+  currency: string
+  in_stock: boolean
+  product_url: string
+}
+
+export interface AgentChatReply {
+  session_id: string
+  reply_text: string
+  recommended_items: AgentHit[]
+  comparison: { compared_count: number } | null
+  checkout_plan: {
+    action_type: 'NATIVE_CHECKOUT_RESERVATION' | 'CLIENT_CART_HANDOFF' | 'QUOTE_ONLY'
+    currency: string
+    subtotal_amount: number | null
+    handoff_urls: { product_id: string; seller_domain: string; quantity: number; handoff_url: string }[]
+  } | null
 }
