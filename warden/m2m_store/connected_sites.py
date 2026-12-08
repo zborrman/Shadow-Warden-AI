@@ -142,8 +142,12 @@ def _conn() -> Generator[Any, None, None]:
             if name not in have:
                 try:
                     con.execute(f"ALTER TABLE m2m_connected_items ADD COLUMN {name} {decl}")
-                except Exception:  # another worker added it between the read and the ALTER
-                    log.debug("connected items column %s already present", name)
+                except Exception:
+                    # Usually another worker added it between the read and the ALTER. A locked or
+                    # read-only database lands here too, so look again before calling it harmless.
+                    now = {r[1] for r in con.execute("PRAGMA table_info(m2m_connected_items)").fetchall()}
+                    if name not in now:
+                        log.warning("connected items column %s could not be added", name, exc_info=True)
         yield con
 
 
@@ -357,8 +361,14 @@ def clean_price(amount: Any, currency: Any) -> tuple[str | None, str]:
     cur = str(currency or "").strip().upper()
     if cur not in MINOR_DIGITS:
         return None, "USD"
-    raw = str(amount if amount is not None else "").strip().replace(",", "")
-    if not raw or len(raw) > 20:
+    raw = str(amount if amount is not None else "").strip()
+    if len(raw) > 20:
+        return None, cur
+    # A comma is a thousands separator only in the US grouping "1,299.50". "19,99" and "1.299,50"
+    # are decimal commas: read as US they would be 100x too high or too low, so they are no price.
+    if re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d+)?", raw):
+        raw = raw.replace(",", "")
+    if not re.fullmatch(r"\d+(\.\d+)?", raw):
         return None, cur
     try:
         value = Decimal(raw)
@@ -371,9 +381,13 @@ def clean_price(amount: Any, currency: Any) -> tuple[str | None, str]:
 
 
 def _stock_flag(raw: Any) -> bool:
-    """Unknown availability counts as in stock; only an explicit "out of stock" does not."""
+    """A missing value counts as in stock; a stated one must be a known in-stock word.
+
+    Pre-order, back-order, sold-out and any word we do not know are not "in stock": a wrong yes
+    puts a price on something nobody can buy now.
+    """
     word = re.sub(r"[^a-z]", "", str(raw or "").rsplit("/", 1)[-1].lower())
-    return word not in ("outofstock", "soldout", "discontinued", "unavailable")
+    return word in ("", "instock", "available", "limitedavailability", "onlineonly")
 
 
 def _item(ext_id: Any, title: Any, description: Any, brand: Any, gtin: Any, url: Any,

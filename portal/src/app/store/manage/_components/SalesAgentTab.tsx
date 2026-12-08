@@ -119,7 +119,7 @@ export function SalesAgentTab({ store }: { store: Store }) {
       <section aria-labelledby="sandbox-title" className="rounded-xl border border-white/10 bg-dark-800 p-4">
         <div className="flex items-center justify-between gap-3">
           <h3 id="sandbox-title" className="text-sm font-medium text-white">Test Buyer Sandbox</h3>
-          <Button size="sm" variant="outline" onClick={reset} disabled={!turns.length}>New session</Button>
+          <Button size="sm" variant="outline" onClick={reset} disabled={!turns.length || send.isPending}>New session</Button>
         </div>
         <p className="text-xs text-slate-400">
           Talk to your own agent as a buyer would: ask about a product, compare two, or say &ldquo;I want to buy 2&rdquo; to get

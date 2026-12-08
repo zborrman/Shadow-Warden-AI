@@ -428,6 +428,8 @@ def test_clean_price_is_decimal_exact_and_refuses_unknown_currencies():
     assert cs.clean_price("1,299.5", "EUR") == ("1299.50", "EUR")
     assert cs.clean_price("0", "USD")[0] is None and cs.clean_price("-3", "USD")[0] is None
     assert cs.clean_price("NaN", "USD")[0] is None and cs.clean_price("Infinity", "USD")[0] is None
+    assert cs.clean_price("19,99", "EUR")[0] is None and cs.clean_price("1.299,50", "EUR")[0] is None
+    assert cs.clean_price("1,29", "EUR")[0] is None and cs.clean_price("12,34,56", "USD")[0] is None
     assert cs.clean_price("5", "XXX") == (None, "USD") and cs.clean_price("5", "")[0] is None
     assert cs.clean_price("1e400", "USD")[0] is None and cs.clean_price("x" * 40, "USD")[0] is None
 
@@ -477,3 +479,80 @@ def test_a_database_made_before_task_12_gets_the_columns():
     with _db_lock, _conn() as con:
         cols = {r[1] for r in con.execute("PRAGMA table_info(m2m_connected_items)").fetchall()}
     assert {"price_amount", "currency", "in_stock"} <= cols
+
+
+@pytest.mark.parametrize("word,expected", [
+    ("https://schema.org/InStock", True), ("in stock", True), ("in_stock", True), ("", True), (None, True),
+    ("https://schema.org/LimitedAvailability", True),
+    ("https://schema.org/PreOrder", False), ("backorder", False), ("out of stock", False),
+    ("https://schema.org/SoldOut", False), ("presale", False), ("something new", False)])
+def test_only_known_in_stock_words_count_as_in_stock(word, expected):
+    assert cs._stock_flag(word) is expected
+
+
+def test_a_paused_source_cannot_get_a_signed_link_from_a_cached_catalog(client):
+    sid, _ = _open_store(client)
+    live = _site(sid)
+    _ext_item(live, sid)
+    store = ai_feeds.open_store("shop-a")
+    assert sales_agent.load_catalog(store)                          # warms the 30 s snapshot
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE m2m_connected_sites SET items_eligible=0, status='PAUSED' WHERE id=?", (live,))
+    r = _chat(client, message="I want to buy the client lamp").json()
+    assert r["checkout_plan"] is None and "handoff" not in r["reply_text"].lower()
+
+
+def test_an_unpriced_item_does_not_clash_with_a_priced_currency(client):
+    sid, _ = _open_store(client)
+    live = _site(sid)
+    _ext_item(live, sid, ext="1", cur="EUR", price="5.00")
+    _ext_item(live, sid, ext="2", title="Unpriced lamp", price=None)
+    r = _plan(client, [{"product_id": f"{live}:1", "quantity": 1}, {"product_id": f"{live}:2", "quantity": 1}])
+    assert r.status_code == 200 and r.json()["currency"] == "EUR" and r.json()["subtotal_amount"] is None
+
+
+def test_a_native_hold_is_taken_from_chat_too(client, monkeypatch):
+    _open_store(client)
+    monkeypatch.setattr(sales_agent, "native_checkout_enabled", lambda: True)
+    assert _chat(client, message="buy paint").json()["checkout_plan"]["action_type"] == "NATIVE_CHECKOUT_RESERVATION"
+    other = _chat(client, message="buy paint", session_id="fedcba9876543210").json()
+    assert other["checkout_plan"] is None and "holding" in other["reply_text"]
+
+
+def test_a_declared_oversize_body_is_413_before_anything_else(client):
+    _open_store(client)
+    r = client.post(f"{API}/storefront/shop-a/agent/chat", content=b"x" * 70000,
+                    headers={"Content-Type": "application/json"})
+    assert r.status_code == 413
+    assert client.post(f"{API}/storefront/shop-a/agent/chat", content=b"{", headers={"Content-Type": "application/json"}
+                       ).status_code == 422
+    # an unknown store: malformed JSON still meets the gate first
+    assert client.post(f"{API}/storefront/nope/agent/chat", content=b"{",
+                       headers={"Content-Type": "application/json"}).status_code == 404
+
+
+def test_a_failed_alter_is_reported_when_the_column_is_still_missing(caplog):
+    class _Con:
+        def execute(self, sql, *a):
+            if sql.startswith("ALTER"):
+                raise RuntimeError("database is locked")
+            class _R:
+                def fetchall(self):
+                    return []
+            return _R()
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake():
+        yield _Con()
+
+    import logging
+    original = cs._base_conn
+    cs._base_conn = _fake
+    try:
+        with caplog.at_level(logging.WARNING, logger="warden.m2m_store.connected_sites"), cs._conn():
+            pass
+    finally:
+        cs._base_conn = original
+    assert any("could not be added" in r.message for r in caplog.records)

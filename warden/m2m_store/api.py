@@ -1430,6 +1430,9 @@ class AgentCheckoutIn(BaseModel):
     items: list[sales_agent.CheckoutLineInput] = Field(..., min_length=1, max_length=sales_agent.MAX_CART_LINES)
 
 
+MCP_MAX_BYTES = 64 * 1024
+
+
 def agent_store(request: Request, slug: str) -> dict[str, Any]:
     """Gate, then limits. Runs before the body is validated: a hidden store answers 404 first.
 
@@ -1438,6 +1441,9 @@ def agent_store(request: Request, slug: str) -> dict[str, Any]:
     """
     from warden.client_ip import get_client_ip
 
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MCP_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Request too large")
     try:
         store = ai_feeds.open_store(slug)
     except sf.StoreNotFoundError as exc:
@@ -1454,8 +1460,28 @@ def agent_store(request: Request, slug: str) -> dict[str, Any]:
 AgentStore = Depends(agent_store)
 
 
+async def _agent_body(request: Request, model: type[Any]) -> Any:
+    """Read the body only after the gate and the limits, counting real bytes, then validate it.
+
+    FastAPI would decode a declared body model before running ``agent_store``, so a malformed or
+    huge body to a hidden store would be read and answered (422) before the 404.
+    """
+    size, chunks = 0, []
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MCP_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="Request too large")
+        chunks.append(chunk)
+    try:
+        return model.model_validate_json(b"".join(chunks))
+    except ValueError as exc:  # pydantic.ValidationError is a ValueError
+        raise HTTPException(status_code=422, detail="Invalid request body") from exc
+
+
 @router.post("/storefront/{slug}/agent/chat", response_model=dict)
-async def storefront_agent_chat(slug: str, body: AgentChatIn, store: dict[str, Any] = AgentStore):
+async def storefront_agent_chat(request: Request, slug: str, store: dict[str, Any] = AgentStore):
+    body: AgentChatIn = await _agent_body(request, AgentChatIn)
+
     def _go() -> dict[str, Any]:
         sales_agent.take_turn(slug, body.session_id)
         return sales_agent.respond(store, body.message, body.session_id,
@@ -1465,7 +1491,9 @@ async def storefront_agent_chat(slug: str, body: AgentChatIn, store: dict[str, A
 
 
 @router.post("/storefront/{slug}/agent/checkout-plan", response_model=dict)
-async def storefront_agent_checkout_plan(slug: str, body: AgentCheckoutIn, store: dict[str, Any] = AgentStore):
+async def storefront_agent_checkout_plan(request: Request, slug: str, store: dict[str, Any] = AgentStore):
+    body: AgentCheckoutIn = await _agent_body(request, AgentCheckoutIn)
+
     def _go() -> dict[str, Any]:
         return sales_agent.checkout_plan(store, body.session_id, body.items).model_dump()
     try:
@@ -1476,17 +1504,16 @@ async def storefront_agent_checkout_plan(slug: str, body: AgentCheckoutIn, store
         raise HTTPException(status_code=422, detail=ai_feeds.plain(str(exc), 200)) from exc
 
 
-MCP_MAX_BYTES = 64 * 1024
-
-
 @router.post("/storefront/{slug}/mcp", response_model=None)
 async def storefront_mcp(request: Request, slug: str, store: dict[str, Any] = AgentStore):
     """Streamable-HTTP MCP, one JSON-RPC message per POST (batching was removed in 2025-06-18)."""
     import json as _json
 
-    raw = await request.body()
-    if len(raw) > MCP_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="Request too large")
+    raw = b""
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > MCP_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="Request too large")
     try:
         doc = _json.loads(raw)
     except ValueError:

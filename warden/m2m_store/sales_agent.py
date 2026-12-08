@@ -337,7 +337,9 @@ def prepare_server_priced_checkout(
 
     if len({it.source_type for it, _ in resolved}) > 1:
         raise ValueError("Cannot mix native store items and external client-site items in one checkout")
-    currencies = {it.currency for it, _ in resolved}
+    # An item with no price has no currency to disagree with: only priced lines are compared.
+    currencies = ({it.currency for it, _ in resolved if it.price_amount is not None}
+                  or {resolved[0][0].currency})
     if len(currencies) > 1:
         raise ValueError("Cannot mix multiple currencies in a single checkout")
     currency = next(iter(currencies))
@@ -469,9 +471,8 @@ def take_turn(slug: str, session_id: str) -> None:
     r = _redis()
     if r is not None:
         try:
+            r.set(key, 0, ex=SESSION_TTL, nx=True)  # the key is born with its TTL, never without one
             n = int(r.incr(key))
-            if n == 1:
-                r.expire(key, SESSION_TTL)
             if n > SESSION_MAX_TURNS:
                 raise StoreQuotaError("agent_session", max(1, int(r.ttl(key) or SESSION_TTL)))
             return
@@ -630,12 +631,17 @@ def respond(
     if _BUY.search(clean):
         try:
             buy_lines = [CheckoutLineInput(product_id=hits[0].product_id, quantity=_qty(clean))]
-            secret = hmac_secret if hmac_secret is not None else _secret_for(items, buy_lines)
+            # Money-adjacent: read the catalog fresh, never the 30 s snapshot, so a source the seller
+            # just paused cannot still get a signed link.
+            live = load_catalog(store, fresh=True)
+            secret = hmac_secret if hmac_secret is not None else _secret_for(live, buy_lines)
             plan = prepare_server_priced_checkout(
-                catalog_items=items,
+                catalog_items=live,
                 requested_lines=buy_lines,
                 store_id=store["id"], session_id=session_id, hmac_secret=secret,
                 native_checkout_enabled=native_checkout_enabled())
+            if plan.action_type == "NATIVE_CHECKOUT_RESERVATION":
+                hold_stock(store["slug"], session_id, plan)
             out["checkout_plan"] = plan.model_dump()
             note_plan(store, plan, session_id)
             reply.append("I prepared this for the first match. The price comes from the seller's data; "

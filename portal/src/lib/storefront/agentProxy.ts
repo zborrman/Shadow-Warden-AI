@@ -17,8 +17,26 @@ const MAX_BODY = 64 * 1024
 
 export async function proxyAgent(req: Request, slug: string, path: AgentPath): Promise<Response> {
   if (!SLUG_RE.test(slug)) return new Response('Not found', { status: 404 })
-  const body = await req.text()
-  if (body.length > MAX_BODY) return new Response('Request too large', { status: 413 })
+  // Refuse by the declared size first, then count real bytes while reading: a body is never buffered
+  // past the cap, and the cap is in bytes (not UTF-16 units).
+  const declared = Number(req.headers.get('content-length') || 0)
+  if (declared > MAX_BODY) return new Response('Request too large', { status: 413 })
+  const reader = req.body?.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > MAX_BODY) {
+        await reader.cancel()
+        return new Response('Request too large', { status: 413 })
+      }
+      chunks.push(value)
+    }
+  }
+  const body = new TextDecoder().decode(Buffer.concat(chunks))
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   // The gateway rate-limits per caller; hand it the real address the edge saw.
   const fwd = req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for')
