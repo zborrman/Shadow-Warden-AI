@@ -27,6 +27,9 @@ export function SalesAgentTab({ store }: { store: Store }) {
     queryFn: () => storeApi.agentSalesSummary(store.id),
     refetchInterval: 60_000,
   })
+  const sites = useQuery({ queryKey: ['m2m-sites', store.id], queryFn: () => storeApi.connectedSites(store.id) })
+  const [source, setSource] = useState('')
+  const [snippetCopied, setSnippetCopied] = useState(false)
   const session = useRef(newSession())
   const [turns, setTurns] = useState<Turn[]>([])
   const [text, setText] = useState('')
@@ -49,6 +52,20 @@ export function SalesAgentTab({ store }: { store: Store }) {
   const base = feeds.data ? feeds.data.urls.llms_txt.replace(/\/llms\.txt$/, '') : ''
   const mcpUrl = base ? `${base}/mcp` : ''
   const s = stats.data
+  const active = (sites.data ?? []).filter(x => x.status === 'ACTIVE')
+  const chosen = active.find(x => x.id === source) ?? active[0]
+  const snippet = base && chosen
+    ? `<script src="${base}/widget.js" data-source-id="${chosen.id}" defer></script>` : ''
+  const volume = s ? Object.entries(s.attributed_revenue_by_currency ?? {}).map(([c, v]) => `${v} ${c}`).join(' · ') : ''
+  const copySnippet = async () => {
+    try {
+      await navigator.clipboard.writeText(snippet)
+      setSnippetCopied(true)
+      setTimeout(() => setSnippetCopied(false), 2000)
+    } catch {
+      toast.error('Could not copy. Select the snippet and copy it by hand.')
+    }
+  }
 
   const copy = async () => {
     try {
@@ -115,6 +132,53 @@ export function SalesAgentTab({ store }: { store: Store }) {
         ))}
       </dl>
       <p className="text-xs text-slate-400">Counts only. Buyer messages are not stored.</p>
+
+      <section aria-labelledby="widget-title" className="rounded-xl border border-white/10 bg-dark-800 p-4">
+        <h3 id="widget-title" className="text-sm font-medium text-white">Embed Widget &amp; Attribution</h3>
+        <p className="text-xs text-slate-400">
+          Add one line to your own website to show this assistant there, limited to one connected site. It answers from
+          that site&rsquo;s products and its &ldquo;Buy&rdquo; button opens your own page in the same tab. Nothing is
+          bought in the chat.
+        </p>
+        {active.length === 0 ? (
+          <p className="mt-3 text-sm text-slate-300">Connect and verify a site (Connected Sites tab) and read its feed to get a snippet.</p>
+        ) : (
+          <div className="mt-3 space-y-2">
+            <label htmlFor="widget-source" className="block text-xs text-slate-400">Source</label>
+            <select id="widget-source" value={chosen?.id ?? ''} onChange={e => setSource(e.target.value)}
+                    className="rounded-lg border border-white/15 bg-dark-900 px-3 py-2 text-sm text-white">
+              {active.map(x => <option key={x.id} value={x.id}>{x.domain}</option>)}
+            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <code className="min-w-0 flex-1 break-all rounded border border-white/10 px-2 py-1 font-mono text-xs text-slate-200">{snippet || '…'}</code>
+              <Button size="sm" variant="outline" onClick={copySnippet} disabled={!snippet}>
+                {snippetCopied ? <Check /> : <Copy />} Copy snippet
+              </Button>
+            </div>
+            <p className="text-xs text-slate-400">
+              The widget loads only on {chosen?.domain} (and www.{chosen?.domain}) and stays silent while the store is hidden,
+              feeds are off, or the source is not Active.
+            </p>
+          </div>
+        )}
+        <dl className="mt-4 grid gap-3 sm:grid-cols-3">
+          {[
+            { label: 'Signed Handoffs 24h', value: s?.handoffs_generated_24h },
+            { label: 'Confirmed Conversions', value: s?.attributed_orders_24h },
+            { label: 'Attributed Volume', value: s ? (volume || '–') : undefined },
+          ].map(c => (
+            <div key={c.label} className="rounded-xl border border-white/10 p-3">
+              <dt className="text-xs uppercase tracking-wide text-slate-400">{c.label}</dt>
+              <dd className="mt-1 text-lg font-semibold text-white">{c.value ?? '–'}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="mt-2 text-xs text-slate-400">
+          Conversions are reported by your site: on the thank-you page or from your server, send the <span className="font-mono">sw_handoff</span> value
+          from the shopper&rsquo;s landing address to <span className="font-mono">{base ? `${base}/agent/attribution/confirm` : '…'}</span>.
+          They are counts and sums only, never buyer details, and they are estimates, not proof of revenue. Last 24 hours.
+        </p>
+      </section>
 
       <section aria-labelledby="sandbox-title" className="rounded-xl border border-white/10 bg-dark-800 p-4">
         <div className="flex items-center justify-between gap-3">

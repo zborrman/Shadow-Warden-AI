@@ -595,7 +595,7 @@ def _spec_answer(message: str, item: SalesCatalogItem) -> str | None:
 
 def respond(
     store: dict[str, Any], message: str, session_id: str, *, currency: str | None = None,
-    max_price: float | None = None, hmac_secret: bytes | None = None,
+    max_price: float | None = None, hmac_secret: bytes | None = None, source_id: str | None = None,
 ) -> dict[str, Any]:
     """One buyer turn. Closed world: every sentence is built from retrieved catalog rows."""
     clean, injected = sanitize_buyer_query(message)
@@ -605,6 +605,8 @@ def respond(
         return base | {"reply_text": "I can only help with this store's products. "
                                      "Ask about a product, a price, or how two products differ."}
     items = load_catalog(store)
+    if source_id:  # the embedded widget answers for one connected site only
+        items = [i for i in items if i.source_id == source_id]
     if not items:
         return base | {"reply_text": "This store has no products I can recommend right now."}
     hits = hybrid_search_catalog(items, CatalogSearchFilter(
@@ -634,6 +636,8 @@ def respond(
             # Money-adjacent: read the catalog fresh, never the 30 s snapshot, so a source the seller
             # just paused cannot still get a signed link.
             live = load_catalog(store, fresh=True)
+            if source_id:
+                live = [i for i in live if i.source_id == source_id]
             secret = hmac_secret if hmac_secret is not None else _secret_for(live, buy_lines)
             plan = prepare_server_priced_checkout(
                 catalog_items=live,

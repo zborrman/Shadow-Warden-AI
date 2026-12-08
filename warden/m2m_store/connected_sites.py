@@ -46,12 +46,13 @@ from warden import net_guard
 from warden.db.ddl_registry import register
 
 from . import agentic_profile as ap
+from . import attribution
 from . import gtin as gtin_mod
 from . import security as _security
 from . import storefront as sf
 from .inventory import _conn as _base_conn
 from .inventory import _db_lock
-from .models import MINOR_DIGITS
+from .models import EXTERNAL_MINOR_DIGITS
 
 log = logging.getLogger("warden.m2m_store.connected_sites")
 # httpx logs "HTTP Request: GET <url>" at INFO, and a feed URL may carry a token in its query.
@@ -91,6 +92,8 @@ _DDL = """
         last_synced_at        TEXT,
         verified_at           TEXT,
         created_at            TEXT NOT NULL,
+        default_currency      TEXT NOT NULL DEFAULT 'USD',
+        currency_confirmed    INTEGER NOT NULL DEFAULT 0,
         UNIQUE(store_id, domain)
     );
     CREATE INDEX IF NOT EXISTS idx_m2m_connected_sites_store
@@ -125,29 +128,35 @@ PURGE_SQL = {
 }
 
 
-_PRICE_COLUMNS = (("price_amount", "TEXT"), ("currency", "TEXT NOT NULL DEFAULT 'USD'"),
-                  ("in_stock", "INTEGER NOT NULL DEFAULT 1"))
+_ADDED_COLUMNS = (
+    ("m2m_connected_items", (("price_amount", "TEXT"), ("currency", "TEXT NOT NULL DEFAULT 'USD'"),
+                             ("in_stock", "INTEGER NOT NULL DEFAULT 1"))),
+    ("m2m_connected_sites", (("default_currency", "TEXT NOT NULL DEFAULT 'USD'"),
+                             ("currency_confirmed", "INTEGER NOT NULL DEFAULT 0"))),
+)
 
 
 @contextmanager
 def _conn() -> Generator[Any, None, None]:
-    """The shared connection, plus the additive Task 12 columns on a database that predates them.
+    """The shared connection, plus the additive Task 12/13 columns on a database that predates them.
 
     ``ALTER TABLE ADD COLUMN`` is not idempotent, so it cannot sit in the registered DDL; the
     column list is read first and only what is missing is added.
     """
     with _base_conn() as con:
-        have = {r[1] for r in con.execute("PRAGMA table_info(m2m_connected_items)").fetchall()}
-        for name, decl in _PRICE_COLUMNS:
-            if name not in have:
+        for table, columns in _ADDED_COLUMNS:
+            have = {r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
+            for name, decl in columns:
+                if name in have:
+                    continue
                 try:
-                    con.execute(f"ALTER TABLE m2m_connected_items ADD COLUMN {name} {decl}")
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
                 except Exception:
                     # Usually another worker added it between the read and the ALTER. A locked or
                     # read-only database lands here too, so look again before calling it harmless.
-                    now = {r[1] for r in con.execute("PRAGMA table_info(m2m_connected_items)").fetchall()}
+                    now = {r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
                     if name not in now:
-                        log.warning("connected items column %s could not be added", name, exc_info=True)
+                        log.warning("connected sites column %s could not be added", name, exc_info=True)
         yield con
 
 
@@ -359,7 +368,7 @@ def clean_price(amount: Any, currency: Any) -> tuple[str | None, str]:
     in an unknown currency would be a claim nobody can check.
     """
     cur = str(currency or "").strip().upper()
-    if cur not in MINOR_DIGITS:
+    if cur not in EXTERNAL_MINOR_DIGITS:
         return None, "USD"
     raw = str(amount if amount is not None else "").strip()
     if len(raw) > 20:
@@ -445,7 +454,8 @@ def parse_merchant_xml(data: bytes) -> list[dict[str, Any]]:
     return out
 
 
-def parse_shopify_json(data: bytes, domain: str) -> list[dict[str, Any]]:
+def parse_shopify_json(data: bytes, domain: str, currency: str | None = None) -> list[dict[str, Any]]:
+    """``currency`` is the seller-confirmed one. products.json carries no currency, so without it no price is read."""
     try:
         doc = json.loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
@@ -469,9 +479,16 @@ def parse_shopify_json(data: bytes, domain: str) -> list[dict[str, Any]]:
                 vals = [str(v) for v in opt["values"][:6] if v not in (None, "")]
                 if vals and str(opt.get("name", "")).lower() != "title":
                     attrs[str(opt.get("name", ""))] = ", ".join(vals)
+        if currency:
+            # The price and the stock are those of the variant the cart link adds (the first one).
+            in_stock = bool(v0.get("available", True))
+            price = v0.get("price")
+        else:
+            in_stock = (not variants) or any(v.get("available", True) for v in variants)
+            price = None
         it = _item(p.get("id"), p.get("title"), p.get("body_html"), p.get("vendor"),
                    v0.get("barcode"), link, (images[0].get("src") if images else ""), v0.get("id"), attrs,
-                   in_stock=(not variants) or any(v.get("available", True) for v in variants))
+                   price=price, currency=currency, in_stock=in_stock)
         if it:
             out.append(it)
     return out
@@ -508,6 +525,8 @@ def parse_jsonld(data: bytes) -> list[dict[str, Any]]:
     if parsed == 0:
         # An unreadable page is a failed read, never an empty catalog: the old snapshot is kept.
         raise sf.StoreInvalidError("no readable Schema.org JSON-LD was found on the page")
+    # A page may declare its price currency once, in a meta tag, instead of in each offer.
+    page_currency = attribution.extract_meta_currency(page)
     out = []
     for n in nodes[:MAX_ITEMS]:
         brand = n.get("brand")
@@ -524,18 +543,18 @@ def parse_jsonld(data: bytes) -> list[dict[str, Any]]:
         offer = next((o for o in (offers if isinstance(offers, list) else [offers])
                       if isinstance(o, dict)), {})
         it = _item(ext, n.get("name"), n.get("description"), brand, gtin, n.get("url"), img,
-                   n.get("sku"), attrs, price=offer.get("price"), currency=offer.get("priceCurrency"),
+                   n.get("sku"), attrs, price=offer.get("price"), currency=offer.get("priceCurrency") or page_currency,
                    in_stock=_stock_flag(offer.get("availability")))
         if it:
             out.append(it)
     return out
 
 
-def parse_feed(connector: str, data: bytes, domain: str) -> list[dict[str, Any]]:
+def parse_feed(connector: str, data: bytes, domain: str, currency: str | None = None) -> list[dict[str, Any]]:
     if connector == "MERCHANT_XML":
         return parse_merchant_xml(data)
     if connector == "SHOPIFY_JSON":
-        return parse_shopify_json(data, domain)
+        return parse_shopify_json(data, domain, currency)
     return parse_jsonld(data)
 
 
@@ -580,6 +599,8 @@ def score_item(it: dict[str, Any]) -> dict[str, Any]:
 def _view(row: Any) -> dict[str, Any]:
     d = dict(row)
     d.pop("tenant_id", None)
+    # MERCHANT_XML and JSON-LD name the currency in every price; only a Shopify feed needs the seller.
+    d["currency_confirmed"] = bool(d.get("currency_confirmed")) or d.get("connector_type") != "SHOPIFY_JSON"
     return d
 
 
@@ -661,7 +682,10 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
               "SCHEMA_JSONLD": "text/html"}[site["connector_type"]]
     data = fetch(site["feed_url"], site["domain"], accept=accept)
     try:
-        items = parse_feed(site["connector_type"], data, site["domain"])
+        confirmed = (site["connector_type"] == "SHOPIFY_JSON" and bool(site.get("currency_confirmed"))
+                     and site.get("default_currency") in EXTERNAL_MINOR_DIGITS)
+        items = parse_feed(site["connector_type"], data, site["domain"],
+                           site["default_currency"] if confirmed else None)
         screen_items(items, site["domain"])
     except QuarantineError as exc:
         with _db_lock, _conn() as con:
@@ -713,6 +737,26 @@ def set_status(site_id: str, store_id: str, tenant_id: str, status: str) -> dict
         # Pausing or resuming never makes old rows eligible: only a clean sync does that.
         con.execute("UPDATE m2m_connected_sites SET status=?, items_eligible=0 WHERE id=? AND tenant_id=?",
                     (status, site_id, tenant_id))
+    return get_site(site_id, store_id, tenant_id)
+
+
+def set_currency(site_id: str, store_id: str, tenant_id: str, currency: str, confirmed: bool) -> dict[str, Any]:
+    """The seller names the currency of a Shopify feed. Prices already read stay unread until a sync.
+
+    Changing or withdrawing the answer drops every stored price of the source (never reinterprets
+    them), so a number read under one currency can never be shown under another.
+    """
+    site = _owned(site_id, store_id, tenant_id)
+    if site["connector_type"] != "SHOPIFY_JSON":
+        raise sf.StoreConflictError("this source names the currency in its own prices")
+    cur = str(currency or "").strip().upper()
+    if cur not in EXTERNAL_MINOR_DIGITS:
+        raise sf.StoreInvalidError("unsupported currency")
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE m2m_connected_sites SET default_currency=?, currency_confirmed=?, items_eligible=0"
+                    " WHERE id=? AND tenant_id=?", (cur, 1 if confirmed else 0, site_id, tenant_id))
+        con.execute("UPDATE m2m_connected_items SET price_amount=NULL WHERE site_id=? AND tenant_id=?",
+                    (site_id, tenant_id))
     return get_site(site_id, store_id, tenant_id)
 
 

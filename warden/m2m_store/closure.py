@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import agentic_profile as agentic
-from . import ai_feeds, sales_agent
+from . import ai_feeds, attribution, sales_agent
 from . import connected_sites as csites
 from . import customers as cust
 from . import order_requests as orq
@@ -76,7 +76,8 @@ def export_tenant(tenant_id: str) -> dict[str, Any]:
         } | tm.export_store(sid, tenant_id) | agentic.export_store(sid, tenant_id)
         | csites.export_store(sid, tenant_id)
         | ai_feeds.export_store(sid, tenant_id)
-        | sales_agent.export_store(sid, tenant_id))
+        | sales_agent.export_store(sid, tenant_id)
+        | attribution.export_store(sid, tenant_id))
     return {"tenant_id": tenant_id, "exported_at": _now(), "stores": stores}
 
 
@@ -110,7 +111,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
             "DELETE FROM m2m_order_requests WHERE seller_tenant_id=?", (tenant_id,)).rowcount
 
         for kind, sql in (_BY_TENANT | tm.PURGE_SQL | agentic.PURGE_SQL | csites.PURGE_SQL | ai_feeds.PURGE_SQL
-                     | sales_agent.PURGE_SQL).items():
+                     | sales_agent.PURGE_SQL | attribution.PURGE_SQL).items():
             removed[kind] = con.execute(sql, (tenant_id,)).rowcount
 
         removed["stores"] = con.execute(

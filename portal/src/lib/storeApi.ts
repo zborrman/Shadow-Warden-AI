@@ -196,6 +196,9 @@ export interface ConnectedSite {
   ai_ready_sku_count: number
   last_synced_at: string | null
   verified_at: string | null
+  /** Task 13: Shopify feeds carry no currency; prices are read only after the seller names one. */
+  default_currency: string
+  currency_confirmed: boolean
 }
 export interface ConnectedSiteInput {
   domain: string
@@ -366,6 +369,9 @@ export const storeApi = {
     send<ConnectedSite>('post', `/stores/${storeId}/connected-sites/${id}/sync`, {}),
   setConnectedSiteStatus: (storeId: string, id: string, status: 'ACTIVE' | 'PAUSED') =>
     send<ConnectedSite>('patch', `/stores/${storeId}/connected-sites/${id}`, { status }),
+  confirmConnectedSiteCurrency: (storeId: string, id: string, currency: string) =>
+    send<ConnectedSite>('patch', `/stores/${storeId}/connected-sites/${id}`,
+      { default_currency: currency, currency_confirmed: true }),
   deleteConnectedSite: (storeId: string, id: string) => del(`/stores/${storeId}/connected-sites/${id}`),
   connectedItems: (storeId: string, id: string, limit = 50, offset = 0) =>
     get<{ items: ConnectedItem[]; total: number; source_status: SiteStatus }>(
@@ -428,6 +434,10 @@ export interface AgentSalesSummary {
   handoffs_generated_24h: number
   native_quotes_24h: number
   mcp_calls_24h: number
+  /** Task 13: reported by the client site's confirmation callback, not verified revenue. */
+  attributed_orders_24h: number
+  attributed_revenue_by_currency: Record<string, string>
+  reported_by_client: boolean
 }
 
 export interface AgentChatInput { session_id: string; message: string; currency?: string; max_price?: number }

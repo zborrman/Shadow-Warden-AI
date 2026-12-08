@@ -212,6 +212,10 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
                 </div>
               )}
 
+              {s.connector_type === 'SHOPIFY_JSON' && s.status !== 'PENDING_VERIFICATION' && (
+                <CurrencyConfirm store={store} site={s} />
+              )}
+
               {s.status === 'QUARANTINED' && (
                 <p className="rounded-lg border border-red-500/30 p-3 text-xs text-red-300" role="alert">
                   <strong>Quarantined:</strong> {QUARANTINE_TEXT[s.quarantine_reason ?? ''] ?? 'the feed failed a safety check'}.
@@ -234,6 +238,41 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
 }
 
 const PAGE = 50
+const CONFIRM_CURRENCIES = ['USD', 'EUR', 'ILS', 'GBP'] as const
+
+/** Shopify's public products.json has no currency. Prices are read only after the seller names one. */
+function CurrencyConfirm({ store, site }: { store: Store; site: ConnectedSite }) {
+  const qc = useQueryClient()
+  const [cur, setCur] = useState<string>(
+    (CONFIRM_CURRENCIES as readonly string[]).includes(site.default_currency) ? site.default_currency : 'USD')
+  const confirm = useMutation({
+    mutationFn: () => storeApi.confirmConnectedSiteCurrency(store.id, site.id, cur),
+    onSuccess: () => {
+      toast.success(`Currency set to ${cur}. Read the feed again to load prices.`)
+      qc.invalidateQueries({ queryKey: ['m2m-sites', store.id] })
+      qc.invalidateQueries({ queryKey: ['m2m-site-items', site.id] })
+    },
+    onError: e => toast.error(errorMessage(e)),
+  })
+  const id = `cur-${site.id}`
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-white/10 p-3 text-xs text-slate-300">
+      <label htmlFor={id} className="font-medium text-slate-200">Price currency</label>
+      <select id={id} value={cur} onChange={e => setCur(e.target.value)}
+              className="rounded-lg border border-white/15 bg-dark-900 px-2 py-1 text-sm text-white">
+        {CONFIRM_CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
+      </select>
+      <Button size="sm" variant="outline" disabled={confirm.isPending} onClick={() => confirm.mutate()}>
+        {confirm.isPending ? <Loader2 className="animate-spin" /> : <Check />} Confirm Currency
+      </Button>
+      <span className="text-slate-400">
+        {site.currency_confirmed
+          ? `Prices are read as ${site.default_currency}. Changing it clears them until the next read.`
+          : 'Shopify feeds carry no currency, so no price is shown until you confirm one.'}
+      </span>
+    </div>
+  )
+}
 
 function Items({ store, site }: { store: Store; site: ConnectedSite }) {
   const [page, setPage] = useState(0)
