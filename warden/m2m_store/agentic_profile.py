@@ -203,12 +203,19 @@ def _check(profile: ProfileIn) -> None:
             raise sf.StoreInvalidError(str(exc)) from exc
 
 
-def with_store_return_policy(profile: ProfileIn, store_id: str) -> ProfileIn:
-    """A product with no return link of its own is judged on the store's (Task 14), never stored with it."""
+def with_store_return_policy(profile: ProfileIn, store_id: str, fallback: str | None = None) -> ProfileIn:
+    """A product with no return link of its own is judged on the store's (Task 14), never stored with it.
+
+    A caller that loops over a store's products reads the store link once and passes it as ``fallback``.
+    """
     if profile.return_policy_url or not store_id:
         return profile
-    from .documents import registry  # late: registry imports ai_feeds, which imports this module
-    url = registry.feed_return_policy_url(store_id)
+    if fallback is None:
+        from .documents import (
+            registry,  # late: registry imports ai_feeds, which imports this module
+        )
+        fallback = registry.feed_return_policy_url(store_id)
+    url = fallback
     return profile.model_copy(update={"return_policy_url": url}) if url else profile
 
 

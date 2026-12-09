@@ -85,6 +85,13 @@ def sanitize_policy_body(raw: str, max_len: int = MAX_POLICY_LEN) -> tuple[str, 
     return normalized, warnings
 
 
+def reject_injection(*texts: str) -> None:
+    """Long free text (descriptions): the injection check without the catalog's 500-char cap."""
+    for t in texts:
+        if _PROMPT_INJECTION_RE.search(_BIDI_AND_CONTROL_RE.sub("", t or "")):
+            raise ValueError("Text contains disallowed instruction-injection patterns")
+
+
 def clean_text(value: str | None, what: str) -> str:
     """A one-line field: outer spaces off, no control or bidi characters (they are rejected)."""
     v = (value or "").strip()
@@ -168,7 +175,7 @@ class ResolvedStoreSettingsResponse(BaseModel):
     storefront_languages: list[str]
     legal_business_name: str | None
     applicant_domicile_country: str
-    us_counsel_required: bool
+    us_counsel_required: bool | None
     support_email: str | None
     eu_responsible_person: str | None
     agent_mode: AgentExecutionMode
@@ -181,10 +188,16 @@ class ResolvedStoreSettingsResponse(BaseModel):
     effective_shipping_policy_url: str | None
 
 
-def compute_us_counsel_required(domicile_country: str) -> bool:
-    """A reminder (37 CFR 2.11(a)), never a legal finding. Unset means no reminder."""
+def compute_us_counsel_required(domicile_country: str) -> bool | None:
+    """A reminder (37 CFR 2.11(a)), never a legal finding.
+
+    None = country not set yet (nothing is known, so no statement either way);
+    False = the seller said US; True = any other country.
+    """
     c = domicile_country.strip().upper()
-    return bool(c) and c != "US"
+    if not c:
+        return None
+    return c != "US"
 
 
 def resolve_effective_policy_urls(
@@ -200,9 +213,9 @@ def resolve_effective_policy_urls(
     ret_url = custom_return_url or None
     ship_url = custom_shipping_url or None
     if visible_to_buyers and "RETURN_POLICY" in published_hosted_types:
-        ret_url = f"{root}/{POLICY_SLUG_MAP['RETURN_POLICY']}"
+        ret_url = f"{root}/{POLICY_SLUG_MAP['RETURN_POLICY']}/"
     if visible_to_buyers and "SHIPPING_POLICY" in published_hosted_types:
-        ship_url = f"{root}/{POLICY_SLUG_MAP['SHIPPING_POLICY']}"
+        ship_url = f"{root}/{POLICY_SLUG_MAP['SHIPPING_POLICY']}/"
     return ret_url, ship_url
 
 

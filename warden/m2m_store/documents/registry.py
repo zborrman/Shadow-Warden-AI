@@ -101,7 +101,7 @@ def _policy_row(r: sqlite3.Row | None, ptype: eng.PublicPolicyType, slug: str) -
         "policy_type": ptype, "policy_slug": eng.POLICY_SLUG_MAP[ptype],
         "published": bool(r and r["published"]), "body_markdown": r["body_markdown"] if r else "",
         "updated_at": r["updated_at"] if r else "",
-        "public_url": f"{ai_feeds.origin()}/s/{slug}/policies/{eng.POLICY_SLUG_MAP[ptype]}",
+        "public_url": f"{ai_feeds.origin()}/s/{slug}/policies/{eng.POLICY_SLUG_MAP[ptype]}/",
     }
 
 
@@ -292,12 +292,19 @@ def add_private(store_id: str, tenant_id: str, body: eng.PrivateDocumentRegister
             "INSERT INTO m2m_store_private_documents(id, tenant_id, store_id, category, document_label,"
             " issuer_name, file_sha256, issued_at, expires_at, linked_trademark_serial, linked_product_id,"
             " created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE"
-            " (SELECT COUNT(*) FROM m2m_store_private_documents WHERE tenant_id=? AND store_id=?) < ?",
+            " EXISTS (SELECT 1 FROM m2m_stores WHERE id=? AND tenant_id=? AND deleted_at='')"
+            " AND (SELECT COUNT(*) FROM m2m_store_private_documents WHERE tenant_id=? AND store_id=?) < ?",
             (did, tenant_id, store_id, body.category, body.document_label, body.issuer_name, body.file_sha256,
              body.issued_at.isoformat(), body.expires_at.isoformat() if body.expires_at else "",
              body.linked_trademark_serial or "", body.linked_product_id or "", _now(),
-             tenant_id, store_id, MAX_PRIVATE_DOCS))
+             store_id, tenant_id, tenant_id, store_id, MAX_PRIVATE_DOCS))
         if cur.rowcount != 1:
+            # One statement checks the store is still live and the cap: a closure that ran
+            # between get_store() above and here must not leave a record behind.
+            alive = con.execute("SELECT 1 FROM m2m_stores WHERE id=? AND tenant_id=? AND deleted_at=''",
+                                (store_id, tenant_id)).fetchone()
+            if alive is None:
+                raise sf.StoreNotFoundError("store")
             raise DocumentLimitError(f"A store can hold {MAX_PRIVATE_DOCS} evidence records")
         r = con.execute("SELECT * FROM m2m_store_private_documents WHERE id=?", (did,)).fetchone()
     return _doc_view(r, today or datetime.now(UTC).date())

@@ -41,7 +41,7 @@ const MAX_HASH_BYTES = 200 * 1024 * 1024
 /** SHA-256 of a file, computed here. The bytes are read into memory and never leave the page. */
 async function sha256Hex(file: File): Promise<string> {
   if (!globalThis.crypto?.subtle) throw new Error('This browser cannot hash files here (it needs a secure https page).')
-  if (file.size > MAX_HASH_BYTES) throw new Error('That file is over 200 MB. Hash it on your computer and paste the digest instead.')
+  if (file.size > MAX_HASH_BYTES) throw new Error('That file is over 200 MB, the most this page can fingerprint. Choose a smaller file.')
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
 }
@@ -49,18 +49,31 @@ async function sha256Hex(file: File): Promise<string> {
 export function DocumentsTab({ store }: { store: Store }) {
   const { t } = useUi()
   const [sub, setSub] = useState<'policies' | 'vault'>('policies')
+  const tabs = [['policies', 'Public Storefront Policies'], ['vault', 'Compliance & Evidence Vault (SHA-256)']] as const
+  const move = (e: React.KeyboardEvent, i: number) => {
+    const next = e.key === 'ArrowRight' ? (i + 1) % tabs.length : e.key === 'ArrowLeft' ? (i + tabs.length - 1) % tabs.length
+      : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1
+    if (next < 0) return
+    e.preventDefault()
+    setSub(tabs[next][0])
+    document.getElementById(`doc-tab-${tabs[next][0]}`)?.focus()
+  }
   return (
     <div className="space-y-4">
       <div role="tablist" aria-label={t('Document sections')} className="flex flex-wrap gap-2">
-        {([['policies', 'Public Storefront Policies'], ['vault', 'Compliance & Evidence Vault (SHA-256)']] as const).map(([id, label]) => (
-          <button key={id} role="tab" aria-selected={sub === id} onClick={() => setSub(id)}
+        {tabs.map(([id, label], i) => (
+          <button key={id} id={`doc-tab-${id}`} role="tab" type="button" aria-selected={sub === id}
+                  aria-controls={`doc-panel-${id}`} tabIndex={sub === id ? 0 : -1}
+                  onClick={() => setSub(id)} onKeyDown={e => move(e, i)}
                   className={clsx('rounded-lg border px-3 py-1.5 text-sm transition-colors',
                     sub === id ? 'border-brand-500 bg-brand-500/10 text-slate-100' : 'border-white/10 text-slate-400 hover:text-slate-200')}>
             {t(label)}
           </button>
         ))}
       </div>
-      {sub === 'policies' ? <Policies store={store} /> : <Vault store={store} />}
+      <div role="tabpanel" id={`doc-panel-${sub}`} aria-labelledby={`doc-tab-${sub}`}>
+        {sub === 'policies' ? <Policies store={store} /> : <Vault store={store} />}
+      </div>
     </div>
   )
 }
@@ -78,7 +91,7 @@ function Policies({ store }: { store: Store }) {
         {t('Each policy you publish gets its own public page. Drafts are starting points, not legal advice: check every line against how you really work.')}
         {!store.active && <span className="text-amber-300"> {t('The store is hidden from buyers, so no policy page is public right now.')}</span>}
       </p>
-      {POLICIES.map(p => <PolicyCard key={p.type + (q.data.find(d => d.policy_type === p.type)?.updated_at ?? '')}
+      {POLICIES.map(p => <PolicyCard key={p.type}
                                      store={store} title={p.title} doc={q.data.find(d => d.policy_type === p.type)!} />)}
     </div>
   )
@@ -89,6 +102,8 @@ function PolicyCard({ store, title, doc }: { store: Store; title: string; doc: P
   const { t } = useUi()
   const [body, setBody] = useState(doc.body_markdown)
   const [published, setPublished] = useState(doc.published)
+  // Stable card: a save moves this baseline to what was sent, so text typed meanwhile is kept (and still unsaved).
+  const [saved, setSaved] = useState({ body: doc.body_markdown, published: doc.published })
   const [p, setP] = useState({ return_window_days: 30, restocking_fee_percent: 0, handling_business_days: 2,
                                transit_business_days_min: 3, transit_business_days_max: 7 })
   const num = (k: keyof typeof p) => (e: React.ChangeEvent<HTMLInputElement>) => setP(s => ({ ...s, [k]: Number(e.target.value) || 0 }))
@@ -99,15 +114,16 @@ function PolicyCard({ store, title, doc }: { store: Store; title: string; doc: P
     onError: e => toast.error(errorMessage(e)),
   })
   const save = useMutation({
-    mutationFn: () => storeApi.putPolicy(store.id, doc.policy_type, { body_markdown: body, published }),
-    onSuccess: r => {
+    mutationFn: (sent: { body_markdown: string; published: boolean }) => storeApi.putPolicy(store.id, doc.policy_type, sent),
+    onSuccess: (r, sent) => {
+      setSaved({ body: sent.body_markdown, published: sent.published })
       qc.invalidateQueries({ queryKey: ['m2m-policies', store.id] })
       qc.invalidateQueries({ queryKey: ['m2m-store-settings', store.id] })
       toast.success(r.published ? t('Saved and published') : t('Saved as a draft'))
     },
     onError: e => toast.error(errorMessage(e)),
   })
-  const dirty = body !== doc.body_markdown || published !== doc.published
+  const dirty = body !== saved.body || published !== saved.published
   const kind = doc.policy_type
   const numInput = (id: string, label: string, k: keyof typeof p, min: number, max: number) => (
     <label key={id} className="block text-xs text-slate-400">{t(label)}
@@ -141,7 +157,7 @@ function PolicyCard({ store, title, doc }: { store: Store; title: string; doc: P
         <CopyField value={doc.public_url} label={t('Public URL')} />
       </Row>
       <PanelActions>
-        <Button type="button" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
+        <Button type="button" disabled={!dirty || save.isPending} onClick={() => save.mutate({ body_markdown: body, published })}>
           {save.isPending ? <Loader2 className="animate-spin" /> : <Save />} {t('Save')}
         </Button>
       </PanelActions>
@@ -160,10 +176,20 @@ function Vault({ store }: { store: Store }) {
   const blank = { category: 'SUPPLIER_INVOICE' as DocCategory, label: '', issuer: '', issued: '', expires: '', serial: '', product: '' }
   const [f, setF] = useState(blank)
 
+  const pickSeq = useRef(0)
   const pick = async (picked: File | undefined) => {
-    if (!picked) return
+    const seq = ++pickSeq.current
+    setFile(null) // the previous fingerprint goes the moment another file is chosen, whatever happens next
+    if (!picked) { setHashing(false); return }
     setHashing(true)
-    try { setFile({ name: picked.name, sha: await sha256Hex(picked) }) } catch (e) { toast.error((e as Error).message) } finally { setHashing(false) }
+    try {
+      const sha = await sha256Hex(picked)
+      if (seq === pickSeq.current) setFile({ name: picked.name, sha })
+    } catch (e) {
+      if (seq === pickSeq.current) toast.error((e as Error).message)
+    } finally {
+      if (seq === pickSeq.current) setHashing(false)
+    }
   }
   const add = useMutation({
     mutationFn: () => storeApi.addPrivateDoc(store.id, {

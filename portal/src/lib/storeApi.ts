@@ -222,7 +222,7 @@ export type AgentMode = 'DETERMINISTIC_ONLY' | 'LLM_ASSISTED'
 export interface StoreSettings {
   store_id: string; store_slug: string; store_name: string; store_description: string
   visible_to_buyers: boolean; ai_feeds_enabled: boolean; default_currency: string; storefront_languages: string[]
-  legal_business_name: string | null; applicant_domicile_country: string; us_counsel_required: boolean
+  legal_business_name: string | null; applicant_domicile_country: string; us_counsel_required: boolean | null
   support_email: string | null; eu_responsible_person: string | null
   agent_mode: AgentMode; daily_llm_budget_usd: number; stock_reservation_ttl_seconds: number
   native_checkout_enabled: boolean

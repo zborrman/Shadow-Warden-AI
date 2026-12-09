@@ -1091,8 +1091,11 @@ async def get_store_settings(store_id: str, auth: AuthResult = OwnerDep):
 async def put_store_settings(store_id: str, body: doc_eng.UnifiedStoreSettingsUpdate,
                              auth: AuthResult = OwnerDep):
     await _owner_quota("store_settings", auth, store_id, STORE_SETTINGS_LIMITS)
-    _screen(body.store_name, body.store_description, body.legal_business_name or "",
-            body.eu_responsible_person or "")
+    _screen(body.store_name, body.legal_business_name or "", body.eu_responsible_person or "")
+    try:
+        doc_eng.reject_injection(body.store_description)  # 2000 chars: the 500-char catalog cap does not fit
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         with _document_errors():
             return await asyncio.to_thread(doc_reg.put_settings, store_id, auth.tenant_id, body)
@@ -1144,7 +1147,8 @@ async def generate_policy_draft(store_id: str, body: PolicyDraftIn, auth: AuthRe
 async def put_store_policy(store_id: str, policy_type: doc_eng.PublicPolicyType, body: PolicyPutIn,
                            auth: AuthResult = OwnerDep):
     await _owner_quota("store_policies", auth, store_id, STORE_POLICY_LIMITS)
-    _screen(body.body_markdown)
+    # No catalog _screen here: it caps at 500 chars and reads "update the" as SQL. put_policy runs
+    # engine.sanitize_policy_body (8000 chars, HTML and control characters out, injection refused).
     try:
         with _document_errors():
             return await asyncio.to_thread(doc_reg.put_policy, store_id, auth.tenant_id, policy_type,

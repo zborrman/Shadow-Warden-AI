@@ -34,7 +34,7 @@ export function SettingsTab({ store, onDeleted }: { store: Store; onDeleted: () 
     <div className="space-y-5">
       {query.isLoading && <p className="text-sm text-slate-400" role="status">{t('Loading…')}</p>}
       {query.isError && <p className="text-sm text-red-300" role="alert">{errorMessage(query.error)}</p>}
-      {query.data && <SettingsForm key={JSON.stringify(query.data)} store={store} settings={query.data} />}
+      {query.data && <SettingsForm key={store.id} store={store} settings={query.data} />}
 
       <Panel title={t('Danger zone')} tone="danger">
         <Row label={t('Delete store')} htmlFor="confirm-slug"
@@ -57,26 +57,33 @@ export function SettingsTab({ store, onDeleted }: { store: Store; onDeleted: () 
 function SettingsForm({ store, settings }: { store: Store; settings: StoreSettings }) {
   const qc = useQueryClient()
   const { t } = useUi()
-  const initial = toForm(settings)
-  const [f, setF] = useState<StoreSettingsUpdate>(initial)
-  const [budget, setBudget] = useState(String(initial.daily_llm_budget_usd))
+  // The form keeps its own state for the life of the editor: a save moves the "saved" baseline to
+  // what was sent, so anything typed while the request was in flight is kept and still counts as unsaved.
+  const [saved, setSaved] = useState<StoreSettingsUpdate>(() => toForm(settings))
+  const [f, setF] = useState<StoreSettingsUpdate>(saved)
+  const [budget, setBudget] = useState(String(saved.daily_llm_budget_usd))
+  const [ttl, setTtl] = useState(String(saved.stock_reservation_ttl_seconds))
   const set = <K extends keyof StoreSettingsUpdate>(k: K, v: StoreSettingsUpdate[K]) => setF(p => ({ ...p, [k]: v }))
   const nullable = (v: string) => (v.trim() ? v : null)
 
   const budgetNum = Number(budget)
   const budgetOk = budget.trim() !== '' && Number.isFinite(budgetNum) && budgetNum >= 0 && budgetNum <= 500
   const country = f.applicant_domicile_country
+  const ttlNum = Number(ttl)
+  const ttlOk = /^\d{1,3}$/.test(ttl.trim()) && ttlNum >= 15 && ttlNum <= 300
   const countryOk = /^([A-Za-z]{2})?$/.test(country)
-  const valid = f.store_name.trim().length >= 2 && budgetOk && countryOk && f.storefront_languages.length > 0
+  const valid = f.store_name.trim().length >= 2 && budgetOk && ttlOk && countryOk && f.storefront_languages.length > 0
   const body: StoreSettingsUpdate = {
     ...f, store_name: f.store_name.trim(), store_description: f.store_description.trim(),
     applicant_domicile_country: country.toUpperCase(), daily_llm_budget_usd: budgetOk ? budgetNum : 0,
+    stock_reservation_ttl_seconds: ttlOk ? ttlNum : saved.stock_reservation_ttl_seconds,
   }
-  const dirty = JSON.stringify(body) !== JSON.stringify(initial)
+  const dirty = JSON.stringify(body) !== JSON.stringify(saved)
 
   const save = useMutation({
-    mutationFn: () => storeApi.putStoreSettings(store.id, body),
-    onSuccess: s => {
+    mutationFn: (sent: StoreSettingsUpdate) => storeApi.putStoreSettings(store.id, sent),
+    onSuccess: (s, sent) => {
+      setSaved(sent)
       qc.setQueryData(['m2m-store-settings', store.id], s)
       qc.invalidateQueries({ queryKey: ['m2m-stores'] })
       qc.invalidateQueries({ queryKey: ['m2m-ai-feeds', store.id] })
@@ -84,10 +91,12 @@ function SettingsForm({ store, settings }: { store: Store; settings: StoreSettin
     },
     onError: e => toast.error(errorMessage(e)),
   })
-  const usCounsel = countryOk && country.length === 2 && country.toUpperCase() !== 'US'
+  // Tri-state, like the server: empty = not said yet (a neutral prompt), US = no reminder, other = reminder.
+  const countrySet = countryOk && country.length === 2
+  const usCounsel = countrySet && country.toUpperCase() !== 'US'
 
   return (
-    <form className="space-y-5" onSubmit={e => { e.preventDefault(); if (valid && dirty) save.mutate() }}>
+    <form className="space-y-5" onSubmit={e => { e.preventDefault(); if (valid && dirty && !save.isPending) save.mutate(body) }}>
       <Panel title={t('General & visibility')}>
         <Row label={t('Name')} help={t('Shown at the top of your storefront.')} htmlFor="store-name">
           <input id="store-name" className="input" value={f.store_name} maxLength={120} required
@@ -130,6 +139,11 @@ function SettingsForm({ store, settings }: { store: Store; settings: StoreSettin
              help={t('Two letters, such as US, IL or DE. Leave empty if you would rather not say.')}>
           <input id="domicile" className="input w-24 uppercase" maxLength={2} value={country} aria-invalid={!countryOk || undefined}
                  onChange={e => set('applicant_domicile_country', e.target.value)} />
+          {!country && (
+            <p className="mt-2 text-xs text-slate-400" role="note">
+              {t('Add your country of domicile to see whether the U.S.-counsel reminder applies. Nothing is assumed while it is empty.')}
+            </p>
+          )}
           {usCounsel && (
             <p className="mt-2 text-xs text-amber-300" role="note">
               {t('37 CFR 2.11(a): an applicant domiciled outside the United States must be represented by a U.S.-licensed attorney before the USPTO. This is a reminder, not legal advice.')}
@@ -160,9 +174,10 @@ function SettingsForm({ store, settings }: { store: Store; settings: StoreSettin
                  onChange={e => setBudget(e.target.value)} />
         </Row>
         <Row label={t('Stock reservation (seconds)')} htmlFor="ttl"
-             help={t('How long a product is held for one buyer once native checkout exists. There is no native checkout today, so this has no effect yet.')}>
-          <input id="ttl" type="number" min={15} max={300} className="input w-32" value={f.stock_reservation_ttl_seconds}
-                 onChange={e => set('stock_reservation_ttl_seconds', Math.min(300, Math.max(15, Number(e.target.value) || 45)))} />
+             help={ttlOk ? t('How long a product is held for one buyer once native checkout exists. There is no native checkout today, so this has no effect yet.') : t('Enter a whole number from 15 to 300.')}>
+          <input id="ttl" inputMode="numeric" className="input w-32" value={ttl} aria-invalid={!ttlOk || undefined}
+                 onChange={e => setTtl(e.target.value)}
+                 onBlur={() => { if (!ttlOk) setTtl(String(Math.min(300, Math.max(15, Math.round(ttlNum) || 45)))) }} />
         </Row>
         <Row label={t('Native checkout')} help={t('Not available. Store orders are requests to you; no payment is taken on the platform.')}>
           <p className="text-sm text-slate-300">{t('Off')}</p>
