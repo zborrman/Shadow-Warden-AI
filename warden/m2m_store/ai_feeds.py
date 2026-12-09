@@ -258,6 +258,8 @@ def _native(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     live = [p for p in get_inventory().list_products(active_only=True)
             if p.store_id == store["id"] and not p.deleted_at]
     items: list[dict[str, Any]] = []
+    from .documents import registry as doc_registry  # late: it imports this module
+    store_return_url = doc_registry.feed_return_policy_url(store["id"])  # once per store, not per product
     for p in live:
         prof = profiles.get(p.id)
         if prof is None or p.available <= 0:
@@ -265,6 +267,7 @@ def _native(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
         images = media.list_images(p.id)
         if not images:
             continue
+        prof = agentic.with_store_return_policy(prof, store["id"], store_return_url)
         ev = agentic.evaluate(p.name, p.description, prof, len(images))
         if ev["tier"] != "READY" or ev["readiness_score"] < agentic.THRESHOLD:
             continue

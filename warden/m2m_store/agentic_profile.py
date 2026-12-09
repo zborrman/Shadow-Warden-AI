@@ -203,6 +203,22 @@ def _check(profile: ProfileIn) -> None:
             raise sf.StoreInvalidError(str(exc)) from exc
 
 
+def with_store_return_policy(profile: ProfileIn, store_id: str, fallback: str | None = None) -> ProfileIn:
+    """A product with no return link of its own is judged on the store's (Task 14), never stored with it.
+
+    A caller that loops over a store's products reads the store link once and passes it as ``fallback``.
+    """
+    if profile.return_policy_url or not store_id:
+        return profile
+    if fallback is None:
+        from .documents import (
+            registry,  # late: registry imports ai_feeds, which imports this module
+        )
+        fallback = registry.feed_return_policy_url(store_id)
+    url = fallback
+    return profile.model_copy(update={"return_policy_url": url}) if url else profile
+
+
 def _photos(product_id: str) -> int:
     from . import media
     return len(media.list_images(product_id))
@@ -211,7 +227,8 @@ def _photos(product_id: str) -> int:
 def put_profile(product_id: str, tenant_id: str, profile: ProfileIn) -> dict[str, Any]:
     product = sf._owned_product(product_id, tenant_id)
     _check(profile)
-    result = evaluate(product.name, product.description, profile, _photos(product_id))
+    result = evaluate(product.name, product.description,
+                      with_store_return_policy(profile, product.store_id), _photos(product_id))
     with _db_lock, _conn() as con:
         con.execute(
             "INSERT INTO m2m_product_agentic(product_id, tenant_id, store_id, data_json, score, tier,"
@@ -231,7 +248,8 @@ def get_profile(product_id: str, tenant_id: str) -> dict[str, Any]:
                           (product_id, tenant_id)).fetchone()
     profile = ProfileIn(**json.loads(row["data_json"])) if row else ProfileIn()
     return {"profile": profile.model_dump(), "saved": row is not None,
-            "evaluation": evaluate(product.name, product.description, profile, _photos(product_id))}
+            "evaluation": evaluate(product.name, product.description,
+                                   with_store_return_policy(profile, product.store_id), _photos(product_id))}
 
 
 def summaries(store_id: str, tenant_id: str) -> dict[str, dict[str, Any]]:
