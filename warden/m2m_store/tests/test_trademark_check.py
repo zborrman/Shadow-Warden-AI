@@ -1,6 +1,7 @@
 """Trademark notice check: rules engine, TSDR client and the owner route."""
 from __future__ import annotations
 
+import json
 from datetime import date
 
 import httpx
@@ -324,7 +325,11 @@ def test_a_check_answers_and_keeps_only_the_outcome(client):
     from warden.m2m_store.inventory import _conn
     with _conn() as con:
         row = dict(con.execute("SELECT * FROM m2m_trademark_checks").fetchone())
-    assert "publication" not in str(row) and "495" not in str(row) and "portal" not in str(row)
+    # Judge the content columns only: id and created_at are random/time-based and can contain "495".
+    content = {k: v for k, v in row.items() if k not in ("id", "created_at")}
+    assert "495" not in json.dumps(content) and "495" not in json.dumps(content.get("flag_codes"))
+    for fragment in ("publication", "portal", "uspto-trademark"):
+        assert fragment not in json.dumps(content, default=str)
 
 
 def test_a_bad_hash_or_serial_is_refused(client):
