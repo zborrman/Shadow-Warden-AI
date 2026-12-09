@@ -7,12 +7,10 @@ either would fail on a store nobody has opened the Documents or Connected sites 
 # ruff: noqa: F811, F401
 from __future__ import annotations
 
-import sqlite3
-
 import pytest
 
 from warden.db import ddl_registry
-from warden.db.connect import close_cached_connections
+from warden.db.connect import close_cached_connections, open_db_readonly, open_persistent_db
 from warden.m2m_store import connected_sites as cs
 from warden.m2m_store.inventory import _get_db_path
 
@@ -36,7 +34,8 @@ def no_slowapi_and_wide_plan_cold(monkeypatch):
 def _make_cold() -> None:
     """Put the file back to what production had before #901 and #902."""
     close_cached_connections()
-    con = sqlite3.connect(_get_db_path())
+    # open_persistent_db applies the schema on open; the tables are dropped after, so the file ends cold.
+    con = open_persistent_db("m2m_store", _get_db_path())
     for table in TASK14_TABLES:
         con.execute(f"DROP TABLE IF EXISTS {table}")
     for table, cols in TASK13_COLUMNS:
@@ -50,7 +49,7 @@ def _make_cold() -> None:
 
 
 def _columns(table: str) -> set[str]:
-    con = sqlite3.connect(_get_db_path())
+    con = open_db_readonly(_get_db_path(), row_factory=False)
     try:
         return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
     finally:
@@ -93,7 +92,7 @@ def test_the_connected_sites_columns_are_added_once_and_a_second_pass_changes_no
 
 
 def _tables() -> list[str]:
-    con = sqlite3.connect(_get_db_path())
+    con = open_db_readonly(_get_db_path(), row_factory=False)
     try:
         return [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
     finally:
