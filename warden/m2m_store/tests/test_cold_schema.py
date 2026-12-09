@@ -1,0 +1,100 @@
+"""A database written before Task 13/14 must answer every public route without an OperationalError.
+
+The schema is applied lazily on a connection (`ddl_registry.ensure_schema`) and the added
+columns of the connected-sites tables by `connected_sites._conn()`. A reader that goes round
+either would fail on a store nobody has opened the Documents or Connected sites tabs for.
+"""
+# ruff: noqa: F811, F401
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from warden.db import ddl_registry
+from warden.db.connect import close_cached_connections
+from warden.m2m_store import connected_sites as cs
+from warden.m2m_store.inventory import _get_db_path
+
+from .test_ai_feeds import API, _enable, _get, _item, _product, _site, _store, client, fresh
+from .test_sales_agent import SESSION
+
+TASK14_TABLES = ("m2m_store_settings", "m2m_store_policy_documents", "m2m_store_private_documents")
+TASK13_COLUMNS = (("m2m_connected_items", ("price_amount", "currency", "in_stock")),
+                  ("m2m_connected_sites", ("default_currency", "currency_confirmed")))
+
+
+@pytest.fixture(autouse=True)
+def no_slowapi_and_wide_plan_cold(monkeypatch):
+    """The per-address slowapi decorator needs Redis; the schema under test does not."""
+    from warden.limiter import limiter
+    monkeypatch.setattr(limiter, "enabled", False)
+    from warden.m2m_store import plans
+    monkeypatch.setattr(plans, "DEFAULT_PLAN", "store_business")
+
+
+def _make_cold() -> None:
+    """Put the file back to what production had before #901 and #902."""
+    close_cached_connections()
+    con = sqlite3.connect(_get_db_path())
+    for table in TASK14_TABLES:
+        con.execute(f"DROP TABLE IF EXISTS {table}")
+    for table, cols in TASK13_COLUMNS:
+        for col in cols:
+            con.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
+    con.execute("DELETE FROM _warden_ddl_applied WHERE module='store_documents'")
+    con.commit()
+    con.close()
+    ddl_registry.reset_memo()
+    close_cached_connections()
+
+
+def _columns(table: str) -> set[str]:
+    con = sqlite3.connect(_get_db_path())
+    try:
+        return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+    finally:
+        con.close()
+
+
+def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
+    sid = _store(client)
+    _product(client, sid)
+    _enable(client, sid)
+    site = _site(sid)
+    _item(site, sid)
+    _make_cold()
+    assert "default_currency" not in _columns("m2m_connected_sites")
+    assert not set(TASK14_TABLES) & set(_tables())
+
+    for kind in ("ucp-profile", "ucp-catalog", "openai-products", "llms-txt"):
+        assert _get(client, "shop-a", kind).status_code == 200, kind
+    assert client.get(f"{API}/storefront/shop-a/policies/returns").status_code == 404   # nothing published
+    chat = client.post(f"{API}/storefront/shop-a/agent/chat", json={"session_id": SESSION, "message": "paint"})
+    assert chat.status_code == 200, chat.text
+    assert client.get(f"{API}/storefront/shop-a").status_code == 200
+    assert client.get(f"{API}/catalog").status_code == 200
+    assert client.get(f"{API}/stores/{sid}/connected-sites").status_code == 200
+
+    # The first connection recreated what was missing; nothing is left half-migrated.
+    assert set(TASK14_TABLES) <= set(_tables())
+    for table, cols in TASK13_COLUMNS:
+        assert set(cols) <= _columns(table)
+
+
+def test_the_connected_sites_columns_are_added_once_and_a_second_pass_changes_nothing(client):
+    sid = _store(client)
+    _site(sid)
+    _make_cold()
+    for _ in range(2):
+        with cs._conn():
+            pass
+    assert {"default_currency", "currency_confirmed"} <= _columns("m2m_connected_sites")
+
+
+def _tables() -> list[str]:
+    con = sqlite3.connect(_get_db_path())
+    try:
+        return [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    finally:
+        con.close()
