@@ -216,6 +216,37 @@ const send = <T,>(method: 'post' | 'put' | 'patch', p: string, body: unknown) =>
   api.request<T>({ method, url: `${BASE}${p}`, data: body }).then(r => r.data)
 const del  = (p: string) => api.delete(`${BASE}${p}`).then(() => undefined)
 
+
+// ── Settings, hosted policies, evidence digests (Task 14) ─────────────────────
+export type AgentMode = 'DETERMINISTIC_ONLY' | 'LLM_ASSISTED'
+export interface StoreSettings {
+  store_id: string; store_slug: string; store_name: string; store_description: string
+  visible_to_buyers: boolean; ai_feeds_enabled: boolean; default_currency: string; storefront_languages: string[]
+  legal_business_name: string | null; applicant_domicile_country: string; us_counsel_required: boolean
+  support_email: string | null; eu_responsible_person: string | null
+  agent_mode: AgentMode; daily_llm_budget_usd: number; stock_reservation_ttl_seconds: number
+  native_checkout_enabled: boolean
+  custom_return_policy_url: string | null; custom_shipping_policy_url: string | null
+  effective_return_policy_url: string | null; effective_shipping_policy_url: string | null
+}
+export type StoreSettingsUpdate = Omit<StoreSettings, 'store_id' | 'store_slug' | 'us_counsel_required'
+  | 'effective_return_policy_url' | 'effective_shipping_policy_url'>
+export type PolicyType = 'RETURN_POLICY' | 'SHIPPING_POLICY' | 'TERMS_OF_SERVICE' | 'PRIVACY_POLICY' | 'GPSR_SAFETY_STATEMENT'
+export interface PolicyDoc { policy_type: PolicyType; policy_slug: string; published: boolean; body_markdown: string; updated_at: string; public_url: string; warnings?: string[] }
+export interface PolicyDraftParams {
+  return_window_days: number; restocking_fee_percent: number; handling_business_days: number
+  transit_business_days_min: number; transit_business_days_max: number
+}
+export type DocCategory = 'SUPPLIER_INVOICE' | 'TRADEMARK_CERTIFICATE' | 'PATENT_FILING' | 'BUSINESS_REGISTRATION' | 'GPSR_COMPLIANCE_DOC'
+export type Freshness = 'VALID' | 'STALE_180D' | 'EXPIRING_SOON' | 'EXPIRED'
+export interface PrivateDoc {
+  id: string; category: DocCategory; document_label: string; issuer_name: string; file_sha256: string
+  issued_at: string; expires_at: string | null; linked_trademark_serial: string | null; linked_product_id: string | null
+  created_at: string; freshness_status: Freshness; age_days: number
+}
+export type PrivateDocIn = Pick<PrivateDoc, 'category' | 'document_label' | 'issuer_name' | 'file_sha256' | 'issued_at'>
+  & { expires_at: string | null; linked_trademark_serial: string | null; linked_product_id: string | null }
+
 export type TmQuery = { id: string; label: string; query: string }
 export type TmQueryPack = { queries: TmQuery[]; warnings: string[]; launcher_url: string; note: string }
 export type TmQueryRequest = {
@@ -408,6 +439,20 @@ export const storeApi = {
   deleteBrandCase: (id: string) => del(`/brand-cases/${id}`),
   /** Counts labels against the plan's monthly allowance before they are drawn (403 plan_limit when over). */
   useLabels: (count: number) => send<{ used: number; limit: number }>('post', '/labels/usage', { count }),
+  storeSettings: (storeId: string) => get<StoreSettings>(`/stores/${storeId}/settings`),
+  putStoreSettings: (storeId: string, body: StoreSettingsUpdate) =>
+    send<StoreSettings>('put', `/stores/${storeId}/settings`, body),
+  policies: (storeId: string) => get<PolicyDoc[]>(`/stores/${storeId}/documents/policies`),
+  policyDraft: (storeId: string, body: PolicyDraftParams & { policy_type: PolicyType }) =>
+    send<{ policy_type: PolicyType; body_markdown: string; note: string }>('post', `/stores/${storeId}/documents/policies/generate-draft`, body),
+  putPolicy: (storeId: string, type: PolicyType, body: { body_markdown: string; published: boolean }) =>
+    send<PolicyDoc>('put', `/stores/${storeId}/documents/policies/${type}`, body),
+  privateDocs: (storeId: string) => get<PrivateDoc[]>(`/stores/${storeId}/documents/private`),
+  addPrivateDoc: (storeId: string, body: PrivateDocIn) =>
+    send<PrivateDoc>('post', `/stores/${storeId}/documents/private`, body),
+  deletePrivateDoc: (storeId: string, id: string) => del(`/stores/${storeId}/documents/private/${id}`),
+  verifyPrivateDoc: (storeId: string, id: string, candidate_sha256: string) =>
+    send<{ matched: boolean; freshness_status: Freshness; age_days: number }>('post', `/stores/${storeId}/documents/private/${id}/verify-hash`, { candidate_sha256 }),
   deleteJournal: (storeId: string, id: string, entryId: string) =>
     del(`/stores/${storeId}/customers/${id}/journal/${entryId}`),
 }

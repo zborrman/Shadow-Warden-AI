@@ -87,6 +87,8 @@ from warden.m2m_store import storefront as sf
 from warden.m2m_store import trademarks as tm
 from warden.m2m_store import widget as widget_mod
 from warden.m2m_store.catalog import get_catalog
+from warden.m2m_store.documents import engine as doc_eng
+from warden.m2m_store.documents import registry as doc_reg
 from warden.m2m_store.inventory import OwnershipError, get_inventory
 from warden.m2m_store.models import (
     STORE_LOCALES,
@@ -1042,6 +1044,171 @@ async def put_brand_settings(store_id: str, body: tm.BrandSettingsIn, auth: Auth
         await asyncio.to_thread(store_quota.enforce, "brand_settings", auth.tenant_id,
                                 store_id, BRAND_SETTINGS_LIMITS)
         return tm.put_brand_settings(store_id, auth.tenant_id, body)
+
+
+# ── Unified settings, hosted policies, private evidence digests (Task 14) ─────
+# Settings and policy writes: 20 a minute per (tenant, store). Registering or checking
+# a digest: 30. The keys carry the tenant, so naming another seller's store cannot spend
+# that seller's allowance. A file never reaches these routes - only its SHA-256.
+
+STORE_SETTINGS_LIMITS = ((60, 20),)
+STORE_POLICY_LIMITS = ((60, 20),)
+PRIVATE_DOC_LIMITS = ((60, 30),)
+POLICY_IP_LIMITS = ((60, 60),)      # per (caller address, store) on the public read
+POLICY_SLUG_LIMITS = ((60, 300),)   # per store, all callers
+_POLICY_CACHE = "public, max-age=300"
+_POLICY_ANON = "anon"
+
+
+@contextmanager
+def _document_errors() -> Iterator[None]:
+    with _store_errors():
+        try:
+            yield
+        except doc_reg.SettingsInvalidError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except doc_reg.DocumentLimitError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+async def _owner_quota(scope: str, auth: AuthResult, store_id: str, limits: tuple[tuple[int, int], ...]) -> None:
+    """404 first for another seller's store, then the allowance (off the loop: Redis is synchronous)."""
+    with _store_errors():
+        sf.get_store(store_id, auth.tenant_id)
+    with _store_errors():
+        await asyncio.to_thread(store_quota.enforce, scope, auth.tenant_id, store_id, limits)
+
+
+@router.get("/stores/{store_id}/settings", response_model=dict)
+async def get_store_settings(store_id: str, auth: AuthResult = OwnerDep):
+    with _document_errors():
+        return doc_reg.get_settings(store_id, auth.tenant_id)
+
+
+@router.put("/stores/{store_id}/settings", response_model=dict)
+async def put_store_settings(store_id: str, body: doc_eng.UnifiedStoreSettingsUpdate,
+                             auth: AuthResult = OwnerDep):
+    await _owner_quota("store_settings", auth, store_id, STORE_SETTINGS_LIMITS)
+    _screen(body.store_name, body.store_description, body.legal_business_name or "",
+            body.eu_responsible_person or "")
+    try:
+        with _document_errors():
+            return await asyncio.to_thread(doc_reg.put_settings, store_id, auth.tenant_id, body)
+    finally:
+        await asyncio.to_thread(ai_feeds.invalidate_store, store_id)
+
+
+@router.get("/stores/{store_id}/documents/policies", response_model=list[dict])
+async def list_store_policies(store_id: str, auth: AuthResult = OwnerDep):
+    with _document_errors():
+        return doc_reg.list_policies(store_id, auth.tenant_id)
+
+
+class PolicyDraftIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy_type: doc_eng.PublicPolicyType
+    return_window_days: int = Field(default=30, ge=0, le=365)
+    restocking_fee_percent: int = Field(default=0, ge=0, le=50)
+    handling_business_days: int = Field(default=2, ge=0, le=30)
+    transit_business_days_min: int = Field(default=3, ge=1, le=60)
+    transit_business_days_max: int = Field(default=7, ge=1, le=90)
+
+
+class PolicyPutIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body_markdown: str = Field(default="", max_length=doc_eng.MAX_POLICY_LEN)
+    published: bool = False
+
+
+@router.post("/stores/{store_id}/documents/policies/generate-draft", response_model=dict)
+async def generate_policy_draft(store_id: str, body: PolicyDraftIn, auth: AuthResult = OwnerDep):
+    """A template filled from what the seller saved. Nothing is stored."""
+    await _owner_quota("store_policies", auth, store_id, STORE_POLICY_LIMITS)
+    with _document_errors():
+        merchant, email = doc_reg.store_contact(store_id, auth.tenant_id)
+        settings = doc_reg.get_settings(store_id, auth.tenant_id)
+        params = doc_eng.PolicyTemplateParams(
+            merchant_name=merchant, support_email=email,
+            eu_responsible_person=settings["eu_responsible_person"], **body.model_dump())
+        return {"policy_type": body.policy_type,
+                "body_markdown": doc_eng.generate_policy_markdown(params),
+                "note": "A starting draft, not legal advice. Check every line against how you really "
+                        "work, and fill each [[…]] gap before you publish."}
+
+
+@router.put("/stores/{store_id}/documents/policies/{policy_type}", response_model=dict)
+async def put_store_policy(store_id: str, policy_type: doc_eng.PublicPolicyType, body: PolicyPutIn,
+                           auth: AuthResult = OwnerDep):
+    await _owner_quota("store_policies", auth, store_id, STORE_POLICY_LIMITS)
+    _screen(body.body_markdown)
+    try:
+        with _document_errors():
+            return await asyncio.to_thread(doc_reg.put_policy, store_id, auth.tenant_id, policy_type,
+                                           body.body_markdown, body.published)
+    finally:
+        await asyncio.to_thread(ai_feeds.invalidate_store, store_id)
+
+
+@router.get("/stores/{store_id}/documents/private", response_model=list[dict])
+async def list_private_documents(store_id: str, auth: AuthResult = OwnerDep):
+    with _document_errors():
+        return doc_reg.list_private(store_id, auth.tenant_id)
+
+
+@router.post("/stores/{store_id}/documents/private", response_model=dict, status_code=201)
+async def add_private_document(store_id: str, body: doc_eng.PrivateDocumentRegisterRequest,
+                               auth: AuthResult = OwnerDep):
+    await _owner_quota("private_docs", auth, store_id, PRIVATE_DOC_LIMITS)
+    with _document_errors():
+        return await asyncio.to_thread(doc_reg.add_private, store_id, auth.tenant_id, body)
+
+
+@router.delete("/stores/{store_id}/documents/private/{doc_id}", status_code=204)
+async def delete_private_document(store_id: str, doc_id: str, auth: AuthResult = OwnerDep):
+    with _document_errors():
+        doc_reg.delete_private(store_id, auth.tenant_id, doc_id)
+
+
+@router.post("/stores/{store_id}/documents/private/{doc_id}/verify-hash", response_model=dict)
+async def verify_private_document(store_id: str, doc_id: str, body: doc_eng.VerifyHashRequest,
+                                  auth: AuthResult = OwnerDep):
+    await _owner_quota("private_docs", auth, store_id, PRIVATE_DOC_LIMITS)
+    with _document_errors():
+        return doc_reg.verify_private(store_id, auth.tenant_id, doc_id, body.candidate_sha256)
+
+
+@router.get("/storefront/{slug}/policies/{policy_slug}", response_class=Response)
+@_limiter.limit(_PUBLIC_READ_LIMIT)
+async def hosted_policy(request: Request, slug: str, policy_slug: str):
+    """A published policy of a store that is visible to buyers; anything else is a plain 404.
+
+    The visibility check is one indexed query and runs before any limiter key or cache is touched,
+    so a made-up slug allocates nothing. No server-side cache: the browser and the edge hold it.
+    """
+    row = await asyncio.to_thread(doc_reg.public_policy, slug, policy_slug)
+    if row is None:
+        raise HTTPException(status_code=404, detail="policy not found")
+    from warden.client_ip import get_client_ip
+    try:
+        await asyncio.to_thread(store_quota.enforce, "policy_ip", get_client_ip(request), slug, POLICY_IP_LIMITS)
+        await asyncio.to_thread(store_quota.enforce, "policy_slug", _POLICY_ANON, slug, POLICY_SLUG_LIMITS)
+    except store_quota.StoreQuotaError as exc:
+        raise HTTPException(status_code=429, detail=str(exc),
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
+    as_json = "application/json" in request.headers.get("accept", "").lower()
+    etag = row["etag"][:-1] + '-json"' if as_json else row["etag"]
+    headers = {"ETag": etag, "Cache-Control": _POLICY_CACHE, "Vary": "Accept",
+               "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'"}
+    if request.headers.get("if-none-match", "").strip() == etag:
+        return Response(status_code=304, headers=headers)
+    if as_json:
+        return JSONResponse({"policy_slug": policy_slug, "body_markdown": row["body"],
+                             "updated_at": row["updated_at"]}, headers=headers)
+    return Response(content=row["body"], media_type="text/plain; charset=utf-8", headers=headers)
 
 
 class TranslateIn(BaseModel):

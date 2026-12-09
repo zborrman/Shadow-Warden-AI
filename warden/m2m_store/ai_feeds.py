@@ -265,6 +265,7 @@ def _native(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
         images = media.list_images(p.id)
         if not images:
             continue
+        prof = agentic.with_store_return_policy(prof, store["id"])
         ev = agentic.evaluate(p.name, p.description, prof, len(images))
         if ev["tier"] != "READY" or ev["readiness_score"] < agentic.THRESHOLD:
             continue
