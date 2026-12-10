@@ -141,13 +141,24 @@ def test_ai_bots_are_counted_with_exact_labels_and_scanners_collapse(client):
                                                               "User-Agent": "curl/8"}).status_code == 304
     assert _val("sw_ai_feed_requests_total", **base, agent_family="other_http", cache_result="304") == before + 1
 
+    # The registry is process-wide: other tests leave their own labels in it (a real
+    # "shop-b" store, for one), so compare this metric's samples before and after.
+    def feed_samples() -> dict[tuple, float]:
+        return {tuple(sorted(s.labels.items())): s.value
+                for m in REGISTRY.collect() if m.name == "sw_ai_feed_requests"
+                for s in m.samples if s.name == "sw_ai_feed_requests_total"}
+
+    unmatched = (("agent_family", "other_http"), ("cache_result", "404"),
+                 ("feed_kind", "llms_txt"), ("store_slug", "_unmatched_"))
+    samples_before = feed_samples()
     for slug in ("wp-admin", ".env", "a" * 60, "shop-b"):
         _get(client, slug, "llms-txt", headers={"User-Agent": "zgrab/0.x"})
-    scanner = _val("sw_ai_feed_requests_total", store_slug="_unmatched_", feed_kind="llms_txt",
-                   agent_family="other_http", cache_result="404")
-    assert scanner >= 4
+    samples_after = feed_samples()
+    assert samples_after[unmatched] == samples_before.get(unmatched, 0.0) + 4
+    changed = {k for k, v in samples_after.items() if samples_before.get(k) != v}
+    assert changed == {unmatched}   # no probed slug and no raw user agent became a label
     text = tel.render_exposition().decode()
-    assert "wp-admin" not in text and ".env" not in text and "shop-b" not in text and "zgrab" not in text
+    assert "zgrab" not in text
 
 
 # 4 ── agent actions, plans, attribution, security events ──────────────────────
