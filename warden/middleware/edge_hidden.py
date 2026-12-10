@@ -29,7 +29,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 EDGE_HEADERS: frozenset[bytes] = frozenset({b"cf-ray", b"cf-connecting-ip"})
 
 #: Paths served to the internal network only.
-DEFAULT_HIDDEN_PATHS: frozenset[str] = frozenset({"/metrics"})
+DEFAULT_HIDDEN_PATHS: frozenset[str] = frozenset({"/metrics", "/internal/metrics"})
 
 _BODY = b'{"detail":"Not Found"}'
 

@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from warden.db.ddl_registry import register
 from warden.observability import Reason, record_failopen
 
-from . import ai_feeds
+from . import ai_feeds, telemetry
 from . import connected_sites as csites
 from .inventory import _conn, _db_lock
 from .store_quota import StoreQuotaError
@@ -604,6 +604,9 @@ def respond(
 ) -> dict[str, Any]:
     """One buyer turn. Closed world: every sentence is built from retrieved catalog rows."""
     clean, injected = sanitize_buyer_query(message)
+    telemetry.agent_action(store.get("slug"), "embed_widget" if source_id else "storefront_chat", "chat_turn")
+    if injected:
+        telemetry.security_event(store.get("slug"), "prompt_injection")
     base: dict[str, Any] = {"session_id": session_id, "recommended_items": [], "comparison": None,
                             "checkout_plan": None}
     if injected or not clean:
@@ -665,6 +668,7 @@ def respond(
 
 def note_plan(store: dict[str, Any], plan: PreparedCheckoutPlan, session_id: str) -> None:
     record_event(store, "handoff" if plan.action_type == "CLIENT_CART_HANDOFF" else "native_quote", session_id)
+    telemetry.checkout_plan(store.get("slug"), plan.action_type)
 
 
 def _secret_for(items: list[SalesCatalogItem], lines: list[CheckoutLineInput]) -> bytes:
@@ -737,7 +741,7 @@ def _tool_result(payload: Any, *, error: bool = False) -> dict[str, Any]:
             "isError": error}
 
 
-def handle_mcp(store: dict[str, Any], body: Any) -> dict[str, Any] | None:
+def handle_mcp(store: dict[str, Any], body: Any, *, channel: str = "mcp_jsonrpc") -> dict[str, Any] | None:
     """One JSON-RPC message. ``None`` means a notification: the HTTP answer is an empty 202."""
     if not isinstance(body, dict) or body.get("jsonrpc") != "2.0" or not isinstance(body.get("method"), str):
         return _rpc_error(body.get("id") if isinstance(body, dict) else None, -32600, "Invalid Request")
@@ -772,9 +776,11 @@ def handle_mcp(store: dict[str, Any], body: Any) -> dict[str, Any] | None:
     record_event(store, "mcp", getattr(parsed, "session_id", ""))
     try:
         if isinstance(parsed, _McpSearch):
+            telemetry.agent_action(store.get("slug"), channel, "search_catalog")
             hits = hybrid_search_catalog(load_catalog(store), CatalogSearchFilter(**parsed.model_dump()))
             result = _tool_result({"results": [h.model_dump() for h in hits]})
         elif isinstance(parsed, _McpCompare):
+            telemetry.agent_action(store.get("slug"), channel, "compare_products")
             result = _tool_result(build_comparison_matrix(load_catalog(store), parsed.product_ids))
         else:
             assert isinstance(parsed, _McpCheckout)

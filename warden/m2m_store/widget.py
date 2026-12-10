@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import connected_sites as csites
+from . import telemetry
 from .inventory import _db_lock
 
 SOURCE_ID_RE = r"^[0-9a-f]{32}$"
@@ -64,7 +65,10 @@ def widget_site(store: dict[str, Any], source_id: str, origin: str | None, refer
         row = con.execute(
             "SELECT id, domain FROM m2m_connected_sites WHERE id=? AND store_id=? AND status='ACTIVE'"
             " AND verified_at IS NOT NULL", (source_id, store["id"])).fetchone()
-    if row is None or not host_matches(row["domain"], request_host(origin, referer)):
+    if row is None:
+        raise WidgetNotFoundError
+    if not host_matches(row["domain"], request_host(origin, referer)):
+        telemetry.security_event(store.get("slug"), "widget_origin_mismatch")
         raise WidgetNotFoundError
     return {"id": row["id"], "domain": row["domain"]}
 

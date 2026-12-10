@@ -77,6 +77,7 @@ from warden.m2m_store import (
     plans,
     sales_agent,
     store_quota,
+    telemetry,
     tm_search,
 )
 from warden.m2m_store import connected_sites as csites
@@ -1193,14 +1194,17 @@ async def hosted_policy(request: Request, slug: str, policy_slug: str):
     The visibility check is one indexed query and runs before any limiter key or cache is touched,
     so a made-up slug allocates nothing. No server-side cache: the browser and the edge hold it.
     """
+    ua = request.headers.get("user-agent", "")
     row = await asyncio.to_thread(doc_reg.public_policy, slug, policy_slug)
     if row is None:
+        telemetry.feed_request(None, "policy", ua, "404")
         raise HTTPException(status_code=404, detail="policy not found")
     from warden.client_ip import get_client_ip
     try:
         await asyncio.to_thread(store_quota.enforce, "policy_ip", get_client_ip(request), slug, POLICY_IP_LIMITS)
         await asyncio.to_thread(store_quota.enforce, "policy_slug", _POLICY_ANON, slug, POLICY_SLUG_LIMITS)
     except store_quota.StoreQuotaError as exc:
+        telemetry.security_event(slug, "rate_limit_429")  # public_policy confirmed the store
         raise HTTPException(status_code=429, detail=str(exc),
                             headers={"Retry-After": str(exc.retry_after)}) from exc
     as_json = "application/json" in request.headers.get("accept", "").lower()
@@ -1208,7 +1212,9 @@ async def hosted_policy(request: Request, slug: str, policy_slug: str):
     headers = {"ETag": etag, "Cache-Control": _POLICY_CACHE, "Vary": "Accept",
                "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'"}
     if request.headers.get("if-none-match", "").strip() == etag:
+        telemetry.feed_request(slug, "policy", ua, "304")
         return Response(status_code=304, headers=headers)
+    telemetry.feed_request(slug, "policy", ua, "miss")  # policies are read from the table: no server cache
     if as_json:
         return JSONResponse({"policy_slug": policy_slug, "body_markdown": row["body"],
                              "updated_at": row["updated_at"]}, headers=headers)
@@ -1589,13 +1595,26 @@ async def put_ai_feeds(store_id: str, body: AiFeedsIn, auth: AuthResult = OwnerD
 def _public_feed(request: Request, slug: str, kind: str) -> Response:
     from warden.client_ip import get_client_ip
 
-    store_quota.enforce("ai_feed_ip", get_client_ip(request), slug, AI_FEED_IP_LIMITS)
-    store_quota.enforce("ai_feed_slug", "public", slug, AI_FEED_SLUG_LIMITS)
-    entry = ai_feeds.render(slug, kind)
-    headers = {"ETag": entry["etag"], "Cache-Control": f"public, max-age={ai_feeds.CACHE_TTL}"}
-    if request.headers.get("if-none-match", "").strip() == entry["etag"]:
-        return Response(status_code=304, headers=headers)
-    return Response(content=entry["body"], media_type=entry["content_type"], headers=headers)
+    ua = request.headers.get("user-agent", "")
+    with telemetry.timed("feeds") as t:
+        try:
+            store_quota.enforce("ai_feed_ip", get_client_ip(request), slug, AI_FEED_IP_LIMITS)
+            store_quota.enforce("ai_feed_slug", "public", slug, AI_FEED_SLUG_LIMITS)
+        except store_quota.StoreQuotaError:
+            telemetry.security_event(None, "rate_limit_429")  # the store is not confirmed yet
+            raise
+        try:
+            entry = ai_feeds.render(slug, kind)
+        except sf.StoreNotFoundError:
+            telemetry.feed_request(None, kind, ua, "404")
+            raise
+        t.store(slug)
+        headers = {"ETag": entry["etag"], "Cache-Control": f"public, max-age={ai_feeds.CACHE_TTL}"}
+        if request.headers.get("if-none-match", "").strip() == entry["etag"]:
+            telemetry.feed_request(slug, kind, ua, "304")
+            return Response(status_code=304, headers=headers)
+        telemetry.feed_request(slug, kind, ua, entry.get("cache", "miss"))
+        return Response(content=entry["body"], media_type=entry["content_type"], headers=headers)
 
 
 @router.get("/storefront/{slug}/ai/{kind}", response_class=Response)
@@ -1662,6 +1681,7 @@ def agent_store(request: Request, slug: str) -> dict[str, Any]:
         store_quota.enforce("agent_ip", get_client_ip(request), slug, sales_agent.AGENT_IP_LIMITS)
         store_quota.enforce("agent_slug", "public", slug, sales_agent.AGENT_SLUG_LIMITS)
     except store_quota.StoreQuotaError as exc:
+        telemetry.security_event(store["slug"], "rate_limit_429")
         raise HTTPException(status_code=429, detail=str(exc),
                             headers={"Retry-After": str(exc.retry_after)}) from exc
     return store
@@ -1690,6 +1710,11 @@ async def _agent_body(request: Request, model: type[Any]) -> Any:
 
 @router.post("/storefront/{slug}/agent/chat", response_model=dict)
 async def storefront_agent_chat(request: Request, slug: str, store: dict[str, Any] = AgentStore):
+    with telemetry.timed("agent_chat", slug):
+        return await _agent_chat(request, slug, store)
+
+
+async def _agent_chat(request: Request, slug: str, store: dict[str, Any]):
     body: AgentChatIn = await _agent_body(request, AgentChatIn)
 
     origin, referer = request.headers.get("origin"), request.headers.get("referer")
@@ -1710,6 +1735,11 @@ async def storefront_agent_chat(request: Request, slug: str, store: dict[str, An
 
 @router.post("/storefront/{slug}/agent/checkout-plan", response_model=dict)
 async def storefront_agent_checkout_plan(request: Request, slug: str, store: dict[str, Any] = AgentStore):
+    with telemetry.timed("agent_chat", slug):
+        return await _agent_checkout_plan(request, slug, store)
+
+
+async def _agent_checkout_plan(request: Request, slug: str, store: dict[str, Any]):
     body: AgentCheckoutIn = await _agent_body(request, AgentCheckoutIn)
     origin = request.headers.get("origin")
     if body.source_id:  # a widget call: this source, on its own domain, and only its own products
@@ -1736,6 +1766,11 @@ async def storefront_agent_checkout_plan(request: Request, slug: str, store: dic
 async def storefront_mcp(request: Request, slug: str, store: dict[str, Any] = AgentStore,
                          source_id: str | None = Query(None, pattern=widget_mod.SOURCE_ID_RE)):
     """Streamable-HTTP MCP, one JSON-RPC message per POST (batching was removed in 2025-06-18)."""
+    with telemetry.timed("widget" if source_id else "mcp", slug):
+        return await _storefront_mcp(request, slug, store, source_id)
+
+
+async def _storefront_mcp(request: Request, slug: str, store: dict[str, Any], source_id: str | None):
     import json as _json
 
     origin = request.headers.get("origin")
@@ -1757,7 +1792,8 @@ async def storefront_mcp(request: Request, slug: str, store: dict[str, Any] = Ag
     except ValueError:
         return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
                             headers=cors)
-    out = await asyncio.to_thread(sales_agent.handle_mcp, store, doc)
+    out = await asyncio.to_thread(sales_agent.handle_mcp, store, doc,
+                                  channel="embed_widget" if source_id else "mcp_jsonrpc")
     if out is None:
         return Response(status_code=202, headers=cors)
     return JSONResponse(out, headers=cors)
@@ -1775,6 +1811,7 @@ def widget_store(request: Request, slug: str) -> dict[str, Any]:
         store_quota.enforce("widget_ip", get_client_ip(request), slug, widget_mod.WIDGET_IP_LIMITS)
         store_quota.enforce("widget_slug", "public", slug, widget_mod.WIDGET_SLUG_LIMITS)
     except store_quota.StoreQuotaError as exc:
+        telemetry.security_event(store["slug"], "rate_limit_429")
         raise HTTPException(status_code=429, detail=str(exc),
                             headers={"Retry-After": str(exc.retry_after)}) from exc
     return store
@@ -1786,6 +1823,11 @@ WidgetStore = Depends(widget_store)
 @router.get("/storefront/{slug}/widget/config.json", response_model=None)
 async def storefront_widget_config(request: Request, slug: str, source_id: str = Query("", max_length=64),
                                    store: dict[str, Any] = WidgetStore):
+    with telemetry.timed("widget", slug):
+        return await _widget_config(request, store, source_id)
+
+
+async def _widget_config(request: Request, store: dict[str, Any], source_id: str):
     origin = request.headers.get("origin")
     try:
         site = await asyncio.to_thread(widget_mod.widget_site, store, source_id, origin,
@@ -1798,6 +1840,11 @@ async def storefront_widget_config(request: Request, slug: str, source_id: str =
 
 @router.get("/storefront/{slug}/widget.js", response_model=None)
 async def storefront_widget_js(slug: str, store: dict[str, Any] = WidgetStore):
+    with telemetry.timed("widget", slug):
+        return _widget_js(store)
+
+
+def _widget_js(store: dict[str, Any]) -> Response:
     try:
         body = widget_mod.script_for(store["slug"])
     except widget_mod.WidgetNotFoundError as exc:
@@ -1808,6 +1855,11 @@ async def storefront_widget_js(slug: str, store: dict[str, Any] = WidgetStore):
 
 @router.post("/storefront/{slug}/agent/attribution/confirm", response_model=dict)
 async def storefront_attribution_confirm(request: Request, slug: str, store: dict[str, Any] = WidgetStore):
+    with telemetry.timed("attribution", slug):
+        return await _attribution_confirm(request, slug, store)
+
+
+async def _attribution_confirm(request: Request, slug: str, store: dict[str, Any]):
     body: AttributionIn = await _agent_body(request, AttributionIn)
     origin = request.headers.get("origin")
 
@@ -1830,6 +1882,8 @@ async def storefront_attribution_confirm(request: Request, slug: str, store: dic
         raise HTTPException(status_code=503, detail="Attribution is not available right now.") from exc
     except ValueError as exc:  # the token or the amount; the code names the reason, never the secret
         raise HTTPException(status_code=422, detail=ai_feeds.plain(str(exc), 60)) from exc
+    if out.get("recorded"):  # a replayed token answers already_recorded and is not a second conversion
+        telemetry.conversion(slug)
     return JSONResponse(out, headers=widget_mod.cors_headers(origin if known else None))
 
 

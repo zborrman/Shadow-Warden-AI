@@ -240,6 +240,21 @@ class Settings:
     tsdr_api_key: str = field(
         default_factory=lambda: _env("TSDR_API_KEY", "")
     )
+    # Shop telemetry (Task 15). The scrape token guards GET /internal/metrics (empty = 503, closed);
+    # the Grafana Live pair is optional (empty URL = no push). None of them is ever logged or returned.
+    metrics_scrape_token: str = field(
+        default_factory=lambda: _env("METRICS_SCRAPE_TOKEN", "")
+    )
+    grafana_live_push_url: str = field(
+        default_factory=lambda: _env("GRAFANA_LIVE_PUSH_URL", "").strip()
+    )
+    grafana_live_token: str = field(
+        default_factory=lambda: _env("GRAFANA_LIVE_TOKEN", "").strip()
+    )
+    # prometheus_client's own multiprocess directory (set in docker-compose for the forked workers).
+    prometheus_multiproc_dir: str = field(
+        default_factory=lambda: _env("PROMETHEUS_MULTIPROC_DIR", "")
+    )
     # Which LLM backend to use for rule evolution: auto | claude | nemotron.
     evolution_engine: str = field(
         default_factory=lambda: _env("EVOLUTION_ENGINE", "auto").lower().strip()
