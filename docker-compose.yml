@@ -862,6 +862,7 @@ services:
       - '--web.enable-lifecycle'
     volumes:
       - ./grafana/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./secrets:/etc/prometheus/secrets:ro
       - prometheus-data:/prometheus
     depends_on:
       warden:
