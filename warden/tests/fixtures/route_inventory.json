@@ -841,6 +841,9 @@
     "WS /ws/monitor/{monitor_id}",
     "WS /ws/stream"
   ],
+  "warden.m2m_store.telemetry": [
+    "GET /internal/metrics"
+  ],
   "warden.marketplace.agent_key_rotation": [
     "GET /marketplace/agents/{agent_id}/key-rotation-status",
     "POST /marketplace/agents/{agent_id}/rotate-key"

@@ -457,7 +457,7 @@ def render(slug: str, kind: str) -> dict[str, Any]:
     store = _store_row(slug)
     hit = _cache_get(slug, kind)
     if hit:
-        return hit
+        return hit | {"cache": "hit"}
     items, _counts = _eligible(store)
     if kind == "llms-txt":
         payload: Any = _render_llms(store, items)
@@ -468,7 +468,7 @@ def render(slug: str, kind: str) -> dict[str, Any]:
         body, ctype = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=1), "application/json"
     entry = {"body": body, "content_type": ctype, "etag": _etag(payload), "built_at": _now_iso()}
     _cache_put(slug, kind, entry)
-    return entry
+    return entry | {"cache": "miss"}
 
 
 def status(store: dict[str, Any], tenant_id: str) -> dict[str, Any]:

@@ -72,6 +72,7 @@ from warden.brain.semantic import SemanticGuard as BrainSemanticGuard
 from warden.config import settings
 from warden.data_policy import DataPolicyEngine
 from warden.gateway_state import gateway_state
+from warden.m2m_store.telemetry import internal_metrics as _internal_metrics
 from warden.middleware.edge_hidden import EdgeHiddenPathsMiddleware
 from warden.mtls import MTLSMiddleware
 from warden.offline import is_offline as _is_offline
@@ -1570,6 +1571,10 @@ register_router_safe(app, _RouterSpec("warden.m2m_store.api", label="M2M Commerc
 register_router_safe(app, _RouterSpec("warden.tax.api", label="Tax & Compliance mounted at /tax (Phase 3)"))
 
 register_router_safe(app, _RouterSpec("warden.api.fido_auth", label="FIDO2 Passkey auth mounted at /auth/fido (Phase 4)"))
+
+# Shop telemetry for Prometheus (Task 15). Bearer METRICS_SCRAPE_TOKEN only; the edge never serves it
+# (EdgeHiddenPathsMiddleware), and it carries no tenant data, only bounded counters per store slug.
+app.add_api_route("/internal/metrics", _internal_metrics, methods=["GET"], include_in_schema=False)
 
 try:
     from warden.marketplace.api import agent_discovery_alias

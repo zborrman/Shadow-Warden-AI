@@ -1,0 +1,21 @@
+# Example scrape job for the shop telemetry (Task 15). Merge into grafana/prometheus.yml on the host
+# that holds the token; this file is not mounted by docker-compose.
+#
+#   1. Put a long random value in METRICS_SCRAPE_TOKEN in /opt/shadow-warden/.env (the gateway reads it;
+#      empty = the endpoint answers 503 and nothing is exposed).
+#   2. Write the same value, alone on one line, to /opt/shadow-warden/secrets/metrics_scrape_token
+#      (mode 0600) and mount it read-only into the prometheus service at /etc/prometheus/secrets/.
+#   3. Add the job below, then: curl -X POST http://127.0.0.1:9090/-/reload (lifecycle is enabled).
+#
+# The gateway listens on 8001 inside the compose network. /internal/metrics is hidden from anything
+# that came through Cloudflare (CF-Ray / CF-Connecting-IP), so it is reachable only from this network.
+scrape_configs:
+  - job_name: warden-shop
+    metrics_path: /internal/metrics
+    scrape_interval: 5s
+    scrape_timeout: 4s
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/metrics_scrape_token
+    static_configs:
+      - targets: ["warden:8001"]

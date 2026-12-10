@@ -29,6 +29,7 @@ import time
 
 import httpx
 
+from warden.m2m_store import telemetry
 from warden.m2m_store.store_quota import BoundedMap
 from warden.observability import Reason, record_failopen
 
@@ -296,6 +297,7 @@ def lookup(serial: str, client: httpx.Client | None = None, *, store_id: str = "
 
     cached = _cache_get(serial)
     if cached is not None:
+        telemetry.tsdr_cached(cached)
         return cached
 
     if not _acquire(serial):
@@ -304,14 +306,21 @@ def lookup(serial: str, client: httpx.Client | None = None, *, store_id: str = "
             time.sleep(0.25)
             cached = _cache_get(serial)
             if cached is not None:
+                telemetry.tsdr_cached(cached)
                 return cached
         return {"status": "unavailable", "detail": "TSDR lookup busy, try again",
                 "cache_source": "TSDR_LIVE"}
     try:
         if store_id:
             from warden.m2m_store import store_quota
-            store_quota.enforce("tsdr", tenant_id, store_id, STORE_LIMITS)
+            try:
+                store_quota.enforce("tsdr", tenant_id, store_id, STORE_LIMITS)
+            except store_quota.StoreQuotaError:
+                telemetry.tsdr_lookup("rate_limited")
+                raise
         result = _fetch(serial, client)
+        if result["status"] in ("found", "not_found"):
+            telemetry.tsdr_lookup("live_200")
         if result["status"] == "found":
             _cache_put(serial, result, CACHE_TTL_S)
         elif result["status"] == "not_found":

@@ -134,6 +134,11 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       # USPTO TSDR key for the store trademark notice check; empty = no TSDR lookup.
       - TSDR_API_KEY=${TSDR_API_KEY:-}
+      # Shop telemetry (Task 15). Empty token = GET /internal/metrics answers 503 (closed).
+      - METRICS_SCRAPE_TOKEN=${METRICS_SCRAPE_TOKEN:-}
+      # Optional Grafana Live push of event counts; empty = off.
+      - GRAFANA_LIVE_PUSH_URL=${GRAFANA_LIVE_PUSH_URL:-}
+      - GRAFANA_LIVE_TOKEN=${GRAFANA_LIVE_TOKEN:-}
       - DYNAMIC_RULES_PATH=/warden/data/dynamic_rules.json
       - WARDEN_API_KEY=${WARDEN_API_KEY:-}
       # Basic auth for /docs, /redoc, /openapi.json. It sat in .env for months and

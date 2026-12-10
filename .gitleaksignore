@@ -126,3 +126,5 @@ df83967139865f629861635a812adb8b93449430:warden/tests/test_mcp_paid_tools_not_an
 c63a3df23c5965a5c1121076e07ac6a83b801ff3:site/src/layouts/BaseLayout.astro:generic-api-key:566
 # PR #814: the baseline comment quoted the storage-key line above verbatim.
 33e73ada771aec33494d82c6bac4de799a1ba786:warden/tests/test_secret_scan_baseline.py:generic-api-key:50
+# PR #905: a dummy scrape token in a test (no real credential); replaced by secrets.token_hex() in the next commit.
+c78c417cb850d96763e2db018468617be447d3cb:warden/m2m_store/tests/test_shop_telemetry.py:generic-api-key:19
