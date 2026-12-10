@@ -379,6 +379,7 @@ def _compute_gauges() -> dict[str, Any]:
         try:
             _items, counts = ai_feeds._eligible(dict(r))
         except Exception:
+            log.debug("shop gauges: store skipped", exc_info=True)
             continue
         eligible[(slug, "native")] = int(counts.get("eligible_native", 0))
         eligible[(slug, "connected_site")] = int(counts.get("eligible_external", 0))

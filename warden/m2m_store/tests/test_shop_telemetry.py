@@ -2,6 +2,7 @@
 # ruff: noqa: F811, F401
 from __future__ import annotations
 
+import secrets
 import time
 
 import pytest
@@ -16,7 +17,7 @@ from .test_ai_feeds import _enable, _get, _product, _site, _store
 from .test_sales_agent import API, SESSION, _chat, _ext_item, _plan, client, fresh
 from .test_widget_attribution import DOMAIN, _attr_setup, _confirm, _hex_site, _token
 
-TOKEN = "scrape-secret-0123456789"
+TOKEN = secrets.token_hex(16)  # made per run: no literal credential in the file
 
 
 def _val(metric: str, **labels: str) -> float:
