@@ -13,6 +13,21 @@ scrape_configs:
       - targets: ["warden:8001"]
     metrics_path: /metrics
 
+  # ── Agentic shop telemetry (Task 15) ──────────────────────────────────────
+  # Bearer token is read from ./secrets/metrics_scrape_token (outside git, mode 0600,
+  # readable by UID 65534), mounted at /etc/prometheus/secrets. Same value as
+  # METRICS_SCRAPE_TOKEN in the server .env. Missing file = this target reads as down;
+  # the rest of the stack is unaffected.
+  - job_name: "warden-shop"
+    metrics_path: /internal/metrics
+    scrape_interval: 5s
+    scrape_timeout: 4s
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/metrics_scrape_token
+    static_configs:
+      - targets: ["warden:8001"]
+
   # ── Node Exporter (host CPU / RAM / disk / network) ───────────────────────
   - job_name: "node"
     static_configs:

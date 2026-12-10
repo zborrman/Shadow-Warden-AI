@@ -145,3 +145,6 @@ mutmut-stats.json
 gitleaks-history.sarif
 gl-*.json
 site/i18n/missing.json
+
+# Server-side secret files (Prometheus scrape token); never committed
+/secrets/
