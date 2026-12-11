@@ -109,7 +109,7 @@ def test_the_setup_session_is_not_a_session(make):
 
 def test_a_totp_pending_token_is_not_a_session_either(make):
     c, _ = make()
-    pending = pr._issue_totp_session("u-1")
+    pending = pr._issue_totp_session("u-1", "hash")
     r = c.get("/portal/auth/totp/status", headers={"Authorization": f"Bearer {pending}"})
     assert r.status_code == 401
 
@@ -137,7 +137,7 @@ def test_enrolment_opens_the_session_only_after_a_right_code(make):
 @pytest.mark.parametrize("kind", ["pending", "access"])
 def test_enrolment_takes_only_a_setup_session(make, kind):
     c, _ = make()
-    token = pr._issue_totp_session("u-1") if kind == "pending" else pr._issue_access_token("u-1", "tenant-a", "owner")
+    token = pr._issue_totp_session("u-1", "hash") if kind == "pending" else pr._issue_access_token("u-1", "tenant-a", "owner")
     r = c.post("/portal/auth/totp/enroll/start", json={"setup_session": token})
     assert r.status_code == 401
 

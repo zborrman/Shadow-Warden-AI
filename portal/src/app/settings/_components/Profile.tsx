@@ -15,10 +15,10 @@ interface Me {
   created_at: string | null; last_login_at: string | null
 }
 
-const ALERTS: { key: 'notify_site_quarantine' | 'notify_doc_stale_180d' | 'notify_quota_80pct'; label: string; help: string }[] = [
-  { key: 'notify_site_quarantine', label: 'Connected site quarantine', help: 'A partner site feed was set aside.' },
-  { key: 'notify_doc_stale_180d', label: '180-day document expiry', help: 'A compliance document record is older than 180 days.' },
-  { key: 'notify_quota_80pct', label: '80% quota threshold', help: 'A monthly allowance is mostly used.' },
+const ALERTS: { pref: 'notify_site_quarantine' | 'notify_doc_stale_180d' | 'notify_quota_80pct'; label: string; help: string }[] = [
+  { pref: 'notify_site_quarantine', label: 'Connected site quarantine', help: 'A partner site feed was set aside.' },
+  { pref: 'notify_doc_stale_180d', label: '180-day document expiry', help: 'A compliance document record is older than 180 days.' },
+  { pref: 'notify_quota_80pct', label: '80% quota threshold', help: 'A monthly allowance is mostly used.' },
 ]
 
 function OperationalAlerts() {
@@ -34,9 +34,9 @@ function OperationalAlerts() {
   return (
     <Panel title={t('Operational alerts (in-portal)')}>
       {ALERTS.map(a => (
-        <Row key={a.key} label={t(a.label)} help={t(a.help)}>
-          <Switch checked={p?.[a.key] ?? true} label={t(a.label)}
-                  onChange={v => { if (p) save.mutate({ ...p, [a.key]: v }) }} />
+        <Row key={a.pref} label={t(a.label)} help={t(a.help)}>
+          <Switch checked={p?.[a.pref] ?? true} label={t(a.label)}
+                  onChange={v => { if (p) save.mutate({ ...p, [a.pref]: v }) }} />
         </Row>
       ))}
       <p className="px-5 py-3 text-xs text-slate-500">

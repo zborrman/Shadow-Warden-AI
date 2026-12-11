@@ -73,7 +73,7 @@ export default function LoginPage() {
         <form onSubmit={onCode} className="flex flex-col gap-4">
           {useRecovery ? (
             <label className={labelCls}>{t('Recovery code')}
-              <input value={code} onChange={e => setCode(e.target.value.toUpperCase().slice(0, 11))}
+              <input value={code} onChange={e => setCode(e.target.value.toUpperCase().replace(/\s/g, '').slice(0, 11))}
                      autoComplete="off" spellCheck={false} autoFocus placeholder="XXXXX-XXXXX"
                      className={`${field} min-h-[56px] font-mono text-[20px] tracking-[0.2em] text-center`} />
             </label>

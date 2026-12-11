@@ -34,7 +34,7 @@ export function usePrefs(): [Prefs, (p: Partial<Prefs>) => void] {
   }, [])
   const update = useCallback((p: Partial<Prefs>) => {
     const next = { ...readPrefs(), ...p }
-    localStorage.setItem(KEY, JSON.stringify(next))
+    try { localStorage.setItem(KEY, JSON.stringify(next)) } catch { /* storage full or blocked */ }
     window.dispatchEvent(new Event(EVENT))
   }, [])
   return [prefs, update]

@@ -142,7 +142,8 @@ def test_authenticator_codes_lock_after_five_wrong_guesses(client, monkeypatch):
     c, users = client
     secret = pyotp.random_base32()
     users[_USER["email"]].update(totp_enabled=True, totp_secret=secret)
-    monkeypatch.setattr(pr, "_decode_token", lambda t: {"type": "totp_pending", "sub": "u-1"})
+    mark = pr._password_mark(users[_USER["email"]]["password_hash"])
+    monkeypatch.setattr(pr, "_decode_token", lambda t: {"type": "totp_pending", "sub": "u-1", "pwm": mark})
     good = pyotp.TOTP(secret).now()
     bad = f"{(int(good) + 500_000) % 1_000_000:06d}"
 

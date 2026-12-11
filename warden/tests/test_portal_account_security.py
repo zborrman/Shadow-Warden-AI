@@ -189,7 +189,7 @@ def test_regenerating_needs_the_password_and_the_authenticator(app):
     auth = _sign_in(c)
     url = "/portal/me/2fa/recovery-codes/regenerate"
     assert c.post(url, headers=auth, json={"password": "wrong", "totp_code": "000000"}).status_code == 401
-    assert c.post(url, headers=auth, json={"password": PW, "totp_code": "000000"}).status_code == 401
+    assert c.post(url, headers=auth, json={"password": PW, "totp_code": "abcdef"}).status_code == 401
     assert c.post(url, headers=auth, json={"password": PW}).status_code == 422
     r = c.post(url, headers=auth, json=_stepup())
     assert r.status_code == 200, r.text
@@ -399,3 +399,21 @@ def test_closing_the_account_removes_everything_held_here(app, security_db):
                   "portal_security_audit", "portal_security_state"):
         assert con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table  # noqa: S608
     con.close()
+
+
+def test_a_half_finished_sign_in_dies_with_the_password():
+    claims = pr._decode_token(pr._issue_totp_session("u-1", "old-hash"))
+    assert pr._password_unchanged(claims, {"password_hash": "old-hash"})
+    assert not pr._password_unchanged(claims, {"password_hash": "new-hash"})
+    assert not pr._password_unchanged({}, {"password_hash": "old-hash"})
+
+
+def test_failed_sign_ins_do_not_push_out_the_real_history():
+    tenant, who = "t-retention", acct.Client()
+    for _ in range(acct.AUDIT_KEEP):
+        acct.record_event(tenant, "u", "auth.login_success", who)
+    for _ in range(acct.AUDIT_KEEP_FAILED + 5):
+        acct.record_event(tenant, "u", "auth.login_failed", who)
+    events = [e["event_type"] for e in acct.list_events(tenant, "u", acct.AUDIT_KEEP + 100)]
+    assert events.count("auth.login_success") == acct.AUDIT_KEEP - acct.AUDIT_KEEP_FAILED
+    assert events.count("auth.login_failed") == acct.AUDIT_KEEP_FAILED

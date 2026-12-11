@@ -55,7 +55,7 @@ export function useStepUp(needsCode: boolean, { allowRecovery = true } = {}) {
                    autoComplete={recovery ? 'off' : 'one-time-code'} inputMode={recovery ? 'text' : 'numeric'}
                    placeholder={recovery ? 'XXXXX-XXXXX' : '123456'}
                    onChange={e => setCode(recovery
-                     ? e.target.value.toUpperCase().slice(0, 11)
+                     ? e.target.value.toUpperCase().replace(/\s/g, '').slice(0, 11)
                      : e.target.value.replace(/[^0-9]/g, '').slice(0, 6))} />
           </label>
           {allowRecovery && (

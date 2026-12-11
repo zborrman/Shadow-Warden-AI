@@ -55,7 +55,9 @@ api.interceptors.response.use(
   async err => {
     const original = err.config
     const url = original.url ?? ''
-    const expired = String(err.response?.data?.detail ?? '').startsWith('Invalid token')
+    const why = String(err.response?.data?.detail ?? '')
+    // A session signed out elsewhere goes through refresh too, which sends the tab to sign-in.
+    const expired = why.startsWith('Invalid token') || why === 'This session was signed out.'
     if (err.response?.status === 401 && !original._retry && !SIGNED_OUT.test(url)
         && (expired || !STEP_UP.test(url))) {
       original._retry = true

@@ -260,8 +260,9 @@ def adopt_legacy_session(user_id: str, tenant_id: str, jti: str, client: Client)
             return None
         con.execute(
             "INSERT OR IGNORE INTO portal_sessions (session_id, user_id, tenant_id, device_label,"
-            " masked_ip, created_at, last_active_at) VALUES (?,?,?,?,?,?,?)",
-            (sid, user_id, tenant_id, client.device_label, client.masked_ip, now, now),
+            " masked_ip, created_at, last_active_at) SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS"
+            " (SELECT 1 FROM portal_security_state WHERE user_id=? AND legacy_revoked_at<>'')",
+            (sid, user_id, tenant_id, client.device_label, client.masked_ip, now, now, user_id),
         )
     return sid if session_active(sid, user_id) else None
 
@@ -374,9 +375,10 @@ def record_event(tenant_id: str, user_id: str, event: SecurityEvent, client: Cli
                 (tenant_id, tenant_id, AUDIT_KEEP_FAILED),
             )
             con.execute(
-                "DELETE FROM portal_security_audit WHERE tenant_id=? AND id NOT IN"
-                " (SELECT id FROM portal_security_audit WHERE tenant_id=? ORDER BY id DESC LIMIT ?)",
-                (tenant_id, tenant_id, AUDIT_KEEP),
+                "DELETE FROM portal_security_audit WHERE tenant_id=? AND event_type<>'auth.login_failed'"
+                " AND id NOT IN (SELECT id FROM portal_security_audit WHERE tenant_id=?"
+                " AND event_type<>'auth.login_failed' ORDER BY id DESC LIMIT ?)",
+                (tenant_id, tenant_id, AUDIT_KEEP - AUDIT_KEEP_FAILED),
             )
     except Exception as exc:  # the action itself must not fail because its record did
         record_failopen("portal_audit", Reason.BACKEND_ERROR, exc)

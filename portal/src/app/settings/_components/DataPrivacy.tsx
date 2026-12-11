@@ -93,6 +93,12 @@ export function DataPrivacy() {
   const unknown = !status.data
   return (
     <div className="space-y-5">
+      {status.isError && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-red-400">
+          {t('Could not load your security settings.')}
+          <button type="button" className="btn-secondary" onClick={() => status.refetch()}>{t('Try again')}</button>
+        </div>
+      )}
       <Panel title={t('Your data')}>
         <Row label={t('Download everything')}
              help={t('Your account and preferences, stores, catalog and AI readiness profiles, connected partner sites, published policies, SHA-256 compliance digest records, and order and attribution history, as one JSON file.')}>

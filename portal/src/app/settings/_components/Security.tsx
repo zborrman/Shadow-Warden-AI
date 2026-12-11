@@ -209,7 +209,7 @@ function NewCodesModal({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Modal title={t('New recovery codes')} onClose={onClose}>
+    <Modal title={t('New recovery codes')} onClose={onClose} busy={make.isPending}>
       {codes ? (
         <>
           <p className="text-sm text-slate-300">
@@ -231,7 +231,7 @@ function NewCodesModal({ onClose }: { onClose: () => void }) {
           {stepUp.fields}
           <Refusal error={make.error} fallback={t('Could not create new codes')} />
           <div className="flex justify-end gap-2">
-            <button type="button" className="btn-secondary" onClick={onClose}>{t('Cancel')}</button>
+            <button type="button" className="btn-secondary" disabled={make.isPending} onClick={onClose}>{t('Cancel')}</button>
             <button type="submit" className="btn-primary" disabled={!stepUp.ready || make.isPending}>{t('Generate')}</button>
           </div>
         </form>
@@ -302,7 +302,7 @@ function Sessions() {
         </div>
       ))}
       <PanelActions>
-        <button type="button" className="btn-secondary" disabled={others.isPending || rows.every(s => s.is_current)}
+        <button type="button" className="btn-secondary" disabled={others.isPending}
                 onClick={() => others.mutate()}>{t('Sign out all other sessions')}</button>
       </PanelActions>
     </Panel>

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import logging
 import os
 import secrets
@@ -54,6 +55,7 @@ from warden.db.connection import get_db
 from warden.db.sql_safety import safe_set_clause
 from warden.limiter import limiter as _limiter
 from warden.m2m_store.closure import export_tenant, purge_tenant
+from warden.observability import Reason, record_failopen
 from warden.secret_keys import InsecureKeyError
 
 log = logging.getLogger("warden.portal")
@@ -143,18 +145,27 @@ def _issue_refresh_token(user_id: str, sid: str = "") -> str:
     return jwt.encode(payload, _JWT_SECRET, algorithm=_JWT_ALGORITHM)
 
 
-def _issue_totp_session(user_id: str) -> str:
+def _password_mark(password_hash: str) -> str:
+    """Names the password a half-finished sign-in proved; a new password changes it."""
+    return hmac.new(_JWT_SECRET.encode(), password_hash.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _password_unchanged(claims: dict, user: dict) -> bool:
+    return hmac.compare_digest(str(claims.get("pwm") or ""), _password_mark(user["password_hash"]))
+
+
+def _issue_totp_session(user_id: str, password_hash: str) -> str:
     """Short-lived (15 min) JWT issued after password OK but TOTP not yet verified."""
     exp = datetime.now(UTC) + timedelta(minutes=15)
-    payload = {"sub": user_id, "type": "totp_pending", "exp": exp}
+    payload = {"sub": user_id, "type": "totp_pending", "pwm": _password_mark(password_hash), "exp": exp}
     return jwt.encode(payload, _JWT_SECRET, algorithm=_JWT_ALGORITHM)
 
 
-def _issue_totp_setup_session(user_id: str) -> str:
+def _issue_totp_setup_session(user_id: str, password_hash: str) -> str:
     """Short-lived (15 min) JWT for an account that must enrol an authenticator
     before it may sign in. It opens /auth/totp/enroll/* and nothing else."""
     exp = datetime.now(UTC) + timedelta(minutes=15)
-    payload = {"sub": user_id, "type": "totp_setup", "exp": exp}
+    payload = {"sub": user_id, "type": "totp_setup", "pwm": _password_mark(password_hash), "exp": exp}
     return jwt.encode(payload, _JWT_SECRET, algorithm=_JWT_ALGORITHM)
 
 
@@ -437,6 +448,18 @@ def _reset_token_hash(token: str) -> str:
 
 # ── Sessions, second factor, step-up ─────────────────────────────────────────
 
+async def _after_password_change(user_id: str, keep: str = "") -> None:
+    """
+    Revoke again: a sign-in with the old password may have finished between the
+    first revocation and the commit. The password is already saved, so a failure
+    here is counted, not reported as a failed change.
+    """
+    try:
+        await asyncio.to_thread(acct.revoke_other_sessions, user_id, keep)
+        await asyncio.to_thread(acct.mark_password_changed, user_id)
+    except Exception as exc:
+        record_failopen("portal_password_change", Reason.BACKEND_ERROR, exc)
+
 _STEP_UP_IP_LIMIT = "10/minute"
 _EXPORT_LIMIT     = "3/hour"
 
@@ -577,9 +600,9 @@ async def login(
     # a setup_session that only opens /auth/totp/enroll/*; no session, no
     # refresh cookie, until the authenticator is confirmed.
     if user.get("totp_enabled"):
-        totp_session = _issue_totp_session(str(user["id"]))
+        totp_session = _issue_totp_session(str(user["id"]), user["password_hash"])
         return {"requires_totp": True, "totp_session": totp_session}
-    return {"requires_totp_setup": True, "setup_session": _issue_totp_setup_session(str(user["id"]))}
+    return {"requires_totp_setup": True, "setup_session": _issue_totp_setup_session(str(user["id"]), user["password_hash"])}
 
 
 @router.post("/auth/totp/complete")
@@ -600,6 +623,8 @@ async def totp_complete(
     user = await _get_user_by_id(db, claims["sub"])
     if not user or not user.get("totp_enabled") or not user.get("totp_secret"):
         raise HTTPException(status_code=401, detail="TOTP not configured for this account.")
+    if not _password_unchanged(claims, user):
+        raise HTTPException(status_code=401, detail="TOTP session expired or invalid.")
 
     if _account_locked("totp", str(user["id"]), _TOTP_FAILURES):
         raise _locked_out()
@@ -626,7 +651,7 @@ async def _setup_user(db: AsyncSession, setup_session: str) -> dict:
     if claims.get("type") != "totp_setup":
         raise HTTPException(status_code=401, detail="Invalid session token type.")
     user = await _get_user_by_id(db, claims["sub"])
-    if not user:
+    if not user or not _password_unchanged(claims, user):
         raise HTTPException(status_code=401, detail="Setup session expired. Sign in again.")
     if user.get("totp_enabled"):
         raise HTTPException(status_code=409, detail="Two-step sign-in is already on. Sign in again.")
@@ -744,12 +769,12 @@ async def totp_disable(
         raise HTTPException(status_code=400, detail="TOTP is not enabled.")
     await _step_up(request, row, body.password, body.totp_code, body.recovery_code)
 
-    await asyncio.to_thread(acct.delete_recovery_codes, user.user_id)
     await db.execute(
         text("UPDATE warden_core.portal_users SET totp_secret=NULL, totp_enabled=FALSE WHERE id=:id"),
         {"id": user.user_id},
     )
     await db.commit()
+    await asyncio.to_thread(acct.delete_recovery_codes, user.user_id)
     log.info("portal: TOTP disabled for user %s", user.user_id)
     await _record(request, user.tenant_id, user.user_id, "auth.2fa_disabled")
     return {"totp_enabled": False}
@@ -891,7 +916,7 @@ async def reset_password(
         {"pw": pw_hash, "id": str(user["id"])},
     )
     await db.commit()
-    await asyncio.to_thread(acct.mark_password_changed, str(user["id"]))
+    await _after_password_change(str(user["id"]))
     await _record(request, str(user.get("tenant_id") or ""), str(user["id"]), "auth.password_changed")
     return {"detail": "Password reset successfully."}
 
@@ -967,7 +992,7 @@ async def change_password(
         {"pw": pw_hash, "id": me.user_id},
     )
     await db.commit()
-    await asyncio.to_thread(acct.mark_password_changed, me.user_id)
+    await _after_password_change(me.user_id, me.session_id)
     await _record(request, me.tenant_id, me.user_id, "auth.password_changed")
     return {"detail": "Password changed.", "sessions_revoked": revoked}
 
