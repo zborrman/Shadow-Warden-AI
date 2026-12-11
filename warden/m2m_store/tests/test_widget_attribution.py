@@ -532,3 +532,21 @@ def test_shopify_stock_is_the_first_variants_even_without_a_currency(client, mon
                                       {"id": 2, "available": True, "price": "6.00"}]}]}
     item = cs.parse_shopify_json(json.dumps(doc).encode(), DOMAIN)[0]
     assert item["in_stock"] is False and item["price_amount"] is None
+
+
+# 5 ── Task 16B: the 30-day totals are written by the real paths ───────────────
+
+def test_chat_handoff_and_conversion_reach_the_30_day_totals(client):
+    from warden.m2m_store import scoped_keys_and_billing as scoped
+
+    sid, src = _attr_setup(client)
+    before = scoped.activity_30d("tenant-a")
+    assert client.post(f"{API}/storefront/shop-a/agent/chat",
+                       json={"session_id": SESSION, "message": "lamp"}).status_code == 200
+    plan = client.post(f"{API}/storefront/shop-a/agent/checkout-plan",
+                       json={"session_id": SESSION, "items": [{"product_id": f"{src}:1", "quantity": 1}]})
+    assert plan.status_code == 200 and plan.json()["action_type"] == "CLIENT_CART_HANDOFF"
+    assert _confirm(client, _token(sid)).json()["recorded"] is True
+    after = scoped.activity_30d("tenant-a")
+    assert {k: after[k] - before[k] for k in after} == {
+        "agent_searches": 1, "signed_handoffs": 1, "confirmed_conversions": 1}

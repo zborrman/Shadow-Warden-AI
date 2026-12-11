@@ -84,6 +84,7 @@ from warden.m2m_store import connected_sites as csites
 from warden.m2m_store import customers as cust
 from warden.m2m_store import gtin as gtin_mod
 from warden.m2m_store import order_requests as orq
+from warden.m2m_store import scoped_keys_and_billing as scoped
 from warden.m2m_store import storefront as sf
 from warden.m2m_store import trademarks as tm
 from warden.m2m_store import widget as widget_mod
@@ -155,10 +156,27 @@ async def require_store_owner(
     # portal server's shared one. A session that is present but unusable is 401.
     if request.headers.get("Authorization", "").strip():
         raise HTTPException(status_code=401, detail="Malformed Authorization header")
-    return require_api_key(request.headers.get("X-API-Key"))
+    key = request.headers.get("X-API-Key")
+    # A scoped key is decided here and only here: it never falls through to the
+    # gateway guard, which in dev mode would accept any string as "default".
+    if key and scoped.looks_scoped(key):
+        tenant = await asyncio.to_thread(scoped.authorize_store_request, request, key)
+        return AuthResult(api_key="", tenant_id=tenant)
+    return require_api_key(key)
 
 
 OwnerDep = Depends(require_store_owner)
+
+
+async def require_portal_session(
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> Any:
+    """A signed-in person. An API key, whatever its scopes, never reaches billing."""
+    if creds is None:
+        raise HTTPException(status_code=401, detail="Authorization header required.")
+    from warden.portal_router import require_portal_user
+
+    return await require_portal_user(creds)
 
 
 def _require_admin(
@@ -1894,3 +1912,21 @@ async def agent_sales_summary(store_id: str, auth: AuthResult = OwnerDep):
         return sales_agent.summary(store_id, auth.tenant_id) | attribution.summary(store_id, auth.tenant_id)
     with _store_errors():
         return await asyncio.to_thread(_go)
+
+
+# ── Plan, usage and billing details (Task 16B) ───────────────────────────────
+
+@router.get("/billing/summary", response_model=dict, summary="Plan, usage meters and billing details")
+async def get_billing_summary(user: Any = Depends(require_portal_session)):
+    return await asyncio.to_thread(scoped.billing_summary, user.tenant_id)
+
+
+@router.put("/billing/tax-profile", response_model=dict, summary="Save the billing and tax details")
+async def put_tax_profile(body: scoped.BillingTaxProfileUpdate,
+                          user: Any = Depends(require_portal_session)):
+    if user.role not in _WRITER_ROLES:
+        raise HTTPException(status_code=403, detail="Billing details need an owner or admin")
+    with _store_errors():
+        store_quota.enforce("tax-profile", user.tenant_id, "-", ((60, 20),))
+    return await asyncio.to_thread(scoped.save_profile, user.tenant_id, body)
+

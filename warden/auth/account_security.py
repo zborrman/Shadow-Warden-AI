@@ -91,7 +91,22 @@ CREATE TABLE IF NOT EXISTS portal_security_state (
 @contextmanager
 def _conn() -> Iterator[sqlite3.Connection]:
     with open_db(_DB_KEY, data_path("warden_portal_security.db", "PORTAL_SECURITY_DB_PATH")) as con:
+        _add_key_prefix_column(con)
         yield con
+
+
+def _add_key_prefix_column(con: sqlite3.Connection) -> None:
+    """ALTER is not idempotent, so it cannot sit in the registered DDL."""
+    def present() -> bool:
+        return any(r[1] == "key_prefix" for r in con.execute("PRAGMA table_info(portal_security_audit)"))
+
+    if present():
+        return
+    try:
+        con.execute("ALTER TABLE portal_security_audit ADD COLUMN key_prefix TEXT NOT NULL DEFAULT ''")
+    except sqlite3.OperationalError:
+        if not present():  # anything but another worker having added it first
+            raise
 
 
 def _now() -> str:
@@ -349,7 +364,7 @@ SecurityEvent = Literal[
     "auth.2fa_enabled", "auth.2fa_disabled", "auth.recovery_codes_regenerated",
     "auth.recovery_code_used", "auth.session_revoked", "auth.other_sessions_revoked",
     "account.export_downloaded",
-    "apikey.created", "apikey.revoked",
+    "apikey.created", "apikey.rolled", "apikey.revoked",
 ]
 _EVENTS = frozenset(get_args(SecurityEvent))
 AUDIT_KEEP = 200
@@ -358,15 +373,17 @@ AUDIT_KEEP = 200
 AUDIT_KEEP_FAILED = 50
 
 
-def record_event(tenant_id: str, user_id: str, event: SecurityEvent, client: Client) -> None:
+def record_event(
+    tenant_id: str, user_id: str, event: SecurityEvent, client: Client, key_prefix: str = ""
+) -> None:
     if event not in _EVENTS:
         raise ValueError(f"unknown security event: {event}")
     try:
         with _conn() as con:
             con.execute(
                 "INSERT INTO portal_security_audit (tenant_id, user_id, event_type, device_label,"
-                " masked_ip, created_at) VALUES (?,?,?,?,?,?)",
-                (tenant_id, user_id, event, client.device_label, client.masked_ip, _now()),
+                " masked_ip, created_at, key_prefix) VALUES (?,?,?,?,?,?,?)",
+                (tenant_id, user_id, event, client.device_label, client.masked_ip, _now(), key_prefix),
             )
             con.execute(
                 "DELETE FROM portal_security_audit WHERE tenant_id=? AND event_type='auth.login_failed'"
@@ -387,7 +404,8 @@ def record_event(tenant_id: str, user_id: str, event: SecurityEvent, client: Cli
 def list_events(tenant_id: str, user_id: str, limit: int = 25) -> list[dict[str, Any]]:
     with _conn() as con:
         rows = con.execute(
-            "SELECT event_type, device_label, masked_ip, created_at FROM portal_security_audit"
+            "SELECT event_type, device_label, masked_ip, created_at, key_prefix"
+            " FROM portal_security_audit"
             " WHERE tenant_id=? AND user_id=? ORDER BY id DESC LIMIT ?",
             (tenant_id, user_id, limit),
         ).fetchall()

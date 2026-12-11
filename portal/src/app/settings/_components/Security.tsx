@@ -322,6 +322,7 @@ const EVENTS: Record<string, string> = {
   'auth.other_sessions_revoked': 'All other sessions signed out',
   'account.export_downloaded': 'Account data downloaded',
   'apikey.created': 'API key created',
+  'apikey.rolled': 'API key rolled',
   'apikey.revoked': 'API key revoked',
 }
 

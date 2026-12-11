@@ -43,6 +43,7 @@ from warden.observability import Reason, record_failopen
 from . import ai_feeds, telemetry
 from . import connected_sites as csites
 from .inventory import _conn, _db_lock
+from .scoped_keys_and_billing import count_activity
 from .store_quota import StoreQuotaError
 
 log = logging.getLogger("warden.m2m_store.sales_agent")
@@ -534,6 +535,7 @@ def record_event(store: dict[str, Any], kind: str, session_id: str = "") -> None
             con.execute("INSERT INTO m2m_agent_events(store_id, tenant_id, kind, session, ts)"
                         " VALUES(?,?,?,?,?)",
                         (store["id"], store["tenant_id"], kind, _digest(store["id"], session_id.lower()), now))
+            count_activity(con, store["tenant_id"], kind)
             if now % 50 == 0:
                 con.execute("DELETE FROM m2m_agent_events WHERE ts < ?", (now - EVENT_KEEP_SECONDS,))
     except Exception:  # counters are telemetry: they never stop an answer

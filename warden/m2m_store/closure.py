@@ -31,6 +31,7 @@ from . import ai_feeds, attribution, sales_agent
 from . import connected_sites as csites
 from . import customers as cust
 from . import order_requests as orq
+from . import scoped_keys_and_billing as scoped
 from . import storefront as sf
 from . import trademarks as tm
 from .documents import registry as doc_reg
@@ -80,7 +81,8 @@ def export_tenant(tenant_id: str) -> dict[str, Any]:
         | sales_agent.export_store(sid, tenant_id)
         | attribution.export_store(sid, tenant_id)
         | doc_reg.export_store(sid, tenant_id))
-    return {"tenant_id": tenant_id, "exported_at": _now(), "stores": stores}
+    return {"tenant_id": tenant_id, "exported_at": _now(), "stores": stores,
+            **scoped.export_tenant(tenant_id)}
 
 
 def purge_tenant(tenant_id: str) -> dict[str, int]:
@@ -114,7 +116,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
 
         for kind, sql in (_BY_TENANT | tm.PURGE_SQL | agentic.PURGE_SQL | csites.PURGE_SQL | ai_feeds.PURGE_SQL
                      | sales_agent.PURGE_SQL | attribution.PURGE_SQL
-                     | doc_reg.PURGE_SQL).items():
+                     | doc_reg.PURGE_SQL | scoped.PURGE_SQL).items():
             removed[kind] = con.execute(sql, (tenant_id,)).rowcount
 
         removed["stores"] = con.execute(
