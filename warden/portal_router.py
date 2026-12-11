@@ -54,7 +54,10 @@ from warden.config import settings
 from warden.db.connection import get_db
 from warden.db.sql_safety import safe_set_clause
 from warden.limiter import limiter as _limiter
+from warden.m2m_store import scoped_keys_and_billing as scoped
+from warden.m2m_store import store_quota
 from warden.m2m_store.closure import export_tenant, purge_tenant
+from warden.m2m_store.storefront import StoreNotFoundError
 from warden.observability import Reason, record_failopen
 from warden.secret_keys import InsecureKeyError
 
@@ -233,11 +236,6 @@ class _TokenOut(BaseModel):
     access_token: str
     token_type:   str = "bearer"
     expires_in:   int  # seconds
-
-
-class _CreateKeyIn(BaseModel):
-    label:      str = Field("Default", max_length=60)
-    rate_limit: int = Field(60, ge=1, le=10000)
 
 
 class _PatchKeyIn(BaseModel):
@@ -471,8 +469,11 @@ def _client(request: Request) -> acct.Client:
     )
 
 
-async def _record(request: Request, tenant_id: str, user_id: str, event: acct.SecurityEvent) -> None:
-    await asyncio.to_thread(acct.record_event, tenant_id, user_id, event, _client(request))
+async def _record(
+    request: Request, tenant_id: str, user_id: str, event: acct.SecurityEvent, key_prefix: str = ""
+) -> None:
+    await asyncio.to_thread(
+        acct.record_event, tenant_id, user_id, event, _client(request), key_prefix)
 
 
 def _set_refresh_cookie(response: Response, token: str) -> None:
@@ -1174,29 +1175,45 @@ async def close_account(
 
 # ── /keys ─────────────────────────────────────────────────────────────────────
 
+def _key_admin(me: _PortalUser) -> None:
+    if me.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="API keys need an owner or admin.")
+
+
+def _key_quota(tenant_id: str) -> None:
+    try:
+        store_quota.enforce("api-keys", tenant_id, "-", ((60, 20),))
+    except store_quota.StoreQuotaError as exc:
+        raise HTTPException(status_code=429, detail="Too many key changes. Try again shortly.",
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
+
+
 @router.get("/keys")
 async def list_keys(
     me: _PortalUser = Depends(require_portal_user),
     db: AsyncSession = Depends(get_db),
 ):
+    """
+    Scoped keys, then keys issued before them. Those older keys never
+    authenticated; they show as ``reissue`` until the seller revokes them.
+    """
+    keys = await asyncio.to_thread(scoped.list_keys, me.tenant_id)
     rows = await db.execute(
         text("""
-            SELECT id, label, key_prefix, rate_limit, active, created_at, revoked_at
+            SELECT id, label, key_prefix, active, created_at
             FROM warden_core.portal_api_keys
             WHERE tenant_id = :tid
             ORDER BY created_at DESC
         """),
         {"tid": me.tenant_id},
     )
-    return [
+    return keys + [
         {
-            "id":          str(r["id"]),
-            "label":       r["label"],
-            "key_prefix":  r["key_prefix"],
-            "rate_limit":  r["rate_limit"],
-            "active":      r["active"],
-            "created_at":  r["created_at"].isoformat() if r["created_at"] else None,
-            "revoked_at":  r["revoked_at"].isoformat() if r["revoked_at"] else None,
+            "id": str(r["id"]), "name": r["label"], "env": "live", "key_prefix": r["key_prefix"],
+            "scopes": [], "restricted_store_id": None, "restricted_store_name": None,
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+            "last_used_at": None, "expires_at": None, "grace_expires_at": None,
+            "status": "reissue" if r["active"] else "revoked",
         }
         for r in rows.mappings().all()
     ]
@@ -1205,42 +1222,48 @@ async def list_keys(
 @router.post("/keys", status_code=201)
 async def create_key(
     request: Request,
-    body: _CreateKeyIn,
+    body: scoped.CreateScopedApiKeyRequest,
+    response: Response,
     me: _PortalUser = Depends(require_portal_user),
-    db: AsyncSession = Depends(get_db),
 ):
-    raw_key    = "sw_live_" + secrets.token_urlsafe(32)
-    key_hash   = _hash_key(raw_key)
-    key_prefix = raw_key[:16] + "..."
-    key_id     = str(uuid.uuid4())
+    """A new scoped key. The plaintext is in this answer and nowhere else."""
+    _key_admin(me)
+    _key_quota(me.tenant_id)
+    try:
+        made = await asyncio.to_thread(scoped.create_key, me.tenant_id, body)
+    except StoreNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Store not found.") from exc
+    except scoped.KeyStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except InsecureKeyError as exc:
+        raise HTTPException(status_code=503, detail="API keys are not available.") from exc
+    await _record(request, me.tenant_id, me.user_id, "apikey.created", made["key_prefix"])
+    response.headers["Cache-Control"] = "no-store"
+    return made
 
-    await db.execute(
-        text("""
-            INSERT INTO warden_core.portal_api_keys
-                (id, tenant_id, label, key_hash, key_prefix, rate_limit, created_by)
-            VALUES (:id, :tid, :label, :hash, :prefix, :rl, :by)
-        """),
-        {
-            "id":     key_id,
-            "tid":    me.tenant_id,
-            "label":  body.label,
-            "hash":   key_hash,
-            "prefix": key_prefix,
-            "rl":     body.rate_limit,
-            "by":     me.user_id,
-        },
-    )
-    await db.commit()
-    _reload_keys_file(me.tenant_id, key_hash, body.rate_limit)
-    log.info("portal: API key created [tenant=%s label=%s]", me.tenant_id, body.label)
-    await _record(request, me.tenant_id, me.user_id, "apikey.created")
-    return {
-        "id":          key_id,
-        "key":         raw_key,   # shown exactly once
-        "key_prefix":  key_prefix,
-        "label":       body.label,
-        "rate_limit":  body.rate_limit,
-    }
+
+@router.post("/keys/{key_id}/roll", status_code=201)
+async def roll_key(
+    key_id: str,
+    request: Request,
+    body: scoped.RollApiKeyRequest,
+    response: Response,
+    me: _PortalUser = Depends(require_portal_user),
+):
+    """Replace a key; the old one keeps working for the chosen grace window."""
+    _key_admin(me)
+    _key_quota(me.tenant_id)
+    try:
+        made = await asyncio.to_thread(scoped.roll_key, me.tenant_id, key_id, body.grace_period_hours)
+    except scoped.KeyNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Key not found.") from exc
+    except scoped.KeyStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except InsecureKeyError as exc:
+        raise HTTPException(status_code=503, detail="API keys are not available.") from exc
+    await _record(request, me.tenant_id, me.user_id, "apikey.rolled", made.pop("replaced_prefix"))
+    response.headers["Cache-Control"] = "no-store"
+    return made
 
 
 @router.patch("/keys/{key_id}")
@@ -1274,6 +1297,11 @@ async def revoke_key(
     me: _PortalUser = Depends(require_portal_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _key_admin(me)
+    prefix = await asyncio.to_thread(scoped.revoke_key, me.tenant_id, key_id)
+    if prefix is not None:
+        await _record(request, me.tenant_id, me.user_id, "apikey.revoked", prefix)
+        return
     row = await db.execute(
         text("SELECT key_hash FROM warden_core.portal_api_keys WHERE id=:id AND tenant_id=:tid"),
         {"id": key_id, "tid": me.tenant_id},

@@ -29,6 +29,7 @@ from warden.db.ddl_registry import register
 
 from .inventory import _conn, _db_lock
 from .models import EXTERNAL_MINOR_DIGITS
+from .scoped_keys_and_billing import count_activity
 
 MAX_AGE_SECONDS = 7 * 86400
 FUTURE_SKEW_SECONDS = 300
@@ -161,6 +162,7 @@ def record(store: dict[str, Any], *, token: str, session_id: str, external_id: s
             " amount_minor) VALUES(?,?,?,?,?,1,?) ON CONFLICT(store_id, source_id, hour, currency)"
             " DO UPDATE SET conversions=conversions+1, amount_minor=amount_minor+excluded.amount_minor",
             (store["id"], store["tenant_id"], source, now // 3600, currency, minor))
+        count_activity(con, store["tenant_id"], "conversion")
         if now % 20 == 0:
             con.execute("DELETE FROM m2m_attribution_seen WHERE ts < ?", (now - SEEN_KEEP_SECONDS,))
             con.execute("DELETE FROM m2m_attribution WHERE hour < ?", ((now - BUCKET_KEEP_SECONDS) // 3600,))

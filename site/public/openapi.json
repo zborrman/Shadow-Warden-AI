@@ -766,6 +766,7 @@
           "portal"
         ],
         "summary": "List Keys",
+        "description": "Scoped keys, then keys issued before them. Those older keys never\nauthenticated; they show as ``reissue`` until the seller revokes them.",
         "operationId": "list_keys_portal_keys_get",
         "responses": {
           "200": {
@@ -788,12 +789,13 @@
           "portal"
         ],
         "summary": "Create Key",
+        "description": "A new scoped key. The plaintext is in this answer and nowhere else.",
         "operationId": "create_key_portal_keys_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/_CreateKeyIn"
+                "$ref": "#/components/schemas/CreateScopedApiKeyRequest"
               }
             }
           },
@@ -42933,6 +42935,138 @@
           }
         ]
       }
+    },
+    "/portal/keys/{key_id}/roll": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Roll Key",
+        "description": "Replace a key; the old one keeps working for the chosen grace window.",
+        "operationId": "roll_key_portal_keys__key_id__roll_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollApiKeyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/m2m-store/billing/summary": {
+      "get": {
+        "tags": [
+          "M2M Store"
+        ],
+        "summary": "Plan, usage meters and billing details",
+        "operationId": "get_billing_summary_m2m_store_billing_summary_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Billing Summary M2M Store Billing Summary Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/m2m-store/billing/tax-profile": {
+      "put": {
+        "tags": [
+          "M2M Store"
+        ],
+        "summary": "Save the billing and tax details",
+        "operationId": "put_tax_profile_m2m_store_billing_tax_profile_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BillingTaxProfileUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Put Tax Profile M2M Store Billing Tax Profile Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -51802,25 +51936,6 @@
         "type": "object",
         "title": "_ConfigUpdate"
       },
-      "_CreateKeyIn": {
-        "properties": {
-          "label": {
-            "type": "string",
-            "maxLength": 60,
-            "title": "Label",
-            "default": "Default"
-          },
-          "rate_limit": {
-            "type": "integer",
-            "maximum": 10000.0,
-            "minimum": 1.0,
-            "title": "Rate Limit",
-            "default": 60
-          }
-        },
-        "type": "object",
-        "title": "_CreateKeyIn"
-      },
       "_ForgotPasswordIn": {
         "properties": {
           "email": {
@@ -53125,6 +53240,158 @@
           "confirm"
         ],
         "title": "_CloseAccountIn"
+      },
+      "BillingTaxProfileUpdate": {
+        "properties": {
+          "legal_company_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Legal Company Name"
+          },
+          "billing_email": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 254
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Billing Email"
+          },
+          "country_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z]{2}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Country Code"
+          },
+          "billing_address": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 400
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Billing Address"
+          },
+          "tax_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "BillingTaxProfileUpdate"
+      },
+      "RollApiKeyRequest": {
+        "properties": {
+          "grace_period_hours": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              24
+            ],
+            "title": "Grace Period Hours",
+            "default": 24
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RollApiKeyRequest"
+      },
+      "CreateScopedApiKeyRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 2,
+            "title": "Name"
+          },
+          "env": {
+            "type": "string",
+            "enum": [
+              "live",
+              "test"
+            ],
+            "title": "Env",
+            "default": "live"
+          },
+          "scopes": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "preflight:write",
+                "catalog:read",
+                "store:write",
+                "ip_shield:read"
+              ]
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Scopes"
+          },
+          "restricted_store_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restricted Store Id"
+          },
+          "expires_in_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "enum": [
+                  30,
+                  90,
+                  365
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In Days"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "CreateScopedApiKeyRequest"
       }
     },
     "securitySchemes": {

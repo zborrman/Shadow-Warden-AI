@@ -355,7 +355,7 @@ def test_the_log_keeps_no_address_agent_or_email(app, security_db):
     auth = _sign_in(c)
     rows = c.get("/portal/me/security/audit-log", headers=auth).json()
     assert [r["event_type"] for r in rows] == ["auth.login_success", "auth.login_failed"]
-    assert set(rows[0]) == {"event_type", "device_label", "masked_ip", "created_at"}
+    assert set(rows[0]) == {"event_type", "device_label", "masked_ip", "created_at", "key_prefix"}
     con = sqlite3.connect(security_db)
     dump = "\n".join(con.iterdump())
     con.close()
