@@ -45,16 +45,19 @@ export function refreshAccessToken(): Promise<string> {
 // On these a 401 is the answer (wrong password or code), not an expired
 // session: refreshing and replaying would spend a second attempt of the five
 // the server allows, and reloading /login/ would hide the message.
-const ANSWERS_401 = /\/auth\/(login|register|refresh|totp\/(complete|disable)|forgot-password|reset-password)\/?$|\/me\/(change-password|close|export|2fa\/recovery-codes\/regenerate)\/?$/
+// Signed-out routes: never refreshed, or a bad cookie would make refresh retry itself.
+const SIGNED_OUT = /\/auth\/(login|register|refresh|totp\/complete|forgot-password|reset-password)\/?$/
+// Step-up routes: refreshed only when the access token itself has expired.
+const STEP_UP = /\/auth\/totp\/disable\/?$|\/me\/(change-password|close|export|2fa\/recovery-codes\/regenerate)\/?$/
 
 api.interceptors.response.use(
   r => r,
   async err => {
     const original = err.config
-    // An expired access token is the one 401 those routes share with the rest.
+    const url = original.url ?? ''
     const expired = String(err.response?.data?.detail ?? '').startsWith('Invalid token')
-    if (err.response?.status === 401 && !original._retry
-        && (expired || !ANSWERS_401.test(original.url ?? ''))) {
+    if (err.response?.status === 401 && !original._retry && !SIGNED_OUT.test(url)
+        && (expired || !STEP_UP.test(url))) {
       original._retry = true
       try {
         const newToken = await refreshAccessToken()

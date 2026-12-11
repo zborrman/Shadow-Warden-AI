@@ -826,7 +826,9 @@ def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
             " WHERE tenant_id=? AND store_id=? ORDER BY site_id, ext_id",
             (tenant_id, store_id)).fetchall()
     # Retained rows of paused and quarantined sources are included: export is not a publication feed.
-    return {"connected_sites": [_view(s) for s in sites], "connected_items": [dict(i) for i in items]}
+    # The domain-proof token is left out: it is a credential of ours, not the seller's data.
+    return {"connected_sites": [{k: v for k, v in _view(s).items() if k != "verification_token"} for s in sites],
+            "connected_items": [dict(i) for i in items]}
 
 
 # ── Signed handoff ────────────────────────────────────────────────────────────

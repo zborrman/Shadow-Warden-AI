@@ -21,6 +21,12 @@ export const detail = (e: unknown, fallback: string) => {
   return typeof d === 'string' ? d : fallback
 }
 
+/** A refusal, said inside the dialog: a toast would sit behind it, unannounced. */
+export function Refusal({ error, fallback }: { error: unknown; fallback: string }) {
+  if (!error) return null
+  return <p role="alert" className="text-sm text-red-400">{detail(error, fallback)}</p>
+}
+
 export interface StepUp { password: string; totp_code?: string; recovery_code?: string }
 
 export function useStepUp(needsCode: boolean, { allowRecovery = true } = {}) {

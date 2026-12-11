@@ -10,7 +10,7 @@ import { api } from '@/lib/api'
 import { MIN_LENGTH, passwordRules } from '@/lib/password'
 import { formatWhen, usePrefs } from '@/lib/prefs'
 import { fmt, useUi } from '@/lib/ui-i18n'
-import { detail, useSecurityStatus, useStepUp } from './stepup'
+import { Refusal, detail, useSecurityStatus, useStepUp } from './stepup'
 
 /** Everything on this page that an action may change. */
 function useRefreshSecurity() {
@@ -34,7 +34,6 @@ function PasswordModal({ onClose }: { onClose: () => void }) {
   const change = useMutation({
     mutationFn: () => api.post('/me/change-password', { current_password: cur, new_password: next }),
     onSuccess: () => { refresh(); toast.success(t('Password changed. Other devices were signed out.')); onClose() },
-    onError: e => toast.error(detail(e, t('Could not change the password'))),
   })
   const label = 'block text-sm font-medium text-slate-100'
   return (
@@ -57,6 +56,7 @@ function PasswordModal({ onClose }: { onClose: () => void }) {
                  value={again} onChange={e => setAgain(e.target.value)} />
         </label>
         {mismatch && <p className="text-xs text-red-400">{t('The passwords do not match.')}</p>}
+        <Refusal error={change.error} fallback={t('Could not change the password')} />
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-secondary" onClick={onClose}>{t('Cancel')}</button>
           <button type="submit" className="btn-primary" disabled={!valid || change.isPending}>{t('Change password')}</button>
@@ -93,7 +93,6 @@ function TurnOffModal({ onClose }: { onClose: () => void }) {
   const disable = useMutation({
     mutationFn: () => api.post('/auth/totp/disable', stepUp.payload),
     onSuccess: () => { refresh(); toast.success(t('Two-factor authentication is off')); onClose() },
-    onError: e => toast.error(detail(e, t('That code did not work'))),
   })
   return (
     <Modal title={t('Turn off two-factor authentication')} onClose={onClose}>
@@ -102,6 +101,7 @@ function TurnOffModal({ onClose }: { onClose: () => void }) {
       </p>
       <form className="space-y-4" onSubmit={e => { e.preventDefault(); if (stepUp.ready) disable.mutate() }}>
         {stepUp.fields}
+        <Refusal error={disable.error} fallback={t('That code did not work')} />
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-secondary" onClick={onClose}>{t('Cancel')}</button>
           <button type="submit" className="btn-secondary text-red-300" disabled={!stepUp.ready || disable.isPending}>
@@ -191,13 +191,13 @@ function NewCodesModal({ onClose }: { onClose: () => void }) {
     mutationFn: () => api.post<{ recovery_codes: string[] }>('/me/2fa/recovery-codes/regenerate', stepUp.payload)
       .then(r => r.data.recovery_codes),
     onSuccess: c => { setCodes(c); refresh() },
-    onError: e => toast.error(detail(e, t('Could not create new codes'))),
   })
+  const [copied, setCopied] = useState('')
   const text = (codes ?? []).join('\n')
   const copy = () => {
     navigator.clipboard?.writeText(text)
-      .then(() => toast.success(t('Copied')))
-      .catch(() => toast.error(t('Copying is blocked. Download the file instead.')))
+      .then(() => setCopied(t('Copied')))
+      .catch(() => setCopied(t('Copying is blocked. Download the file instead.')))
   }
   const download = () => {
     const url = URL.createObjectURL(new Blob([text + '\n'], { type: 'text/plain' }))
@@ -218,6 +218,7 @@ function NewCodesModal({ onClose }: { onClose: () => void }) {
           <ul className="grid grid-cols-2 gap-2 font-mono text-sm text-slate-100" aria-label={t('Recovery codes')}>
             {codes.map(c => <li key={c}>{c}</li>)}
           </ul>
+          <p role="status" className="text-sm text-slate-300">{copied}</p>
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" className="btn-secondary" onClick={copy}><Copy className="h-4 w-4" aria-hidden /> {t('Copy')}</button>
             <button type="button" className="btn-secondary" onClick={download}><Download className="h-4 w-4" aria-hidden /> {t('Download .txt')}</button>
@@ -228,6 +229,7 @@ function NewCodesModal({ onClose }: { onClose: () => void }) {
         <form className="space-y-4" onSubmit={e => { e.preventDefault(); if (stepUp.ready) make.mutate() }}>
           <p className="text-sm text-slate-400">{t('Making new codes cancels all the old ones.')}</p>
           {stepUp.fields}
+          <Refusal error={make.error} fallback={t('Could not create new codes')} />
           <div className="flex justify-end gap-2">
             <button type="button" className="btn-secondary" onClick={onClose}>{t('Cancel')}</button>
             <button type="submit" className="btn-primary" disabled={!stepUp.ready || make.isPending}>{t('Generate')}</button>
@@ -245,7 +247,9 @@ function RecoveryCodes() {
   if (!status.data?.totp_enabled) return null
   return (
     <Panel title={t('Recovery codes')}>
-      <Row label={fmt(t('{n} of 8 codes remaining'), { n: status.data.recovery_codes_remaining })}
+      <Row label={status.data.recovery_codes_remaining
+             ? fmt(t('{n} of 8 codes remaining'), { n: status.data.recovery_codes_remaining })
+             : t('No recovery codes left')}
            help={t('A recovery code signs you in when your authenticator is lost.')}>
         <button type="button" className="btn-secondary" onClick={() => setOpen(true)}>{t('Generate new codes')}</button>
       </Row>

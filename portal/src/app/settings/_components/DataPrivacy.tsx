@@ -1,13 +1,12 @@
 'use client'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import toast from 'react-hot-toast'
 import { Download, Trash2 } from 'lucide-react'
 import { Modal } from '@/components/ui/Modal'
 import { Panel, Row } from '@/components/ui/settings'
 import { api, setAccessToken } from '@/lib/api'
 import { useUi } from '@/lib/ui-i18n'
-import { detail, useSecurityStatus, useStepUp } from './stepup'
+import { Refusal, useSecurityStatus, useStepUp } from './stepup'
 
 function ExportModal({ needsCode, onClose }: { needsCode: boolean; onClose: () => void }) {
   const { t } = useUi()
@@ -23,7 +22,6 @@ function ExportModal({ needsCode, onClose }: { needsCode: boolean; onClose: () =
       URL.revokeObjectURL(url)
       onClose()
     },
-    onError: e => toast.error(detail(e, t('Could not prepare the export'))),
   })
   return (
     <Modal title={t('Confirm it is you')} onClose={onClose}>
@@ -32,6 +30,7 @@ function ExportModal({ needsCode, onClose }: { needsCode: boolean; onClose: () =
       </p>
       <form className="space-y-4" onSubmit={e => { e.preventDefault(); if (stepUp.ready) run.mutate() }}>
         {stepUp.fields}
+        <Refusal error={run.error} fallback={t('Could not prepare the export')} />
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-secondary" onClick={onClose}>{t('Cancel')}</button>
           <button type="submit" className="btn-primary" disabled={!stepUp.ready || run.isPending}>{t('Download')}</button>
@@ -52,7 +51,6 @@ function CloseModal({ needsCode, onClose }: { needsCode: boolean; onClose: () =>
       setAccessToken(null)
       window.location.replace('/login/')
     },
-    onError: e => toast.error(detail(e, t('The account was not closed'))),
   })
   return (
     <Modal title={t('Close account')} onClose={onClose}>
@@ -73,6 +71,7 @@ function CloseModal({ needsCode, onClose }: { needsCode: boolean; onClose: () =>
           <input className="input mt-1 font-mono" autoComplete="off" spellCheck={false}
                  value={confirm} onChange={e => setConfirm(e.target.value)} placeholder="DELETE" />
         </label>
+        <Refusal error={close.error} fallback={t('The account was not closed')} />
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-secondary" onClick={onClose}>{t('Cancel')}</button>
           <button type="submit" disabled={!ready || close.isPending}
