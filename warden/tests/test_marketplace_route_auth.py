@@ -102,8 +102,10 @@ _KNOWN_OPEN: frozenset[str] = frozenset({
 # require_store_owner (m2m_store/api.py) authenticates a portal session token
 # or, without one, calls require_api_key itself; it cannot list the key check as
 # a sub-dependency because a session request carries no X-API-Key.
+# require_portal_session (Task 16B): a signed-in portal user, 401 without a
+# bearer token; it exists so billing routes refuse API keys of every kind.
 _AUTH_CALLABLES = ("require_api_key", "require_ext_auth", "_require_admin",
-                   "require_store_owner")
+                   "require_store_owner", "require_portal_session")
 
 _CHILD = r'''
 import json, logging, sys

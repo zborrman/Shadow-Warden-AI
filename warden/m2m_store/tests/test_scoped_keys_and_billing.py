@@ -41,8 +41,12 @@ class _DB:
 
 
 @pytest.fixture(autouse=True)
-def _env(monkeypatch):
+def store_env_16b(monkeypatch):
+    from warden.m2m_store import plans
+
     monkeypatch.setenv("VAULT_MASTER_KEY", Fernet.generate_key().decode())
+    # The mirror under warden/tests does not get the store-tests conftest.
+    monkeypatch.setattr(plans, "DEFAULT_PLAN", "store_business")
 
 
 @pytest.fixture
