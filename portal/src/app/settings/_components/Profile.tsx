@@ -33,10 +33,16 @@ function OperationalAlerts() {
   const p = prefs.data?.preferences
   return (
     <Panel title={t('Operational alerts (in-portal)')}>
-      {ALERTS.map(a => (
+      {prefs.isError && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 px-5 py-3 text-sm text-red-400">
+          {t('Could not load your settings.')}
+          <button type="button" className="btn-secondary" onClick={() => prefs.refetch()}>{t('Try again')}</button>
+        </div>
+      )}
+      {p && ALERTS.map(a => (
         <Row key={a.pref} label={t(a.label)} help={t(a.help)}>
-          <Switch checked={p?.[a.pref] ?? true} label={t(a.label)}
-                  onChange={v => { if (p) save.mutate({ ...p, [a.pref]: v }) }} />
+          <Switch checked={p[a.pref]} label={t(a.label)}
+                  onChange={v => save.mutate({ ...p, [a.pref]: v })} />
         </Row>
       ))}
       <p className="px-5 py-3 text-xs text-slate-500">
