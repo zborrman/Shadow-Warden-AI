@@ -159,7 +159,7 @@ async def require_store_owner(
     key = request.headers.get("X-API-Key")
     # A scoped key is decided here and only here: it never falls through to the
     # gateway guard, which in dev mode would accept any string as "default".
-    if key and scoped.looks_scoped(key):
+    if key and scoped.has_scoped_prefix(key):
         tenant = await asyncio.to_thread(scoped.authorize_store_request, request, key)
         return AuthResult(api_key="", tenant_id=tenant)
     return require_api_key(key)

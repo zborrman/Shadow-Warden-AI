@@ -30,6 +30,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from warden.db.ddl_registry import register
+from warden.observability import Reason, record_failopen
 from warden.secret_keys import InsecureKeyError, resolve_key
 
 from .inventory import _conn, _db_lock
@@ -297,6 +298,11 @@ def looks_scoped(raw: str) -> bool:
     return _KEY_RE.fullmatch(raw.strip()) is not None
 
 
+def has_scoped_prefix(raw: str) -> bool:
+    """Anything that claims to be one of ours. A malformed one is a 401 here, never another guard's input."""
+    return raw.strip().lower().startswith(("sw_live_", "sw_test_"))
+
+
 def generate_scoped_api_key(env: ApiKeyEnv = "live") -> tuple[str, str, str]:
     """(plaintext, display prefix, id)."""
     if env not in ("live", "test"):
@@ -399,7 +405,12 @@ def roll_key(tenant_id: str, key_id: str, grace_hours: int) -> dict[str, Any]:
             raise KeyNotFoundError(key_id)
         if key_status(old, now) != "active":
             raise KeyStateError("Only an active key can be rolled.")
-        grace = (now + timedelta(hours=grace_hours)).isoformat() if grace_hours else ""
+        grace = ""
+        if grace_hours:
+            deadline = now + timedelta(hours=grace_hours)
+            if old["expires_at"]:  # the old key never outlives its own expiry
+                deadline = min(deadline, datetime.fromisoformat(old["expires_at"]))
+            grace = deadline.isoformat()
         # The condition makes two simultaneous rolls yield one replacement.
         if con.execute(
             "UPDATE m2m_api_keys SET revoked_at=?, grace_expires_at=?"
@@ -502,11 +513,23 @@ def count_activity(con: Any, tenant_id: str, kind: str) -> None:
     if kind not in ACTIVITY_KINDS:
         return
     day = time.strftime("%Y-%m-%d", time.gmtime())
-    con.execute(
-        "INSERT INTO m2m_activity_daily (tenant_id, day, kind, n) VALUES (?,?,?,1)"
-        " ON CONFLICT(tenant_id, day, kind) DO UPDATE SET n=n+1", (tenant_id, day, kind))
     cutoff = (_now() - timedelta(days=ACTIVITY_KEEP_DAYS)).strftime("%Y-%m-%d")
-    con.execute("DELETE FROM m2m_activity_daily WHERE tenant_id=? AND day<?", (tenant_id, cutoff))
+    # A savepoint: if the counter fails, only its own writes are undone, never the
+    # conversion or event the caller is in the middle of recording.
+    try:
+        con.execute("SAVEPOINT activity_count")
+        try:
+            con.execute(
+                "INSERT INTO m2m_activity_daily (tenant_id, day, kind, n) VALUES (?,?,?,1)"
+                " ON CONFLICT(tenant_id, day, kind) DO UPDATE SET n=n+1", (tenant_id, day, kind))
+            con.execute("DELETE FROM m2m_activity_daily WHERE tenant_id=? AND day<?", (tenant_id, cutoff))
+        except Exception:
+            con.execute("ROLLBACK TO activity_count")
+            raise
+        finally:
+            con.execute("RELEASE activity_count")
+    except Exception:  # a counter is telemetry: it never stops the write it rides on
+        record_failopen("activity_count", Reason.BACKEND_ERROR, RuntimeError("count"))
 
 
 def activity_30d(tenant_id: str) -> dict[str, int]:

@@ -97,14 +97,24 @@ function TaxForm({ initial }: { initial: Profile }) {
     },
   })
   const detail = (save.error as { response?: { data?: { detail?: unknown } } } | null)?.response?.data?.detail
-  const message = typeof detail === 'string' ? detail
-    : Array.isArray(detail) ? String(detail[0]?.msg ?? '') : ''
+  // One message per field, so a second bad field is not found on the next save.
+  const fieldErrors: Record<string, string> = {}
+  let message = typeof detail === 'string' ? detail : ''
+  if (Array.isArray(detail)) {
+    for (const d of detail as { loc?: unknown[]; msg?: unknown }[]) {
+      const field = String(d.loc?.[d.loc.length - 1] ?? '')
+      const text = String(d.msg ?? '').replace(/^Value error, /, '')
+      if (FIELDS.some(f => f.id === field)) fieldErrors[field] = fieldErrors[field] ? `${fieldErrors[field]}; ${text}` : text
+      else if (text) message = message ? `${message}; ${text}` : text
+    }
+  }
   return (
     <form onSubmit={e => { e.preventDefault(); save.mutate() }}>
       <Panel title={t('Billing & tax details')}>
         {FIELDS.map(f => (
-          <Row key={f.id} label={t(f.label)} htmlFor={`tax-${f.id}`}>
-            <input id={`tax-${f.id}`} className="input" type={f.type ?? 'text'} maxLength={f.max}
+          <Row key={f.id} label={t(f.label)} htmlFor={`tax-${f.id}`}
+               help={fieldErrors[f.id] && <span role="alert" className="text-red-400">{fieldErrors[f.id]}</span>}>
+            <input id={`tax-${f.id}`} className="input" aria-invalid={fieldErrors[f.id] ? true : undefined} type={f.type ?? 'text'} maxLength={f.max}
                    pattern={f.id === 'country_code' ? '[A-Z]{2}' : undefined}
                    value={form[f.id]}
                    onChange={e => {
