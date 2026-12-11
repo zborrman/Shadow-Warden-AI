@@ -188,22 +188,31 @@ async function main() {
     await page.getByLabel('Timezone').selectOption('Europe/Berlin')
     await page.getByRole('switch', { name: /24-hour/i }).waitFor()
     await page.getByRole('link', { name: /security/i }).click()
+    // No password field is open until someone asks for one.
+    await page.getByRole('heading', { name: 'Active sessions' }).waitFor()
+    if (await page.locator('input[type="password"]').count()) throw new Error('a password field is open on load')
+    await page.getByText('This device').waitFor()
     // Turned on at sign-up, so the screen offers to turn it off, not to set it up.
     await page.getByRole('button', { name: /^turn off$/i }).click()
-    await page.getByRole('button', { name: /^cancel$/i }).click()
+    await page.getByRole('dialog').getByRole('button', { name: /^cancel$/i }).click()
   })
 
   await at('export data, then close the account', async () => {
     await page.goto(`${BASE}/settings/#close`)
+    await page.getByRole('button', { name: /export data/i }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('Password').fill(PASSWORD)
+    await dialog.getByLabel(/authentication code/i).fill(totp(totpSecret))
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByRole('button', { name: /export data/i }).click(),
+      dialog.getByRole('button', { name: /^download$/i }).click(),
     ])
     if (!download.suggestedFilename().endsWith('.json')) throw new Error('export is not a JSON file')
-    await page.getByLabel('Password').fill(PASSWORD)
-    await page.getByLabel(/type delete/i).fill('DELETE')
-    await page.getByLabel(/authentication code/i).fill(totp(totpSecret))
-    await page.getByRole('button', { name: /close my account/i }).click()
+    await page.getByRole('button', { name: /close account…/i }).click()
+    await dialog.getByLabel('Password').fill(PASSWORD)
+    await dialog.getByLabel(/type delete/i).fill('DELETE')
+    await dialog.getByLabel(/authentication code/i).fill(totp(totpSecret))
+    await dialog.getByRole('button', { name: /close my account/i }).click()
     await page.waitForURL(/\/login\/?/)
   })
 

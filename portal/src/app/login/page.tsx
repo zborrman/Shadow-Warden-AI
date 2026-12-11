@@ -17,6 +17,8 @@ export default function LoginPage() {
   const [totpSession, setTotpSession] = useState('')
   const [setupSession, setSetupSession] = useState('')
   const [code, setCode] = useState('')
+  const [useRecovery, setUseRecovery] = useState(false)
+  const codeReady = useRecovery ? code.replace(/[\s-]/g, '').length === 10 : code.length === 6
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const { t } = useUi()
@@ -42,10 +44,10 @@ export default function LoginPage() {
   async function onCode(e: React.FormEvent) {
     e.preventDefault()
     setError('')
-    if (code.length !== 6) return setError(t('Enter all 6 digits.'))
+    if (!codeReady) return setError(useRecovery ? t('Enter all 10 characters of the code.') : t('Enter all 6 digits.'))
     setBusy(true)
     try {
-      await completeTotp(totpSession, code)
+      await completeTotp(totpSession, code, useRecovery)
       router.replace('/dashboard/')
     } catch (err) {
       const msg = detailOf(err, t('That code did not work. Try the current one.'))
@@ -69,13 +71,24 @@ export default function LoginPage() {
                  lead={t('Open your authenticator app and enter the current code for Shadow Warden.')}>
         {error && <ErrorNote>{error}</ErrorNote>}
         <form onSubmit={onCode} className="flex flex-col gap-4">
-          <label className={labelCls}>{t('6-digit code from your authenticator app')}
-            <input value={code} onChange={e => setCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
-                   inputMode="numeric" autoComplete="one-time-code" autoFocus placeholder="000000"
-                   className={`${field} min-h-[56px] font-mono text-[24px] tracking-[0.4em] text-center`} />
-          </label>
-          <button type="submit" disabled={busy || code.length !== 6} className={primary}>
+          {useRecovery ? (
+            <label className={labelCls}>{t('Recovery code')}
+              <input value={code} onChange={e => setCode(e.target.value.toUpperCase().slice(0, 11))}
+                     autoComplete="off" spellCheck={false} autoFocus placeholder="XXXXX-XXXXX"
+                     className={`${field} min-h-[56px] font-mono text-[20px] tracking-[0.2em] text-center`} />
+            </label>
+          ) : (
+            <label className={labelCls}>{t('6-digit code from your authenticator app')}
+              <input value={code} onChange={e => setCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
+                     inputMode="numeric" autoComplete="one-time-code" autoFocus placeholder="000000"
+                     className={`${field} min-h-[56px] font-mono text-[24px] tracking-[0.4em] text-center`} />
+            </label>
+          )}
+          <button type="submit" disabled={busy || !codeReady} className={primary}>
             {busy ? <Spinner /> : t('Verify and sign in')}
+          </button>
+          <button type="button" onClick={() => { setUseRecovery(!useRecovery); setCode(''); setError('') }} className={secondary}>
+            {useRecovery ? t('Use the authenticator app') : t('Use a recovery code')}
           </button>
           <button type="button" onClick={() => { setTotpSession(''); setCode(''); setError('') }} className={secondary}>
             {t('Use a different account')}

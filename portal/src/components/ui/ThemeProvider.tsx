@@ -3,31 +3,52 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { Moon, Sun } from "lucide-react";
 
 type Theme = "dark" | "light";
+export type ThemeMode = Theme | "system";
 
 interface ThemeContextValue {
+  /** What is on screen now. */
   theme:    Theme;
+  /** What the person chose; "system" follows the device. */
+  mode:     ThemeMode;
   toggle:   () => void;
-  setTheme: (t: Theme) => void;
+  setTheme: (t: ThemeMode) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
   theme:    "dark",
+  mode:     "dark",
   toggle:   () => {},
   setTheme: () => {},
 });
 
+const KEY = "sw-theme";
+const isMode = (v: unknown): v is ThemeMode => v === "light" || v === "dark" || v === "system";
+
+export function readThemeMode(): ThemeMode {
+  try {
+    const stored = localStorage.getItem(KEY);
+    if (isMode(stored)) return stored;
+  } catch { /* private mode */ }
+  // Light by default, like the site; the public storefront keeps dark.
+  return location.pathname.startsWith("/s/") ? "dark" : "light";
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<Theme>("dark");
+  const [mode, setModeState] = useState<ThemeMode>("dark");
+  const [systemDark, setSystemDark] = useState(false);
+  const theme: Theme = mode === "system" ? (systemDark ? "dark" : "light") : mode;
   // Until the stored choice is read, write nothing: the first effect run would
   // otherwise save the placeholder "dark" over the visitor's real preference.
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    const stored = localStorage.getItem("sw-theme") as Theme | null;
-    if (stored === "light" || stored === "dark") setThemeState(stored);
-    // Light by default, like the site; the public storefront keeps dark.
-    else setThemeState(location.pathname.startsWith("/s/") ? "dark" : "light");
+    const query = window.matchMedia("(prefers-color-scheme: dark)");
+    const follow = () => setSystemDark(query.matches);
+    follow();
+    query.addEventListener("change", follow);
+    setModeState(readThemeMode());
     setLoaded(true);
+    return () => query.removeEventListener("change", follow);
   }, []);
 
   useEffect(() => {
@@ -36,14 +57,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     root.setAttribute("data-theme", theme);
     root.classList.remove("light", "dark");
     root.classList.add(theme);
-    localStorage.setItem("sw-theme", theme);
   }, [theme, loaded]);
 
-  const setTheme = (t: Theme) => setThemeState(t);
-  const toggle   = () => setThemeState(prev => prev === "dark" ? "light" : "dark");
+  // Stored at once, not in an effect: the preference sync reads it straight back.
+  const setTheme = (t: ThemeMode) => {
+    try { localStorage.setItem(KEY, t); } catch { /* private mode */ }
+    setModeState(t);
+  };
+  const toggle = () => setTheme(theme === "dark" ? "light" : "dark");
 
   return (
-    <ThemeContext.Provider value={{ theme, toggle, setTheme }}>
+    <ThemeContext.Provider value={{ theme, mode, toggle, setTheme }}>
       {children}
     </ThemeContext.Provider>
   );

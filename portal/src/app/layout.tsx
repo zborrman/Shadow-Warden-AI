@@ -19,7 +19,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* Anti-FOUT: stored theme, else light like the site; the public storefront
             keeps the dark default its accessibility audit runs against. */}
         <script dangerouslySetInnerHTML={{ __html:
-          `try{var t=localStorage.getItem('sw-theme');if(t!=='light'&&t!=='dark')t=location.pathname.indexOf('/s/')===0?'dark':'light';var r=document.documentElement;r.setAttribute('data-theme',t);r.classList.add(t)}catch(e){}`
+          `try{var t=localStorage.getItem('sw-theme');if(t==='system')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';if(t!=='light'&&t!=='dark')t=location.pathname.indexOf('/s/')===0?'dark':'light';var r=document.documentElement;r.setAttribute('data-theme',t);r.classList.add(t)}catch(e){}`
         }} />
       </head>
       <body>

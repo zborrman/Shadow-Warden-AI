@@ -78,8 +78,9 @@ def _close(c, **body):
 
 def test_export_returns_the_account_and_its_stores(monkeypatch):
     c, _ = _client(monkeypatch, _DB())
-    r = c.get("/portal/me/export")
-    assert r.status_code == 200
+    r = c.post("/portal/me/export", json={"password": PW})
+    assert r.status_code == 200, r.text
+    assert r.json()["schema_version"] == 2
     assert r.json()["account"]["email"] == "seller@example.org"
     assert r.json()["stores"] == []
 
