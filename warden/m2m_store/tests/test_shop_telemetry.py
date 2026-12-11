@@ -2,8 +2,11 @@
 # ruff: noqa: F811, F401
 from __future__ import annotations
 
+import json
+import re
 import secrets
 import time
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -366,3 +369,16 @@ def test_the_push_warning_is_throttled(monkeypatch, caplog):
             tel._warn_push_failed()
     assert len([r for r in caplog.records if "grafana live push failed" in r.message]) == 1
     assert "grafana.invalid" not in caplog.text
+
+
+def test_dashboard_reads_one_job_only():
+    """Both Prometheus jobs scrape sw_* metrics; a panel without a job filter counts twice."""
+    root = Path(__file__).resolve().parents[3]
+    board = json.loads(
+        (root / "ops/grafana/dashboards/agentic-shop-live.json").read_text(encoding="utf-8")
+    )
+    exprs = [t["expr"] for p in board["panels"] for t in p.get("targets", [])]
+    assert exprs
+    for expr in exprs:
+        metrics = len(re.findall(r"\bsw_[a-z0-9_]+", expr))
+        assert metrics and expr.count('job="warden-shop"') == metrics, expr
