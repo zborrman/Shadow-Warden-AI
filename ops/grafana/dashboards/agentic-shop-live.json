@@ -75,7 +75,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (agent_family) (rate(sw_ai_feed_requests_total{store_slug=~\"$store_slug\"}[5m]))",
+          "expr": "sum by (agent_family) (rate(sw_ai_feed_requests_total{job=\"warden-shop\",store_slug=~\"$store_slug\"}[5m]))",
           "legendFormat": "{{agent_family}}"
         }
       ]
@@ -113,7 +113,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (cache_result) (rate(sw_ai_feed_requests_total{store_slug=~\"$store_slug\"}[5m]))",
+          "expr": "sum by (cache_result) (rate(sw_ai_feed_requests_total{job=\"warden-shop\",store_slug=~\"$store_slug\"}[5m]))",
           "legendFormat": "{{cache_result}}"
         }
       ]
@@ -151,7 +151,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (feed_kind) (rate(sw_ai_feed_requests_total{store_slug=~\"$store_slug\"}[5m]))",
+          "expr": "sum by (feed_kind) (rate(sw_ai_feed_requests_total{job=\"warden-shop\",store_slug=~\"$store_slug\"}[5m]))",
           "legendFormat": "{{feed_kind}}"
         }
       ]
@@ -189,7 +189,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (channel, action) (rate(sw_agent_actions_total{store_slug=~\"$store_slug\"}[5m]))",
+          "expr": "sum by (channel, action) (rate(sw_agent_actions_total{job=\"warden-shop\",store_slug=~\"$store_slug\"}[5m]))",
           "legendFormat": "{{channel}} / {{action}}"
         }
       ]
@@ -222,7 +222,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (action_type) (increase(sw_agent_checkout_plans_total{store_slug=~\"$store_slug\"}[24h]))",
+          "expr": "sum by (action_type) (increase(sw_agent_checkout_plans_total{job=\"warden-shop\",store_slug=~\"$store_slug\"}[24h]))",
           "legendFormat": "{{action_type}}"
         }
       ]
@@ -255,7 +255,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(sw_agent_attributed_conversions_total{store_slug=~\"$store_slug\"}[24h]))",
+          "expr": "sum(increase(sw_agent_attributed_conversions_total{job=\"warden-shop\",store_slug=~\"$store_slug\"}[24h]))",
           "legendFormat": "conversions"
         }
       ]
@@ -288,7 +288,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (reason) (increase(sw_security_events_total{store_slug=~\"$store_slug\"}[24h]))",
+          "expr": "sum by (reason) (increase(sw_security_events_total{job=\"warden-shop\",store_slug=~\"$store_slug\"}[24h]))",
           "legendFormat": "{{reason}}"
         }
       ]
@@ -326,7 +326,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, surface) (rate(sw_shop_request_duration_seconds_bucket{store_slug=~\"$store_slug\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, surface) (rate(sw_shop_request_duration_seconds_bucket{job=\"warden-shop\",store_slug=~\"$store_slug\"}[5m])))",
           "legendFormat": "{{surface}}"
         }
       ]
@@ -364,7 +364,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, surface) (rate(sw_shop_request_duration_seconds_bucket{store_slug=~\"$store_slug\"}[5m])))",
+          "expr": "histogram_quantile(0.5, sum by (le, surface) (rate(sw_shop_request_duration_seconds_bucket{job=\"warden-shop\",store_slug=~\"$store_slug\"}[5m])))",
           "legendFormat": "{{surface}}"
         }
       ]
@@ -397,7 +397,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (source_type) (sw_store_eligible_skus{store_slug=~\"$store_slug\"})",
+          "expr": "sum by (source_type) (sw_store_eligible_skus{job=\"warden-shop\",store_slug=~\"$store_slug\"})",
           "legendFormat": "{{source_type}}"
         }
       ]
@@ -430,7 +430,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (status) (sw_connected_sites_total{store_slug=~\"$store_slug\"})",
+          "expr": "sum by (status) (sw_connected_sites_total{job=\"warden-shop\",store_slug=~\"$store_slug\"})",
           "legendFormat": "{{status}}"
         }
       ]
@@ -468,7 +468,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (result) (rate(sw_tsdr_lookups_total[15m]))",
+          "expr": "sum by (result) (rate(sw_tsdr_lookups_total{job=\"warden-shop\"}[15m]))",
           "legendFormat": "{{result}}"
         }
       ]
