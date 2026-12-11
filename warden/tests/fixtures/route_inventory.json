@@ -948,11 +948,14 @@
   ],
   "warden.portal_router": [
     "DELETE /portal/keys/{key_id}",
+    "DELETE /portal/me/sessions/{session_id}",
     "GET /portal/auth/totp/status",
     "GET /portal/billing",
     "GET /portal/keys",
     "GET /portal/me",
-    "GET /portal/me/export",
+    "GET /portal/me/preferences",
+    "GET /portal/me/security/audit-log",
+    "GET /portal/me/sessions",
     "GET /portal/stats/daily",
     "GET /portal/stats/flags",
     "GET /portal/stats/summary",
@@ -972,9 +975,13 @@
     "POST /portal/auth/totp/setup",
     "POST /portal/cert/apply",
     "POST /portal/keys",
+    "POST /portal/me/2fa/recovery-codes/regenerate",
     "POST /portal/me/change-password",
     "POST /portal/me/close",
-    "POST /portal/waitlist"
+    "POST /portal/me/export",
+    "POST /portal/me/sessions/revoke-others",
+    "POST /portal/waitlist",
+    "PUT /portal/me/preferences"
   ],
   "warden.protocols.a2a.api": [
     "DELETE /a2a/tasks/{task_id}",

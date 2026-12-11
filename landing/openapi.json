@@ -305,7 +305,7 @@
           "portal"
         ],
         "summary": "Totp Complete",
-        "description": "Step 2 of login when TOTP is enabled: verify 6-digit code and issue full JWT.",
+        "description": "Step 2 of login: an authenticator code or a recovery code, then a session.",
         "operationId": "totp_complete_portal_auth_totp_complete_post",
         "requestBody": {
           "content": {
@@ -415,13 +415,13 @@
           "portal"
         ],
         "summary": "Totp Disable",
-        "description": "Disable TOTP — requires current authenticator code.",
+        "description": "Disable TOTP: needs the password and a current code or a recovery code.",
         "operationId": "totp_disable_portal_auth_totp_disable_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/_TotpDisableIn"
+                "$ref": "#/components/schemas/_StepUpIn"
               }
             }
           },
@@ -460,7 +460,7 @@
           "portal"
         ],
         "summary": "Totp Status",
-        "description": "Return whether TOTP is enabled for the current user.",
+        "description": "Two-step sign-in status, recovery codes left, and the last password change.",
         "operationId": "totp_status_portal_auth_totp_status_get",
         "responses": {
           "200": {
@@ -534,10 +534,39 @@
           "portal"
         ],
         "summary": "Logout",
+        "description": "Clear the cookie and revoke its session, so a copy of the cookie is useless too.",
         "operationId": "logout_portal_auth_logout_post",
+        "parameters": [
+          {
+            "name": "warden_refresh",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Warden Refresh"
+            }
+          }
+        ],
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
@@ -42487,6 +42516,423 @@
           }
         }
       }
+    },
+    "/portal/auth/totp/enroll/start": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Totp Enroll Start",
+        "description": "Required enrolment, step 1: a fresh secret for an account signing in without one.",
+        "operationId": "totp_enroll_start_portal_auth_totp_enroll_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_TotpEnrollIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/portal/auth/totp/enroll/finish": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Totp Enroll Finish",
+        "description": "Required enrolment, step 2: the first code turns 2FA on and only then opens a session.",
+        "operationId": "totp_enroll_finish_portal_auth_totp_enroll_finish_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_TotpEnrollFinishIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/portal/me/2fa/recovery-codes/regenerate": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Regenerate Recovery Codes",
+        "description": "Eight new single-use codes, shown once. Every earlier code stops working.",
+        "operationId": "regenerate_recovery_codes_portal_me_2fa_recovery_codes_regenerate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_RegenerateCodesIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/me/sessions": {
+      "get": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "List My Sessions",
+        "operationId": "list_my_sessions_portal_me_sessions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/me/sessions/revoke-others": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Revoke My Other Sessions",
+        "operationId": "revoke_my_other_sessions_portal_me_sessions_revoke_others_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/me/sessions/{session_id}": {
+      "delete": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Revoke My Session",
+        "operationId": "revoke_my_session_portal_me_sessions__session_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/portal/me/security/audit-log": {
+      "get": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "My Security Activity",
+        "operationId": "my_security_activity_portal_me_security_audit_log_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/portal/me/preferences": {
+      "get": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Get My Preferences",
+        "operationId": "get_my_preferences_portal_me_preferences_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Put My Preferences",
+        "operationId": "put_my_preferences_portal_me_preferences_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Preferences"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/me/export": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Export Me",
+        "description": "Everything held for this account, after step-up; three downloads an hour per tenant.",
+        "operationId": "export_me_portal_me_export_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_StepUpIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/me/close": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Close Account",
+        "description": "Close the account at once. Password and second factor are asked again, so a\nstolen session alone cannot do it. The last owner of a tenant takes the\ntenant's store data with it (warden.m2m_store.closure) and its API keys;\nanyone else only removes their own login.",
+        "operationId": "close_account_portal_me_close_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_CloseAccountIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -51871,16 +52317,35 @@
             "title": "Totp Session"
           },
           "code": {
-            "type": "string",
-            "maxLength": 6,
-            "minLength": 6,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 6,
+                "minLength": 6
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Code"
+          },
+          "recovery_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20,
+                "minLength": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Code"
           }
         },
         "type": "object",
         "required": [
-          "totp_session",
-          "code"
+          "totp_session"
         ],
         "title": "_TotpCompleteIn"
       },
@@ -52452,6 +52917,214 @@
           "content"
         ],
         "title": "AssessRequest"
+      },
+      "_RegenerateCodesIn": {
+        "properties": {
+          "password": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Password"
+          },
+          "totp_code": {
+            "type": "string",
+            "maxLength": 6,
+            "minLength": 6,
+            "title": "Totp Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "password",
+          "totp_code"
+        ],
+        "title": "_RegenerateCodesIn",
+        "description": "New recovery codes need the authenticator itself, not an old recovery code."
+      },
+      "_TotpEnrollFinishIn": {
+        "properties": {
+          "setup_session": {
+            "type": "string",
+            "title": "Setup Session"
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 6,
+            "minLength": 6,
+            "title": "Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "setup_session",
+          "code"
+        ],
+        "title": "_TotpEnrollFinishIn"
+      },
+      "Preferences": {
+        "properties": {
+          "ui_language": {
+            "type": "string",
+            "enum": [
+              "en",
+              "fr",
+              "de",
+              "es",
+              "it",
+              "pt",
+              "pl",
+              "ru",
+              "zh",
+              "ja",
+              "ar"
+            ],
+            "title": "Ui Language",
+            "default": "en"
+          },
+          "theme": {
+            "type": "string",
+            "enum": [
+              "light",
+              "dark",
+              "system"
+            ],
+            "title": "Theme",
+            "default": "light"
+          },
+          "timezone": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Timezone",
+            "default": ""
+          },
+          "use_24h_clock": {
+            "type": "boolean",
+            "title": "Use 24H Clock",
+            "default": true
+          },
+          "notify_site_quarantine": {
+            "type": "boolean",
+            "title": "Notify Site Quarantine",
+            "default": true
+          },
+          "notify_doc_stale_180d": {
+            "type": "boolean",
+            "title": "Notify Doc Stale 180D",
+            "default": true
+          },
+          "notify_quota_80pct": {
+            "type": "boolean",
+            "title": "Notify Quota 80Pct",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Preferences"
+      },
+      "_TotpEnrollIn": {
+        "properties": {
+          "setup_session": {
+            "type": "string",
+            "title": "Setup Session"
+          }
+        },
+        "type": "object",
+        "required": [
+          "setup_session"
+        ],
+        "title": "_TotpEnrollIn"
+      },
+      "_StepUpIn": {
+        "properties": {
+          "password": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Password"
+          },
+          "totp_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 6,
+                "minLength": 6
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Totp Code"
+          },
+          "recovery_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20,
+                "minLength": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "title": "_StepUpIn",
+        "description": "The password again, plus one second factor, before something that cannot be undone."
+      },
+      "_CloseAccountIn": {
+        "properties": {
+          "password": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Password"
+          },
+          "totp_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 6,
+                "minLength": 6
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Totp Code"
+          },
+          "recovery_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20,
+                "minLength": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Code"
+          },
+          "confirm": {
+            "type": "string",
+            "title": "Confirm"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "password",
+          "confirm"
+        ],
+        "title": "_CloseAccountIn"
       }
     },
     "securitySchemes": {

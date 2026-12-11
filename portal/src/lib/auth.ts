@@ -40,9 +40,10 @@ export async function enrollFinish(setup_session: string, code: string): Promise
   return data
 }
 
-/** Second step of a two-factor sign-in: the 6-digit code from the authenticator app. */
-export async function completeTotp(totp_session: string, code: string): Promise<LoginResult> {
-  const { data } = await api.post<LoginResult>('/auth/totp/complete', { totp_session, code })
+/** Second step of a two-factor sign-in: a code from the authenticator app, or a recovery code. */
+export async function completeTotp(totp_session: string, code: string, recovery = false): Promise<LoginResult> {
+  const { data } = await api.post<LoginResult>('/auth/totp/complete',
+    recovery ? { totp_session, recovery_code: code.trim() } : { totp_session, code })
   setAccessToken(data.access_token)
   return data
 }

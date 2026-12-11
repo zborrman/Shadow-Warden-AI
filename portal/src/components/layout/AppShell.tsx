@@ -8,6 +8,7 @@ import { useRouter } from 'next/navigation'
 import { Toaster } from 'react-hot-toast'
 import { api, getAccessToken, setAccessToken } from '@/lib/api'
 import { Sidebar } from '@/components/layout/Sidebar'
+import { PrefsSync } from '@/components/PrefsSync'
 import { useUi } from '@/lib/ui-i18n'
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -27,6 +28,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <Sidebar />
       <div className="sw-main">
         <main id="main" className="pw-content">
+          {ready && <PrefsSync />}
           {ready ? children : <p className="pw-loading" role="status">{t('Loading your workspace…')}</p>}
         </main>
       </div>

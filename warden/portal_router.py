@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import logging
 import os
 import secrets
@@ -37,21 +38,25 @@ from typing import Any
 
 import bcrypt
 import pyotp
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from limits import parse as parse_limit
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from warden.auth import account_security as acct
 from warden.auth.password_policy import require_strong
+from warden.client_ip import get_client_ip
 from warden.config import settings
 from warden.db.connection import get_db
 from warden.db.sql_safety import safe_set_clause
 from warden.limiter import limiter as _limiter
 from warden.m2m_store.closure import export_tenant, purge_tenant
+from warden.observability import Reason, record_failopen
+from warden.secret_keys import InsecureKeyError
 
 log = logging.getLogger("warden.portal")
 
@@ -124,30 +129,43 @@ _bearer = HTTPBearer(auto_error=False)
 
 # ── JWT helpers ───────────────────────────────────────────────────────────────
 
-def _issue_access_token(user_id: str, tenant_id: str, role: str) -> str:
+def _issue_access_token(user_id: str, tenant_id: str, role: str, sid: str = "") -> str:
     exp = datetime.now(UTC) + timedelta(minutes=_ACCESS_TTL_MIN)
     payload = {"sub": user_id, "tid": tenant_id, "role": role, "exp": exp}
+    if sid:
+        payload["sid"] = sid
     return jwt.encode(payload, _JWT_SECRET, algorithm=_JWT_ALGORITHM)
 
 
-def _issue_refresh_token(user_id: str) -> str:
+def _issue_refresh_token(user_id: str, sid: str = "") -> str:
     exp = datetime.now(UTC) + timedelta(days=_REFRESH_TTL_DAY)
     payload = {"sub": user_id, "type": "refresh", "exp": exp, "jti": secrets.token_hex(16)}
+    if sid:
+        payload["sid"] = sid
     return jwt.encode(payload, _JWT_SECRET, algorithm=_JWT_ALGORITHM)
 
 
-def _issue_totp_session(user_id: str) -> str:
+def _password_mark(password_hash: str) -> str:
+    """Names the password a half-finished sign-in proved; a new password changes it."""
+    return hmac.new(_JWT_SECRET.encode(), password_hash.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _password_unchanged(claims: dict, user: dict) -> bool:
+    return hmac.compare_digest(str(claims.get("pwm") or ""), _password_mark(user["password_hash"]))
+
+
+def _issue_totp_session(user_id: str, password_hash: str) -> str:
     """Short-lived (15 min) JWT issued after password OK but TOTP not yet verified."""
     exp = datetime.now(UTC) + timedelta(minutes=15)
-    payload = {"sub": user_id, "type": "totp_pending", "exp": exp}
+    payload = {"sub": user_id, "type": "totp_pending", "pwm": _password_mark(password_hash), "exp": exp}
     return jwt.encode(payload, _JWT_SECRET, algorithm=_JWT_ALGORITHM)
 
 
-def _issue_totp_setup_session(user_id: str) -> str:
+def _issue_totp_setup_session(user_id: str, password_hash: str) -> str:
     """Short-lived (15 min) JWT for an account that must enrol an authenticator
     before it may sign in. It opens /auth/totp/enroll/* and nothing else."""
     exp = datetime.now(UTC) + timedelta(minutes=15)
-    payload = {"sub": user_id, "type": "totp_setup", "exp": exp}
+    payload = {"sub": user_id, "type": "totp_setup", "pwm": _password_mark(password_hash), "exp": exp}
     return jwt.encode(payload, _JWT_SECRET, algorithm=_JWT_ALGORITHM)
 
 
@@ -164,6 +182,7 @@ class _PortalUser(BaseModel):
     user_id:   str
     tenant_id: str
     role:      str
+    session_id: str = ""
 
 
 async def require_portal_user(
@@ -177,10 +196,23 @@ async def require_portal_user(
     # refused here, so a password-only totp_pending token reached this check.
     if claims.get("type") is not None or not claims.get("tid"):
         raise HTTPException(status_code=401, detail="Use an access token.")
+    # A revoked session stops at once, not when its access token expires. A
+    # token with no session id predates session records and lives at most one
+    # access TTL after that upgrade; every token issued since carries one.
+    sid = str(claims.get("sid") or "")
+    if sid:
+        try:
+            active = await asyncio.to_thread(acct.session_active, sid, claims["sub"])
+        except Exception as exc:  # cannot tell whether it was revoked: refuse
+            log.error("portal: session check unavailable: %s", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Sign-in check unavailable. Try again.") from exc
+        if not active:
+            raise HTTPException(status_code=401, detail="This session was signed out.")
     return _PortalUser(
         user_id=claims["sub"],
         tenant_id=claims["tid"],
         role=claims.get("role", "owner"),
+        session_id=sid,
     )
 
 
@@ -224,11 +256,28 @@ class _ChangePasswordIn(BaseModel):
     new_password:     str = Field(..., min_length=8)
 
 
-class _CloseAccountIn(BaseModel):
-    password:  str = Field(..., min_length=1, max_length=200)
-    totp_code: str | None = Field(None, min_length=6, max_length=6)
+class _StepUpIn(BaseModel):
+    """The password again, plus one second factor, before something that cannot be undone."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    password:      str = Field(..., min_length=1, max_length=200)
+    totp_code:     str | None = Field(None, min_length=6, max_length=6)
+    recovery_code: str | None = Field(None, min_length=10, max_length=20)
+
+
+class _CloseAccountIn(_StepUpIn):
     # Typed by the person, so a stray request cannot close an account.
-    confirm:   str
+    confirm: str
+
+
+class _RegenerateCodesIn(BaseModel):
+    """New recovery codes need the authenticator itself, not an old recovery code."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    password:  str = Field(..., min_length=1, max_length=200)
+    totp_code: str = Field(..., min_length=6, max_length=6)
 
 
 class _ForgotPasswordIn(BaseModel):
@@ -241,8 +290,9 @@ class _ResetPasswordIn(BaseModel):
 
 
 class _TotpCompleteIn(BaseModel):
-    totp_session: str
-    code:         str = Field(..., min_length=6, max_length=6)
+    totp_session:  str
+    code:          str | None = Field(None, min_length=6, max_length=6)
+    recovery_code: str | None = Field(None, min_length=10, max_length=20)
 
 
 class _TotpEnrollIn(BaseModel):
@@ -255,10 +305,6 @@ class _TotpEnrollFinishIn(BaseModel):
 
 
 class _TotpConfirmIn(BaseModel):
-    code: str = Field(..., min_length=6, max_length=6)
-
-
-class _TotpDisableIn(BaseModel):
     code: str = Field(..., min_length=6, max_length=6)
 
 
@@ -400,6 +446,104 @@ def _reset_token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+# ── Sessions, second factor, step-up ─────────────────────────────────────────
+
+async def _after_password_change(user_id: str, keep: str = "") -> None:
+    """
+    Revoke again: a sign-in with the old password may have finished between the
+    first revocation and the commit. The password is already saved, so a failure
+    here is counted, not reported as a failed change.
+    """
+    try:
+        await asyncio.to_thread(acct.revoke_other_sessions, user_id, keep)
+        await asyncio.to_thread(acct.mark_password_changed, user_id)
+    except Exception as exc:
+        record_failopen("portal_password_change", Reason.BACKEND_ERROR, exc)
+
+_STEP_UP_IP_LIMIT = "10/minute"
+_EXPORT_LIMIT     = "3/hour"
+
+
+def _client(request: Request) -> acct.Client:
+    return acct.Client(
+        device_label=acct.device_label(request.headers.get("User-Agent", "")),
+        masked_ip=acct.mask_ip(get_client_ip(request)),
+    )
+
+
+async def _record(request: Request, tenant_id: str, user_id: str, event: acct.SecurityEvent) -> None:
+    await asyncio.to_thread(acct.record_event, tenant_id, user_id, event, _client(request))
+
+
+def _set_refresh_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=_COOKIE_NAME, value=token,
+        httponly=True, secure=True, samesite="lax",
+        max_age=_REFRESH_TTL_DAY * 86400,
+    )
+
+
+async def _open_session(request: Request, response: Response, user: dict) -> _TokenOut:
+    """Record the session, then hand out the tokens that name it."""
+    uid = str(user["id"])
+    sid = await asyncio.to_thread(acct.create_session, uid, user["tenant_id"], _client(request))
+    _set_refresh_cookie(response, _issue_refresh_token(uid, sid))
+    await _record(request, user["tenant_id"], uid, "auth.login_success")
+    access = _issue_access_token(uid, user["tenant_id"], user["role"], sid)
+    return _TokenOut(access_token=access, expires_in=_ACCESS_TTL_MIN * 60)
+
+
+def _password_ok(user: dict, password: str) -> bool:
+    try:
+        return bcrypt.checkpw(password.encode(), user["password_hash"].encode())
+    except ValueError:
+        return False
+
+
+async def _second_factor(
+    request: Request, user: dict, totp_code: str | None, recovery_code: str | None
+) -> None:
+    """One current authenticator code, or one unused recovery code. Failures count."""
+    uid = str(user["id"])
+    if totp_code and recovery_code:
+        raise HTTPException(status_code=422, detail="Send an authenticator code or a recovery code, not both.")
+    if totp_code:
+        ok = pyotp.TOTP(user["totp_secret"]).verify(totp_code, valid_window=1)
+    elif recovery_code:
+        try:
+            ok = await asyncio.to_thread(acct.consume_recovery_code, uid, recovery_code)
+        except InsecureKeyError as exc:
+            raise HTTPException(status_code=503, detail="Recovery codes are not available.") from exc
+        if ok:
+            await _record(request, user["tenant_id"], uid, "auth.recovery_code_used")
+    else:
+        raise HTTPException(status_code=401, detail="Authenticator code required.")
+    if not ok:
+        _record_failure("totp", uid, _TOTP_FAILURES)
+        raise HTTPException(status_code=401, detail="That code did not work.")
+
+
+async def _step_up(
+    request: Request, user: dict, password: str, totp_code: str | None, recovery_code: str | None
+) -> None:
+    """A stolen session alone must not be enough: ask for the password and second factor again."""
+    uid = str(user["id"])
+    if _account_locked("totp", uid, _TOTP_FAILURES):
+        raise _locked_out()
+    if not _password_ok(user, password):
+        _record_failure("totp", uid, _TOTP_FAILURES)
+        raise HTTPException(status_code=401, detail="Password incorrect.")
+    if user.get("totp_enabled"):
+        await _second_factor(request, user, totp_code, recovery_code)
+
+
+async def _current_user(db: AsyncSession, me: _PortalUser) -> dict:
+    user = await _get_user_by_id(db, me.user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return user
+
+
 # ── Auth endpoints ────────────────────────────────────────────────────────────
 
 @router.post("/auth/register", status_code=201)
@@ -446,6 +590,9 @@ async def login(
         valid = False
     if not user or not valid:
         _record_failure("login", email, _LOGIN_FAILURES)
+        # Only for an account that exists, and by its id: the typed address is never kept.
+        if user:
+            await _record(request, user["tenant_id"], str(user["id"]), "auth.login_failed")
         raise HTTPException(status_code=401, detail="Invalid email or password.")
 
     # Two-step sign-in is required for every account (2026-11-27). With an
@@ -453,9 +600,9 @@ async def login(
     # a setup_session that only opens /auth/totp/enroll/*; no session, no
     # refresh cookie, until the authenticator is confirmed.
     if user.get("totp_enabled"):
-        totp_session = _issue_totp_session(str(user["id"]))
+        totp_session = _issue_totp_session(str(user["id"]), user["password_hash"])
         return {"requires_totp": True, "totp_session": totp_session}
-    return {"requires_totp_setup": True, "setup_session": _issue_totp_setup_session(str(user["id"]))}
+    return {"requires_totp_setup": True, "setup_session": _issue_totp_setup_session(str(user["id"]), user["password_hash"])}
 
 
 @router.post("/auth/totp/complete")
@@ -463,8 +610,7 @@ async def login(
 async def totp_complete(
     request: Request, body: _TotpCompleteIn, response: Response, db: AsyncSession = Depends(get_db)
 ):
-    """Step 2 of login when TOTP is enabled: verify 6-digit code and issue full JWT."""
-    import pyotp  # noqa: PLC0415
+    """Step 2 of login: an authenticator code or a recovery code, then a session."""
 
     try:
         claims = _decode_token(body.totp_session)
@@ -477,29 +623,24 @@ async def totp_complete(
     user = await _get_user_by_id(db, claims["sub"])
     if not user or not user.get("totp_enabled") or not user.get("totp_secret"):
         raise HTTPException(status_code=401, detail="TOTP not configured for this account.")
+    if not _password_unchanged(claims, user):
+        raise HTTPException(status_code=401, detail="TOTP session expired or invalid.")
 
     if _account_locked("totp", str(user["id"]), _TOTP_FAILURES):
         raise _locked_out()
-    totp = pyotp.TOTP(user["totp_secret"])
-    if not totp.verify(body.code, valid_window=1):
-        _record_failure("totp", str(user["id"]), _TOTP_FAILURES)
-        raise HTTPException(status_code=401, detail="Invalid authenticator code.")
-
-    access  = _issue_access_token(str(user["id"]), user["tenant_id"], user["role"])
-    refresh = _issue_refresh_token(str(user["id"]))
+    try:
+        await _second_factor(request, user, body.code, body.recovery_code)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            await _record(request, user["tenant_id"], str(user["id"]), "auth.login_failed")
+        raise
 
     await db.execute(
         text("UPDATE warden_core.portal_users SET last_login_at = NOW() WHERE id = :id"),
         {"id": str(user["id"])},
     )
     await db.commit()
-
-    response.set_cookie(
-        key=_COOKIE_NAME, value=refresh,
-        httponly=True, secure=True, samesite="lax",
-        max_age=_REFRESH_TTL_DAY * 86400,
-    )
-    return _TokenOut(access_token=access, expires_in=_ACCESS_TTL_MIN * 60)
+    return await _open_session(request, response, user)
 
 
 async def _setup_user(db: AsyncSession, setup_session: str) -> dict:
@@ -510,7 +651,7 @@ async def _setup_user(db: AsyncSession, setup_session: str) -> dict:
     if claims.get("type") != "totp_setup":
         raise HTTPException(status_code=401, detail="Invalid session token type.")
     user = await _get_user_by_id(db, claims["sub"])
-    if not user:
+    if not user or not _password_unchanged(claims, user):
         raise HTTPException(status_code=401, detail="Setup session expired. Sign in again.")
     if user.get("totp_enabled"):
         raise HTTPException(status_code=409, detail="Two-step sign-in is already on. Sign in again.")
@@ -555,14 +696,8 @@ async def totp_enroll_finish(
     )
     await db.commit()
     log.info("portal: TOTP enrolled at sign-in for user %s", user["id"])
-    access  = _issue_access_token(str(user["id"]), user["tenant_id"], user["role"])
-    refresh = _issue_refresh_token(str(user["id"]))
-    response.set_cookie(
-        key=_COOKIE_NAME, value=refresh,
-        httponly=True, secure=True, samesite="lax",
-        max_age=_REFRESH_TTL_DAY * 86400,
-    )
-    return _TokenOut(access_token=access, expires_in=_ACCESS_TTL_MIN * 60)
+    await _record(request, user["tenant_id"], str(user["id"]), "auth.2fa_enabled")
+    return await _open_session(request, response, user)
 
 
 @router.post("/auth/totp/setup")
@@ -592,6 +727,7 @@ async def totp_setup(user: _PortalUser = Depends(require_portal_user), db: Async
 
 @router.post("/auth/totp/confirm", status_code=200)
 async def totp_confirm(
+    request: Request,
     body: _TotpConfirmIn,
     user: _PortalUser = Depends(require_portal_user),
     db: AsyncSession = Depends(get_db),
@@ -615,32 +751,32 @@ async def totp_confirm(
     )
     await db.commit()
     log.info("portal: TOTP enabled for user %s", user.user_id)
+    await _record(request, user.tenant_id, user.user_id, "auth.2fa_enabled")
     return {"totp_enabled": True}
 
 
 @router.post("/auth/totp/disable", status_code=200)
+@_limiter.limit(_STEP_UP_IP_LIMIT)
 async def totp_disable(
-    body: _TotpDisableIn,
+    request: Request,
+    body: _StepUpIn,
     user: _PortalUser = Depends(require_portal_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Disable TOTP — requires current authenticator code."""
-    import pyotp  # noqa: PLC0415
-
+    """Disable TOTP: needs the password and a current code or a recovery code."""
     row = await _get_user_by_id(db, user.user_id)
     if not row or not row.get("totp_enabled") or not row.get("totp_secret"):
         raise HTTPException(status_code=400, detail="TOTP is not enabled.")
-
-    totp = pyotp.TOTP(row["totp_secret"])
-    if not totp.verify(body.code, valid_window=1):
-        raise HTTPException(status_code=400, detail="Invalid authenticator code.")
+    await _step_up(request, row, body.password, body.totp_code, body.recovery_code)
 
     await db.execute(
         text("UPDATE warden_core.portal_users SET totp_secret=NULL, totp_enabled=FALSE WHERE id=:id"),
         {"id": user.user_id},
     )
     await db.commit()
+    await asyncio.to_thread(acct.delete_recovery_codes, user.user_id)
     log.info("portal: TOTP disabled for user %s", user.user_id)
+    await _record(request, user.tenant_id, user.user_id, "auth.2fa_disabled")
     return {"totp_enabled": False}
 
 
@@ -649,15 +785,34 @@ async def totp_status(
     user: _PortalUser = Depends(require_portal_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return whether TOTP is enabled for the current user."""
-    row = await _get_user_by_id(db, user.user_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="User not found.")
-    return {"totp_enabled": bool(row.get("totp_enabled"))}
+    """Two-step sign-in status, recovery codes left, and the last password change."""
+    row = await _current_user(db, user)
+    return {
+        "totp_enabled": bool(row.get("totp_enabled")),
+        "recovery_codes_remaining": await asyncio.to_thread(acct.recovery_codes_remaining, user.user_id),
+        "password_changed_at": await asyncio.to_thread(acct.password_changed_at, user.user_id),
+    }
+
+
+def _signed_out(detail: str) -> JSONResponse:
+    gone = JSONResponse({"detail": detail}, status_code=401)
+    gone.delete_cookie(key=_COOKIE_NAME)
+    return gone
+
+
+async def _session_of(request: Request, claims: dict, tenant_id: str) -> str | None:
+    """The live session a refresh token belongs to, or None when it was signed out."""
+    uid, sid = claims["sub"], str(claims.get("sid") or "")
+    client = _client(request)
+    if sid:
+        return sid if await asyncio.to_thread(acct.touch_session, sid, uid, client) else None
+    return await asyncio.to_thread(
+        acct.adopt_legacy_session, uid, tenant_id, str(claims.get("jti") or ""), client)
 
 
 @router.post("/auth/refresh", response_model=_TokenOut)
 async def refresh_token(
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
     refresh: str | None = Cookie(None, alias=_COOKIE_NAME),
@@ -675,23 +830,41 @@ async def refresh_token(
     # outlive the rule: without an authenticator the account signs in again,
     # which takes it through enrolment.
     if not user.get("totp_enabled"):
-        gone = JSONResponse({"detail": "Two-step sign-in is required. Sign in again."}, status_code=401)
-        gone.delete_cookie(key=_COOKIE_NAME)
-        return gone
+        return _signed_out("Two-step sign-in is required. Sign in again.")
+    sid = await _session_of(request, claims, user["tenant_id"])
+    if not sid:
+        return _signed_out("This session was signed out.")
 
-    access      = _issue_access_token(str(user["id"]), user["tenant_id"], user["role"])
-    new_refresh = _issue_refresh_token(str(user["id"]))
-    response.set_cookie(
-        key=_COOKIE_NAME, value=new_refresh,
-        httponly=True, secure=True, samesite="lax",
-        max_age=_REFRESH_TTL_DAY * 86400,
-    )
+    _set_refresh_cookie(response, _issue_refresh_token(str(user["id"]), sid))
+    access = _issue_access_token(str(user["id"]), user["tenant_id"], user["role"], sid)
     return _TokenOut(access_token=access, expires_in=_ACCESS_TTL_MIN * 60)
 
 
 @router.post("/auth/logout", status_code=204)
-async def logout(response: Response):
+async def logout(
+    request: Request,
+    response: Response,
+    refresh: str | None = Cookie(None, alias=_COOKIE_NAME),
+):
+    """Clear the cookie and revoke its session, so a copy of the cookie is useless too."""
     response.delete_cookie(_COOKIE_NAME)
+    if not refresh:
+        return
+    try:
+        claims = _decode_token(refresh)
+    except HTTPException:
+        return  # expired or forged: there is nothing to revoke
+    if claims.get("type") != "refresh":
+        return
+    uid, sid = claims["sub"], str(claims.get("sid") or "")
+    if not sid:
+        sid = await asyncio.to_thread(
+            acct.adopt_legacy_session, uid, "", str(claims.get("jti") or ""), _client(request)) or ""
+    if not sid:
+        return
+    tenant_id = await asyncio.to_thread(acct.session_tenant, sid, uid)
+    if await asyncio.to_thread(acct.revoke_session, uid, sid) and tenant_id:
+        await _record(request, tenant_id, uid, "auth.logout")
 
 
 @router.post("/auth/forgot-password", status_code=202)
@@ -731,6 +904,9 @@ async def reset_password(
         raise HTTPException(status_code=400, detail="Reset token expired.")
     require_strong(body.new_password, str(user.get("email") or ""))
     pw_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
+    # Revoke first: if the write below fails the person only has to sign in again,
+    # the other order could leave an intruder's session alive.
+    await asyncio.to_thread(acct.revoke_other_sessions, str(user["id"]))
     await db.execute(
         text("""
             UPDATE warden_core.portal_users
@@ -740,6 +916,8 @@ async def reset_password(
         {"pw": pw_hash, "id": str(user["id"])},
     )
     await db.commit()
+    await _after_password_change(str(user["id"]))
+    await _record(request, str(user.get("tenant_id") or ""), str(user["id"]), "auth.password_changed")
     return {"detail": "Password reset successfully."}
 
 
@@ -793,44 +971,159 @@ async def patch_me(
 
 
 @router.post("/me/change-password")
+@_limiter.limit(_STEP_UP_IP_LIMIT)
 async def change_password(
+    request: Request,
     body: _ChangePasswordIn,
     me: _PortalUser = Depends(require_portal_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if _account_locked("totp", me.user_id, _TOTP_FAILURES):
+        raise _locked_out()
     user = await _get_user_by_id(db, me.user_id)
-    if not user or not bcrypt.checkpw(body.current_password.encode(), user["password_hash"].encode()):
+    if not user or not _password_ok(user, body.current_password):
+        _record_failure("totp", me.user_id, _TOTP_FAILURES)
         raise HTTPException(status_code=401, detail="Current password incorrect.")
     require_strong(body.new_password, str(user.get("email") or ""))
     pw_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
+    revoked = await asyncio.to_thread(acct.revoke_other_sessions, me.user_id, me.session_id)
     await db.execute(
         text("UPDATE warden_core.portal_users SET password_hash=:pw WHERE id=:id"),
         {"pw": pw_hash, "id": me.user_id},
     )
     await db.commit()
-    return {"detail": "Password changed."}
+    await _after_password_change(me.user_id, me.session_id)
+    await _record(request, me.tenant_id, me.user_id, "auth.password_changed")
+    return {"detail": "Password changed.", "sessions_revoked": revoked}
+
+
+# ── Recovery codes, sessions, activity, preferences ──────────────────────────
+
+@router.post("/me/2fa/recovery-codes/regenerate")
+@_limiter.limit(_STEP_UP_IP_LIMIT)
+async def regenerate_recovery_codes(
+    request: Request,
+    body: _RegenerateCodesIn,
+    response: Response,
+    me: _PortalUser = Depends(require_portal_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Eight new single-use codes, shown once. Every earlier code stops working."""
+    user = await _current_user(db, me)
+    if not user.get("totp_enabled"):
+        raise HTTPException(status_code=409, detail="Turn on two-step sign-in first.")
+    await _step_up(request, user, body.password, body.totp_code, None)
+    try:
+        codes = await asyncio.to_thread(acct.replace_recovery_codes, me.user_id)
+    except InsecureKeyError as exc:
+        raise HTTPException(status_code=503, detail="Recovery codes are not available.") from exc
+    await _record(request, me.tenant_id, me.user_id, "auth.recovery_codes_regenerated")
+    response.headers["Cache-Control"] = "no-store"
+    return {"recovery_codes": codes}
+
+
+@router.get("/me/sessions")
+async def list_my_sessions(me: _PortalUser = Depends(require_portal_user)):
+    return await asyncio.to_thread(acct.list_sessions, me.user_id, me.session_id)
+
+
+@router.post("/me/sessions/revoke-others")
+async def revoke_my_other_sessions(request: Request, me: _PortalUser = Depends(require_portal_user)):
+    if not me.session_id:
+        raise HTTPException(status_code=409, detail="Sign in again, then retry.")
+    revoked = await asyncio.to_thread(acct.revoke_other_sessions, me.user_id, me.session_id)
+    await _record(request, me.tenant_id, me.user_id, "auth.other_sessions_revoked")
+    return {"revoked": revoked}
+
+
+@router.delete("/me/sessions/{session_id}", status_code=204)
+async def revoke_my_session(
+    session_id: str, request: Request, me: _PortalUser = Depends(require_portal_user)
+):
+    if session_id == me.session_id:
+        raise HTTPException(status_code=409, detail="This is the session you are using. Sign out instead.")
+    # Scoped to the caller: someone else's session id reads as not found.
+    if not await asyncio.to_thread(acct.revoke_session, me.user_id, session_id):
+        raise HTTPException(status_code=404, detail="Session not found.")
+    await _record(request, me.tenant_id, me.user_id, "auth.session_revoked")
+
+
+@router.get("/me/security/audit-log")
+async def my_security_activity(
+    limit: int = Query(25, ge=1, le=100),
+    me: _PortalUser = Depends(require_portal_user),
+):
+    return await asyncio.to_thread(acct.list_events, me.tenant_id, me.user_id, limit)
+
+
+@router.get("/me/preferences")
+async def get_my_preferences(me: _PortalUser = Depends(require_portal_user)):
+    prefs, saved = await asyncio.to_thread(acct.get_preferences, me.user_id)
+    return {"preferences": prefs.model_dump(), "saved": saved}
+
+
+@router.put("/me/preferences")
+@_limiter.limit("60/minute")
+async def put_my_preferences(
+    request: Request,
+    body: acct.Preferences,
+    me: _PortalUser = Depends(require_portal_user),
+):
+    await asyncio.to_thread(acct.save_preferences, me.user_id, me.tenant_id, body)
+    return {"preferences": body.model_dump(), "saved": True}
 
 
 # ── Data export + account closure (GDPR Art. 15/17/20) ───────────────────────
 
-@router.get("/me/export")
+EXPORT_SCHEMA_VERSION = 2
+
+
+@router.post("/me/export")
+@_limiter.limit(_STEP_UP_IP_LIMIT)
 async def export_me(
+    request: Request,
+    body: _StepUpIn,
+    response: Response,
     me: _PortalUser = Depends(require_portal_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Everything held for this account: profile, stores, catalog, order requests, customers."""
-    user = await _get_user_by_id(db, me.user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+    """Everything held for this account, after step-up; three downloads an hour per tenant."""
+    quota, key = parse_limit(_EXPORT_LIMIT), _account_key("export", me.tenant_id)
+    too_many = HTTPException(
+        status_code=429, detail="Export limit reached. Try again later.", headers={"Retry-After": "3600"})
+    user = await _current_user(db, me)
+    # Looked at before the step-up so a recovery code is not spent on a refusal,
+    # counted after it so a wrong password does not use up a download.
+    if not _quota(_limiter.limiter.test, quota, key):
+        raise too_many
+    await _step_up(request, user, body.password, body.totp_code, body.recovery_code)
+    if not _quota(_limiter.limiter.hit, quota, key):
+        raise too_many
+
     store = await asyncio.to_thread(export_tenant, me.tenant_id)
+    prefs, _ = await asyncio.to_thread(acct.get_preferences, me.user_id)
+    await _record(request, me.tenant_id, me.user_id, "account.export_downloaded")
+    activity = await asyncio.to_thread(acct.list_events, me.tenant_id, me.user_id, acct.AUDIT_KEEP)
+    response.headers["Cache-Control"] = "no-store"
     return {
+        "schema_version": EXPORT_SCHEMA_VERSION,
         "account": {
             "email": user["email"], "display_name": user["display_name"],
             "tenant_id": user["tenant_id"], "role": user["role"],
             "created_at": user["created_at"].isoformat() if user["created_at"] else None,
         },
+        "preferences": prefs.model_dump(),
+        "security_activity": activity,
         **store,
     }
+
+
+def _quota(check: Any, limit: Any, key: str) -> bool:
+    try:
+        return bool(check(limit, "portal-export", key))
+    except Exception as exc:  # no quota store, no export
+        log.error("portal: export quota unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Export is unavailable. Try again.") from exc
 
 
 @router.post("/me/close")
@@ -843,26 +1136,15 @@ async def close_account(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Close the account at once. Password (and the authenticator code when 2FA is
-    on) is asked again, so a stolen session alone cannot do it. The last owner
-    of a tenant takes the tenant's store data with it (warden.m2m_store.closure)
-    and its API keys; anyone else only removes their own login.
+    Close the account at once. Password and second factor are asked again, so a
+    stolen session alone cannot do it. The last owner of a tenant takes the
+    tenant's store data with it (warden.m2m_store.closure) and its API keys;
+    anyone else only removes their own login.
     """
     if body.confirm != "DELETE":
         raise HTTPException(status_code=422, detail='Type DELETE to confirm.')
-    user = await _get_user_by_id(db, me.user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
-    try:
-        ok = bcrypt.checkpw(body.password.encode(), user["password_hash"].encode())
-    except ValueError:
-        ok = False
-    if not ok:
-        raise HTTPException(status_code=401, detail="Password incorrect.")
-    if user.get("totp_enabled") and not (
-        body.totp_code and pyotp.TOTP(user["totp_secret"]).verify(body.totp_code, valid_window=1)
-    ):
-        raise HTTPException(status_code=401, detail="Authenticator code required.")
+    user = await _current_user(db, me)
+    await _step_up(request, user, body.password, body.totp_code, body.recovery_code)
 
     others = (await db.execute(
         text("SELECT COUNT(*) AS n FROM warden_core.portal_users WHERE tenant_id=:tid AND id<>:id"),
@@ -875,10 +1157,12 @@ async def close_account(
         removed = await asyncio.to_thread(purge_tenant, me.tenant_id)
         await db.execute(text("DELETE FROM warden_core.portal_api_keys WHERE tenant_id=:tid"),
                          {"tid": me.tenant_id})
+        await asyncio.to_thread(acct.purge_tenant_audit, me.tenant_id)
     else:
         # Keys this person made stay with the tenant; only the reference to them goes.
         await db.execute(text("UPDATE warden_core.portal_api_keys SET created_by=NULL WHERE created_by=:id"),
                          {"id": me.user_id})
+    await asyncio.to_thread(acct.purge_user, me.user_id)
     await db.execute(text("DELETE FROM warden_core.portal_users WHERE id=:id"), {"id": me.user_id})
     await db.commit()
 
@@ -920,6 +1204,7 @@ async def list_keys(
 
 @router.post("/keys", status_code=201)
 async def create_key(
+    request: Request,
     body: _CreateKeyIn,
     me: _PortalUser = Depends(require_portal_user),
     db: AsyncSession = Depends(get_db),
@@ -948,6 +1233,7 @@ async def create_key(
     await db.commit()
     _reload_keys_file(me.tenant_id, key_hash, body.rate_limit)
     log.info("portal: API key created [tenant=%s label=%s]", me.tenant_id, body.label)
+    await _record(request, me.tenant_id, me.user_id, "apikey.created")
     return {
         "id":          key_id,
         "key":         raw_key,   # shown exactly once
@@ -984,6 +1270,7 @@ async def patch_key(
 @router.delete("/keys/{key_id}", status_code=204)
 async def revoke_key(
     key_id: str,
+    request: Request,
     me: _PortalUser = Depends(require_portal_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1005,6 +1292,7 @@ async def revoke_key(
     await db.commit()
     _reload_keys_file(me.tenant_id, key["key_hash"], 0, revoke=True)
     log.info("portal: API key revoked [tenant=%s key_id=%s]", me.tenant_id, key_id)
+    await _record(request, me.tenant_id, me.user_id, "apikey.revoked")
 
 
 # ── /stats ────────────────────────────────────────────────────────────────────

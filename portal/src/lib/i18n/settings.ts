@@ -6,6 +6,9 @@ import type { Rows } from './rows'
 const R = (...v: string[]) => v
 
 export const SETTINGS_ROWS: Rows = [
+  R('Profile & Preferences', 'Profil et préférences', 'Profil & Einstellungen', 'Perfil y preferencias', 'Profilo e preferenze', 'Perfil e preferências', 'Profil i preferencje', 'Профиль и настройки', '个人资料与偏好', 'プロフィールと環境設定', 'الملف الشخصي والتفضيلات'),
+  R('Security & Sessions', 'Sécurité et sessions', 'Sicherheit & Sitzungen', 'Seguridad y sesiones', 'Sicurezza e sessioni', 'Segurança e sessões', 'Bezpieczeństwo i sesje', 'Безопасность и сеансы', '安全与会话', 'セキュリティとセッション', 'الأمان والجلسات'),
+  R('Data & Privacy', 'Données et confidentialité', 'Daten & Datenschutz', 'Datos y privacidad', 'Dati e privacy', 'Dados e privacidade', 'Dane i prywatność', 'Данные и конфиденциальность', '数据与隐私', 'データとプライバシー', 'البيانات والخصوصية'),
   R('Account Details', 'Détails du compte', 'Kontodaten', 'Datos de la cuenta', 'Dettagli dell’account', 'Dados da conta', 'Dane konta', 'Данные аккаунта', '账户详情', 'アカウント情報', 'تفاصيل الحساب'),
   R('Security', 'Sécurité', 'Sicherheit', 'Seguridad', 'Sicurezza', 'Segurança', 'Bezpieczeństwo', 'Безопасность', '安全', 'セキュリティ', 'الأمان'),
   R('Close Account', 'Fermer le compte', 'Konto schließen', 'Cerrar la cuenta', 'Chiudi l’account', 'Encerrar conta', 'Zamknij konto', 'Закрыть аккаунт', '注销账户', 'アカウントを閉鎖', 'إغلاق الحساب'),

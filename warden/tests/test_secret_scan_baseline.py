@@ -54,7 +54,9 @@ _CONFIG = _ROOT / ".gitleaks.toml"
 #: 2026-12-10 (+1, #905): commit c78c417c, warden/m2m_store/tests/test_shop_telemetry.py:19
 #: - a made-up scrape token for one test, valid on no deployment; replaced by
 #: secrets.token_hex() in the next commit.
-BASELINE_FINDINGS = 27
+#: 2026-12-11 (+1, #909): commit 962c9612, portal Profile.tsx:21 - the name of an
+#: alert preference in the settings screen; no credential. Property renamed since.
+BASELINE_FINDINGS = 28
 
 _FINGERPRINT = re.compile(r"^[0-9a-f]{40}:[^:\s]+:[a-z0-9.\-]+:\d+$")
 

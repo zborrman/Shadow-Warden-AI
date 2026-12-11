@@ -128,3 +128,5 @@ c63a3df23c5965a5c1121076e07ac6a83b801ff3:site/src/layouts/BaseLayout.astro:gener
 33e73ada771aec33494d82c6bac4de799a1ba786:warden/tests/test_secret_scan_baseline.py:generic-api-key:50
 # PR #905: a dummy scrape token in a test (no real credential); replaced by secrets.token_hex() in the next commit.
 c78c417cb850d96763e2db018468617be447d3cb:warden/m2m_store/tests/test_shop_telemetry.py:generic-api-key:19
+# PR #909: the name of an alert preference in a typed list, not a credential.
+962c96121cd63e7f2a3aa65829ecd44ec8e5f074:portal/src/app/settings/_components/Profile.tsx:generic-api-key:21
