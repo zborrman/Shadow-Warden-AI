@@ -131,11 +131,11 @@ def pending(tenant_id: str) -> list[dict[str, Any]]:
             " AND slack_connect_state IN (?,?,?) AND status NOT IN (?,?)"
             " ORDER BY created_at DESC LIMIT 50",
             (tenant_id, PENDING, SENT, RESTRICTED, orq.CANCELLED, orq.REJECTED)).fetchall()
+    stores = {s["id"]: s for s in sf.list_stores(tenant_id)}
     out = []
     for r in rows:
-        try:
-            store = sf.get_store(r["store_id"], tenant_id)
-        except sf.StoreNotFoundError:
+        store = stores.get(r["store_id"])
+        if store is None:  # a deleted store's requests are not offered for an invite
             continue
         items = orq._base_view(r)["items"]
         out.append({
