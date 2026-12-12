@@ -299,3 +299,13 @@ def test_two_retired_keys_sharing_a_webhook_secret_confirm_both_orders(portal, s
     assert portal.delete(f"/portal/stores/{sid}/payment-config", headers=_as()).status_code == 204
     for i, order in enumerate((first, second)):
         assert _stripe_hook(store_client, order, event_id=f"evt_{i}").json()["applied"] is True
+
+
+def test_an_unreadable_old_key_does_not_block_a_payment_the_current_one_verifies(portal, store_client, psp):
+    sid, pid = _store(portal, store_client)
+    old = _buy(store_client, pid, qty=1).json()
+    with _db_lock, nc._conn() as con:
+        con.execute("UPDATE checkout_sessions SET sealed_credentials='v1:AAAA' WHERE id=?",
+                    (old["checkout_session_id"],))
+    order = _buy(store_client, pid, qty=1).json()
+    assert _stripe_hook(store_client, order).json()["applied"] is True

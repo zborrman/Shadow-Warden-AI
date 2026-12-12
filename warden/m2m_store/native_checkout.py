@@ -571,9 +571,16 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
         raise CheckoutError(404, "not_found", "Not found")
     # Every key that verifies, not the first: two sealed copies can share one webhook secret.
     matched: set[str] = set()
+    unreadable: CheckoutError | None = None
+    opened = 0
     for sealed in candidates:
-        creds = _open_credentials({"encrypted_credentials": sealed, "tenant_id": store["tenant_id"],
-                                   "store_id": store["id"]})
+        try:
+            creds = _open_credentials({"encrypted_credentials": sealed, "tenant_id": store["tenant_id"],
+                                       "store_id": store["id"]})
+        except CheckoutError as exc:  # an old copy under a rotated vault key must not block the others
+            unreadable = exc
+            continue
+        opened += 1
         if provider == "stripe":
             ok = verify_stripe_signature(raw, headers.get("stripe-signature", ""), creds.get("webhook_secret", ""))
         else:
@@ -581,6 +588,8 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
                                           creds.get("secret_key", ""))
         if ok:
             matched.add(sealed)
+    if unreadable is not None and not opened:
+        raise unreadable
     if not matched:
         telemetry.security_event(store["slug"], "checkout_bad_signature")
         raise CheckoutError(401, "bad_signature", "Signature check failed.")

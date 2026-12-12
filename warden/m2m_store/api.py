@@ -2016,7 +2016,7 @@ async def checkout_webhook(request: Request, slug: str, provider: str):
         chunks.append(chunk)
     # Per caller only: a shared quota would let unsigned traffic block the provider's callbacks.
     await asyncio.to_thread(  # the quota store is a synchronous Redis client
-        _checkout_limit, {"slug": slug[:64]}, "checkout_webhook", get_client_ip(request), 600)
+        _checkout_limit, {"slug": "_all"}, "checkout_webhook", get_client_ip(request), 600)  # one bucket per caller
     try:
         return await asyncio.to_thread(
             native_checkout.handle_webhook, slug, provider, b"".join(chunks), request.headers)
