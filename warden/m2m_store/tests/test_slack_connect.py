@@ -400,3 +400,5 @@ def test_a_saved_route_can_be_sent_straight_back(portal, fake):
     saved, = portal.get(f"{BASE}/status", headers=_as()).json()["routes"]
     r = portal.put(f"{BASE}/routing", headers=_as(), json=saved | {"notify_conversions": False})
     assert r.status_code == 200, r.text
+    stored, = portal.get(f"{BASE}/status", headers=_as()).json()["routes"]
+    assert stored["notify_conversions"] is False
