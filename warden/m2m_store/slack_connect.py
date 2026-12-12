@@ -721,11 +721,11 @@ def notify(tenant_id: str, store_id: str, event: str, facts: dict[str, str] | No
 
 # ── Deal rooms ────────────────────────────────────────────────────────────────
 
-def _create_room(tenant_id: str, name: str, bot_user_id: str) -> str:
+def _create_room(tenant_id: str, name: str, bot_user_id: str, reuse: bool) -> str:
     try:
         res = _api(tenant_id, "conversations.create", {"name": name, "is_private": "true"})
     except SlackError as exc:
-        if exc.code != "name_taken":
+        if exc.code != "name_taken" or not reuse:
             raise
         # An earlier create whose answer was lost: reuse the room only if our bot made it.
         for c in _conversations(tenant_id, "private_channel"):
@@ -748,8 +748,12 @@ def connect_deal_room(tenant_id: str, req: SlackConnectDealRoomInviteRequest) ->
 
 
 def create_deal_room(tenant_id: str, store_id: str, name: str, partner_email: str,
-                     external_limited: bool) -> str:
-    """Create (or reuse) the private room, add the seller, invite the partner. Returns the channel id."""
+                     external_limited: bool, *, reuse: bool = True) -> str:
+    """Create the private room, add the seller, invite the partner. Returns the channel id.
+
+    ``reuse`` lets an existing room of that name be used again. It must be False for a name a
+    person typed: that could be another buyer's room.
+    """
     ws = _workspace(tenant_id)
     if ws is None or ws["status"] != "CONNECTED":
         raise SlackNotConnectedError("connect a Slack workspace first")
@@ -759,7 +763,8 @@ def create_deal_room(tenant_id: str, store_id: str, name: str, partner_email: st
         known = con.execute("SELECT channel_id FROM slack_connect_invites WHERE tenant_id=? AND store_id=?"
                             " AND team_id=? AND channel_name=? LIMIT 1",
                             (tenant_id, store_id, ws["team_id"], name)).fetchone()
-    channel_id = known["channel_id"] if known else _create_room(tenant_id, name, ws["bot_user_id"])
+    channel_id = (known["channel_id"] if known and reuse
+                  else _create_room(tenant_id, name, ws["bot_user_id"], reuse))
     # The bot is the room's only member until the seller is added.
     try:
         _api(tenant_id, "conversations.invite", {"channel": channel_id, "users": ws["installer_user_id"]})

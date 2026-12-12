@@ -196,10 +196,12 @@ def approve(tenant_id: str, order_request_id: str, channel_name: str | None = No
     channel_id = None
     try:
         email = str(orq._open(r["contact_enc"]).get("email") or "")
-        name = channel_name or build_deal_room_channel_name(
+        derived = build_deal_room_channel_name(
             store_slug=store["slug"], buyer_domain=r["buyer_email_domain"] or "",
             order_request_id=order_request_id)
-        channel_id = slack.create_deal_room(tenant_id, r["store_id"], name, email, True)
+        name = channel_name or derived
+        # Only this order's own derived name may reuse a room: a typed one could be another buyer's.
+        channel_id = slack.create_deal_room(tenant_id, r["store_id"], name, email, True, reuse=name == derived)
         state = SENT
     except slack.SlackError as exc:
         if exc.code in slack.PAID_ERRORS:

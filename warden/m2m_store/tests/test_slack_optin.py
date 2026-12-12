@@ -152,3 +152,15 @@ def test_local_domain_classes_and_channel_names():
     name = optin.build_deal_room_channel_name(store_slug="S" * 60, buyer_domain="b" * 60 + ".com",
                                               order_request_id="o1")
     assert len(name) <= 80 and re.fullmatch(r"[a-z0-9-]+", name)
+
+
+def test_a_typed_name_cannot_put_two_buyers_in_one_room(portal, store_client, fake):
+    _, pid = _ready(portal, store_client, fake)
+    first, second = _order(store_client, pid), _order(store_client, pid, email="b@other-co.com")
+    taken = _approve(portal, first["id"]).json()["channel_name"]
+    fake.errors["conversations.create"] = "name_taken"
+    fake.listed = [{"id": "C999", "name": taken, "creator": "U1"}]
+    r = _approve(portal, second["id"], channel_name=taken)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "name_taken", r.text
+    assert len(fake.of("conversations.inviteShared")) == 1
+    assert _state(second["id"])["slack_connect_state"] == "OPTED_IN_PENDING"

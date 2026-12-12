@@ -1680,7 +1680,7 @@ async def slack_refresh_plan(me: _PortalUser = Depends(require_portal_user)):
 @router.get("/integrations/slack/pending-approvals")
 async def slack_pending_approvals(me: _PortalUser = Depends(require_portal_user)):
     _slack_manager(me)
-    _slack_quota(me.tenant_id, "pending", 30)
+    _slack_quota(me.tenant_id, "pending", 10)
     return {"requests": await _slack(slack_optin.pending, me.tenant_id)}
 
 

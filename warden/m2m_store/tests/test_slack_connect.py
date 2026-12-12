@@ -121,7 +121,9 @@ def _rows(table):
 
 
 ROUTES = (("get", "/status"), ("post", "/oauth/start"), ("post", "/oauth/exchange"), ("delete", "/disconnect"),
-          ("get", "/channels"), ("put", "/routing"), ("post", "/test-message"), ("post", "/connect-deal-room"))
+          ("get", "/channels"), ("put", "/routing"), ("post", "/test-message"), ("post", "/connect-deal-room"),
+          ("post", "/refresh-plan"), ("get", "/pending-approvals"),
+          ("post", "/order-requests/o1/approve-connect"), ("post", "/order-requests/o1/dismiss-connect"))
 
 
 def test_every_route_needs_a_portal_session_and_changes_need_an_owner_or_admin(portal, fake, monkeypatch):
