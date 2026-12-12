@@ -60,6 +60,18 @@ or documents. A Slack Connect invite is one explicit seller click with the conse
 invites automatically. Quota and 180-day document alerts fire only when the seller opens the page
 that computes them. Nothing else is exempted.
 
+**Task 17B amendment to the Slack Connect exemption (owner, 2026-12-12).** A buyer may tick
+"prefer a shared Slack Connect channel" on the storefront order form. The public side only
+records it (`warden/m2m_store/slack_optin.py`): it never creates a channel or sends an invite,
+and the only public fact is the boolean `slack_connect_opt_in_available` (workspace connected,
+paid plan, store switch on - the switch lives on the channel route, store override else the
+organization default). One more method (`team.billing.info`) and scope (`team.billing:read`);
+an invite refused as paid-only turns the flag off until the seller checks the plan again. The
+buyer's email **domain** (not the address) is stored in the clear on the order request for
+opted-in requests, exported with it, and named in the Slack alert with its corporate/freemail
+class; the local part and the order note never go to Slack. The invite is the seller's one
+click, `external_limited`.
+
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
 "Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
 It brings one new outside integration, the USPTO **TSDR** status API, read-only,

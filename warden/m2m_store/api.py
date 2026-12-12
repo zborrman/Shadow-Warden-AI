@@ -76,6 +76,7 @@ from warden.m2m_store import (
     media,
     plans,
     sales_agent,
+    slack_optin,
     store_quota,
     telemetry,
     tm_search,
@@ -676,7 +677,8 @@ _PUBLIC_IMAGE_LIMIT = "600/minute"
 async def storefront(request: Request, slug: str):
     with _store_errors():
         store = sf.get_public_store(slug)
-        return store | {"categories": sf.category_tree(store["id"])}
+        return store | {"categories": sf.category_tree(store["id"]),
+                        "slack_connect_opt_in_available": slack_optin.available(store["id"])}
 
 
 @router.get("/storefront/{slug}/catalog/ucp", response_model=dict)
@@ -726,6 +728,8 @@ async def create_order_request(request: Request, slug: str, body: orq.OrderReque
                                background_tasks: BackgroundTasks):
     with _store_errors():
         view, token, seller_tenant = orq.create_request(slug, body)
+    if body.prefer_slack_connect:
+        slack_optin.record(view["id"], body.contact.email)
     from warden.webhook_dispatch import dispatch_tenant_event
     background_tasks.add_task(
         dispatch_tenant_event, tenant_id=seller_tenant,

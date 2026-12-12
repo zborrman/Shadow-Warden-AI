@@ -43339,6 +43339,161 @@
           }
         ]
       }
+    },
+    "/portal/integrations/slack/refresh-plan": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Refresh Plan",
+        "operationId": "slack_refresh_plan_portal_integrations_slack_refresh_plan_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/integrations/slack/pending-approvals": {
+      "get": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Pending Approvals",
+        "operationId": "slack_pending_approvals_portal_integrations_slack_pending_approvals_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/integrations/slack/order-requests/{order_request_id}/approve-connect": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Approve Connect",
+        "operationId": "slack_approve_connect_portal_integrations_slack_order_requests__order_request_id__approve_connect_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Order Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ApproveConnect"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/portal/integrations/slack/order-requests/{order_request_id}/dismiss-connect": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Dismiss Connect",
+        "operationId": "slack_dismiss_connect_portal_integrations_slack_order_requests__order_request_id__dismiss_connect_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Order Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -44026,6 +44181,25 @@
           "resolved"
         ],
         "title": "ApprovalResponse"
+      },
+      "ApproveConnect": {
+        "properties": {
+          "channel_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{1,79}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ApproveConnect"
       },
       "AssetRegisterRequest": {
         "properties": {
@@ -48103,6 +48277,11 @@
             "maxLength": 1000,
             "title": "Note",
             "default": ""
+          },
+          "prefer_slack_connect": {
+            "type": "boolean",
+            "title": "Prefer Slack Connect",
+            "default": false
           },
           "locale": {
             "type": "string",
@@ -53747,6 +53926,11 @@
             "type": "boolean",
             "title": "Notify Quota 80Pct",
             "default": true
+          },
+          "allow_buyer_slack_connect_opt_in": {
+            "type": "boolean",
+            "title": "Allow Buyer Slack Connect Opt In",
+            "default": false
           }
         },
         "additionalProperties": false,

@@ -43,6 +43,7 @@ class FakeSlack:
         self.errors: dict[str, str] = {}
         self.raises: Exception | None = None
         self.token = _token()
+        self.plan = "std"
         self.listed: list[dict] = [{"id": "C123", "name": "sales", "is_member": True}]
 
     def post(self, method, data, headers):
@@ -52,12 +53,13 @@ class FakeSlack:
         if method in self.errors:
             return httpx.Response(200, json={"ok": False, "error": self.errors[method]})
         body = {
-            "oauth.v2.access": {"access_token": self.token, "bot_user_id": "U1", "scope": "chat:write",
+            "oauth.v2.access": {"access_token": self.token, "bot_user_id": "U1", "scope": "chat:write,conversations.connect:write",
                                 "authed_user": {"id": "U9"},
                                 "team": {"id": "T1", "name": "Acme"}},
             "conversations.list": {"channels": self.listed},
             "conversations.create": {"channel": {"id": "C999"}},
             "conversations.inviteShared": {"invite_id": "I1"},
+            "team.billing.info": {"plan": self.plan},
         }.get(method, {})
         return httpx.Response(200, json={"ok": True} | body)
 
@@ -119,7 +121,9 @@ def _rows(table):
 
 
 ROUTES = (("get", "/status"), ("post", "/oauth/start"), ("post", "/oauth/exchange"), ("delete", "/disconnect"),
-          ("get", "/channels"), ("put", "/routing"), ("post", "/test-message"), ("post", "/connect-deal-room"))
+          ("get", "/channels"), ("put", "/routing"), ("post", "/test-message"), ("post", "/connect-deal-room"),
+          ("post", "/refresh-plan"), ("get", "/pending-approvals"),
+          ("post", "/order-requests/o1/approve-connect"), ("post", "/order-requests/o1/dismiss-connect"))
 
 
 def test_every_route_needs_a_portal_session_and_changes_need_an_owner_or_admin(portal, fake, monkeypatch):

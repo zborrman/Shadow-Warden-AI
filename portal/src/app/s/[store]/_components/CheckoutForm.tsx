@@ -41,6 +41,7 @@ export function CheckoutForm(
   const { t, store, currency, locale, base } = useStorefront()
   const router = useRouter()
   const [f, setF] = useState<Fields>(EMPTY)
+  const [slackOptIn, setSlackOptIn] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<OrderError | null>(null)
 
@@ -58,6 +59,7 @@ export function CheckoutForm(
       const placed = await placeOrderRequest(store.slug, {
         items, currency, country, locale, timezone: buyerTimezone(),
         note: note.trim(),
+        prefer_slack_connect: !!store.slack_connect_opt_in_available && slackOptIn,
         contact: Object.fromEntries(
           Object.entries(contact).map(([k, v]) => [k, v.trim()]),
         ) as typeof contact,
@@ -116,6 +118,15 @@ export function CheckoutForm(
                   className={`${input} h-auto py-2`} />
       </label>
 
+      {store.slack_connect_opt_in_available && (
+        <label className="flex items-start gap-2 text-sm text-slate-200">
+          <input type="checkbox" className="mt-1" checked={slackOptIn} onChange={e => setSlackOptIn(e.target.checked)}
+                 aria-describedby="slack-optin-help" />
+          <span>{t.slackOptIn}
+            <span id="slack-optin-help" className="block text-xs text-slate-400">{t.slackOptInHelp}</span>
+          </span>
+        </label>
+      )}
       <p className="text-xs text-slate-400">{t.requestIntro}</p>
       <button type="submit" disabled={!valid || busy}
               className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-brand-500 text-sm

@@ -40,6 +40,7 @@ async function call<T>(path: string, init: RequestInit): Promise<T> {
 }
 
 export interface OrderRequestBody {
+  prefer_slack_connect?: boolean
   items: { product_id: string; qty: number }[]
   currency: string
   country: string

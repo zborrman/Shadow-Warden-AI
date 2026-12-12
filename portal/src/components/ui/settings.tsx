@@ -41,10 +41,13 @@ export function PanelActions({ children }: { children: React.ReactNode }) {
   return <div className="flex justify-end gap-2 px-5 py-3">{children}</div>
 }
 
-export function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Switch({ checked, onChange, label, disabled }: {
+  checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean
+}) {
   return (
-    <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)}
-            className={clsx('relative h-6 w-11 rounded-full transition-colors', checked ? 'bg-brand-400' : 'bg-white/10')}>
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled}
+            onClick={() => onChange(!checked)}
+            className={clsx('relative h-6 w-11 rounded-full transition-colors disabled:opacity-40', checked ? 'bg-brand-400' : 'bg-white/10')}>
       <span className={clsx('absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform',
         checked && 'translate-x-5')} />
     </button>
