@@ -1,11 +1,13 @@
 'use client'
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { Loader2, Package, Trash2, Truck } from 'lucide-react'
+import { Loader2, Lock, Package, Trash2, Truck } from 'lucide-react'
 import { MAX_QTY, useCart } from '@/lib/storefront/cart'
+import { createCheckoutSession, tokenKey } from '@/lib/storefront/checkout'
 import { fmt } from '@/lib/storefront/i18n'
+import { OrderRequestError, type OrderError } from '@/lib/storefront/orders'
 import type { Feed, ShippingQuote } from '@/lib/storefront/types'
-import { CheckoutForm } from './CheckoutForm'
+import { CheckoutForm, errorText } from './CheckoutForm'
 import { imageSrc, PUBLIC_API } from './Price'
 import { useStorefront } from './StorefrontProvider'
 
@@ -23,6 +25,10 @@ export function CartView({ feed }: { feed: Feed }) {
   const [quote, setQuote] = useState<QuoteState>({ kind: 'idle' })
   // Set once a request is placed: the cart empties while the page navigates away.
   const [leaving, setLeaving] = useState(false)
+  const [paying, setPaying] = useState(false)
+  const [payError, setPayError] = useState<OrderError | null>(null)
+  const [wholesale, setWholesale] = useState(false)
+  const canPay = store.checkout_mode === 'NATIVE_CHECKOUT' || store.checkout_mode === 'HYBRID'
 
   const byId = new Map(feed.products.map(p => [p.id, p]))
   const lines = cart.lines.flatMap(l => {
@@ -50,6 +56,25 @@ export function CartView({ feed }: { feed: Feed }) {
       setQuote({ kind: 'ok', quote: await res.json(), country: dest })
     } catch {
       setQuote({ kind: 'error' })
+    }
+  }
+
+  async function pay(q: ShippingQuote, dest: string) {
+    setPaying(true)
+    setPayError(null)
+    try {
+      const s = await createCheckoutSession(store.slug, {
+        items: lines.map(l => ({ product_id: l.id, quantity: l.qty })),
+        customer_country: dest,
+        shipping_zone_id: q.zone_id,
+      })
+      // Without the token the return page could never confirm the payment, so do not leave without it.
+      sessionStorage.setItem(tokenKey(s.checkout_session_id), JSON.stringify(
+        { token: s.status_token, ids: lines.map(l => l.id) }))
+      window.location.assign(s.checkout_url)
+    } catch (err) {
+      setPayError(err instanceof OrderRequestError ? err.kind : 'failed')
+      setPaying(false)
     }
   }
 
@@ -179,9 +204,34 @@ export function CartView({ feed }: { feed: Feed }) {
 
           <div className="border-t border-white/[0.06] pt-4">
             {quote.kind === 'ok' && subtotal !== null ? (
-              <CheckoutForm items={lines.map(l => ({ product_id: l.id, qty: l.qty }))}
-                            country={quote.country}
-                            onPlaced={() => { setLeaving(true); cart.clear() }} />
+              <div className="space-y-3">
+                {canPay && (
+                  <>
+                    <button type="button" onClick={() => pay(quote.quote, quote.country)} disabled={paying}
+                            className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-brand-500
+                                       text-sm font-bold text-dark-950 hover:brightness-110 disabled:opacity-40">
+                      {paying ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                              : <Lock className="h-4 w-4" aria-hidden />}
+                      {t.payNow}
+                    </button>
+                    <div aria-live="polite" className="text-xs">
+                      {payError && <p className="text-red-400" role="alert">{errorText(t, payError)}</p>}
+                    </div>
+                    {store.checkout_mode === 'HYBRID' && (
+                      <button type="button" onClick={() => setWholesale(v => !v)} aria-expanded={wholesale}
+                              className="h-10 w-full rounded-lg border border-brand-400/40 text-sm font-semibold
+                                         text-brand-300 hover:bg-brand-500/10">
+                        {t.requestWholesale}
+                      </button>
+                    )}
+                  </>
+                )}
+                {(!canPay || (store.checkout_mode === 'HYBRID' && wholesale)) && (
+                  <CheckoutForm items={lines.map(l => ({ product_id: l.id, qty: l.qty }))}
+                                country={quote.country}
+                                onPlaced={() => { setLeaving(true); cart.clear() }} />
+                )}
+              </div>
             ) : (
               <p className="text-xs text-slate-400">{t.quoteFirst}</p>
             )}

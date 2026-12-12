@@ -54,10 +54,10 @@ from warden.config import settings
 from warden.db.connection import get_db
 from warden.db.sql_safety import safe_set_clause
 from warden.limiter import limiter as _limiter
+from warden.m2m_store import ai_feeds, native_checkout, slack_optin, store_quota
 from warden.m2m_store import order_requests as orq
 from warden.m2m_store import scoped_keys_and_billing as scoped
 from warden.m2m_store import slack_connect as slack
-from warden.m2m_store import slack_optin, store_quota
 from warden.m2m_store.closure import export_tenant, purge_tenant
 from warden.m2m_store.storefront import StoreNotFoundError
 from warden.observability import Reason, record_failopen
@@ -1703,3 +1703,54 @@ async def slack_dismiss_connect(order_request_id: str, me: _PortalUser = Depends
     _slack_quota(me.tenant_id, "approve", 10)
     await _slack(slack_optin.dismiss, me.tenant_id, order_request_id)
     return {"state": "DISMISSED"}
+
+
+# ── Hosted checkout settings (Task 18) ────────────────────────────────────────
+
+async def _checkout(me: _PortalUser, fn, *args):
+    if me.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Payment settings need an owner or admin.")
+    try:
+        store_quota.enforce("checkout-config", me.tenant_id, "-", ((60, 20),))
+    except store_quota.StoreQuotaError as exc:
+        raise HTTPException(status_code=429, detail="Too many requests. Try again shortly.",
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
+    try:
+        return await asyncio.to_thread(fn, *args)
+    except StoreNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Not found.") from exc
+    except native_checkout.CheckoutError as exc:
+        raise HTTPException(status_code=exc.status,
+                            detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@router.get("/stores/{store_id}/payment-config")
+async def get_payment_config(store_id: str, me: _PortalUser = Depends(require_portal_user)):
+    return await _checkout(me, native_checkout.get_config, store_id, me.tenant_id)
+
+
+@router.put("/stores/{store_id}/payment-config")
+async def put_payment_config(store_id: str, request: Request,
+                             me: _PortalUser = Depends(require_portal_user)):
+    # Validated here: the app's own 422 answer repeats the rejected input, and this input holds keys.
+    try:
+        body = native_checkout.PaymentConfigIn.model_validate(await request.json())
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Check the payment settings.") from None
+    result = await _checkout(me, native_checkout.put_config, store_id, me.tenant_id, body)
+    await asyncio.to_thread(ai_feeds.invalidate_store, store_id)
+    await _record(request, me.tenant_id, me.user_id, "store.payment_config_updated")
+    return result
+
+
+@router.delete("/stores/{store_id}/payment-config", status_code=204)
+async def delete_payment_config(store_id: str, request: Request,
+                                me: _PortalUser = Depends(require_portal_user)):
+    await _checkout(me, native_checkout.delete_config, store_id, me.tenant_id)
+    await asyncio.to_thread(ai_feeds.invalidate_store, store_id)
+    await _record(request, me.tenant_id, me.user_id, "store.payment_config_removed")
+
+
+@router.get("/stores/{store_id}/paid-orders")
+async def list_paid_orders(store_id: str, me: _PortalUser = Depends(require_portal_user)):
+    return {"orders": await _checkout(me, native_checkout.paid_orders, store_id, me.tenant_id)}

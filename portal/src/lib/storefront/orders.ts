@@ -28,7 +28,7 @@ function kindOf(status: number): OrderError {
   return 'failed'
 }
 
-async function call<T>(path: string, init: RequestInit): Promise<T> {
+export async function call<T>(path: string, init: RequestInit): Promise<T> {
   let res: Response
   try {
     res = await fetch(`${PUBLIC_API}/m2m-store/storefront/${path}`, { cache: 'no-store', ...init })

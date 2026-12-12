@@ -74,6 +74,7 @@ from warden.m2m_store import (
     ai_feeds,
     attribution,
     media,
+    native_checkout,
     plans,
     sales_agent,
     slack_optin,
@@ -554,6 +555,7 @@ async def delete_store(store_id: str, auth: AuthResult = OwnerDep):
     try:
         with _store_errors():
             sf.delete_store(store_id, auth.tenant_id)
+            native_checkout.wipe_store(store_id)  # a deleted store keeps no payment keys
     finally:
         await asyncio.to_thread(ai_feeds.invalidate_store, store_id)
 
@@ -678,7 +680,8 @@ async def storefront(request: Request, slug: str):
     with _store_errors():
         store = sf.get_public_store(slug)
         return store | {"categories": sf.category_tree(store["id"]),
-                        "slack_connect_opt_in_available": slack_optin.available(store["id"])}
+                        "slack_connect_opt_in_available": slack_optin.available(store["id"]),
+                        "checkout_mode": native_checkout.checkout_mode(store["id"])}
 
 
 @router.get("/storefront/{slug}/catalog/ucp", response_model=dict)
@@ -1934,3 +1937,87 @@ async def put_tax_profile(body: scoped.BillingTaxProfileUpdate,
         store_quota.enforce("tax-profile", user.tenant_id, "-", ((60, 20),))
     return await asyncio.to_thread(scoped.save_profile, user.tenant_id, body)
 
+
+# ── Hosted checkout on the seller's own payment account (Task 18) ─────────────
+
+def _checkout_refusal(exc: native_checkout.CheckoutError) -> HTTPException:
+    if exc.status == 404:
+        return HTTPException(status_code=404, detail="Not found")
+    return HTTPException(status_code=exc.status, detail={"code": exc.code, "message": exc.message})
+
+
+def _checkout_limit(store: dict[str, Any], scope: str, who: str, per_minute: int) -> None:
+    try:
+        store_quota.enforce(scope, who, store["slug"], ((60, per_minute),))
+    except store_quota.StoreQuotaError as exc:
+        telemetry.security_event(store["slug"], "rate_limit_429")
+        raise HTTPException(status_code=429, detail=str(exc),
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
+
+
+def checkout_store(request: Request, slug: str) -> dict[str, Any]:
+    """A visible store that takes payments, else a bare 404 before any body is read."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MCP_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Request too large")
+    try:
+        store = sf.get_public_store(slug)
+    except sf.StoreNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    if not native_checkout.enabled(store["id"]):
+        raise HTTPException(status_code=404, detail="Not found")
+    return store
+
+
+CheckoutStore = Depends(checkout_store)
+
+
+@router.post("/storefront/{slug}/checkout/sessions", response_model=dict, status_code=201)
+async def create_checkout_session(request: Request, slug: str, store: dict[str, Any] = CheckoutStore):
+    from warden.client_ip import get_client_ip
+
+    _checkout_limit(store, "checkout_ip", get_client_ip(request), 20)
+    _checkout_limit(store, "checkout_slug", "public", 120)
+    body: native_checkout.SessionIn = await _agent_body(request, native_checkout.SessionIn)
+    try:
+        with _store_errors():
+            return await asyncio.to_thread(native_checkout.create_session, store, body)
+    except native_checkout.CheckoutError as exc:
+        raise _checkout_refusal(exc) from exc
+
+
+@router.post("/storefront/{slug}/checkout/status", response_model=dict)
+async def checkout_session_status(request: Request, slug: str):
+    """Also after the seller switched checkout off: a buyer can still see their own order."""
+    from warden.client_ip import get_client_ip
+
+    try:
+        store = sf.get_public_store(slug)
+    except sf.StoreNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    _checkout_limit(store, "checkout_status", get_client_ip(request), 60)
+    body: native_checkout.StatusIn = await _agent_body(request, native_checkout.StatusIn)
+    try:
+        return await asyncio.to_thread(native_checkout.status, store["id"], body)
+    except native_checkout.CheckoutError as exc:
+        raise _checkout_refusal(exc) from exc
+
+
+@router.post("/storefront/{slug}/webhooks/{provider}", response_model=dict)
+async def checkout_webhook(request: Request, slug: str, provider: str):
+    """The only thing that marks an order paid. The signature is checked over the raw bytes."""
+    from warden.client_ip import get_client_ip
+
+    size, chunks = 0, []
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > native_checkout.MAX_WEBHOOK_BYTES:
+            raise HTTPException(status_code=413, detail="Request too large")
+        chunks.append(chunk)
+    # Per caller only: a shared quota would let unsigned traffic block the provider's callbacks.
+    _checkout_limit({"slug": slug[:64]}, "checkout_webhook", get_client_ip(request), 600)
+    try:
+        return await asyncio.to_thread(
+            native_checkout.handle_webhook, slug, provider, b"".join(chunks), request.headers)
+    except native_checkout.CheckoutError as exc:
+        raise _checkout_refusal(exc) from exc

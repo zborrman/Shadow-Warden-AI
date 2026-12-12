@@ -9,7 +9,7 @@ export interface Price { currency: string; amount_minor: number }
 // ── Constants (mirror warden/m2m_store/models.py) ─────────────────────────────
 
 export const MINOR_DIGITS: Record<string, number> = {
-  USD: 2, EUR: 2, GBP: 2, CHF: 2, CAD: 2, AUD: 2, JPY: 0,
+  USD: 2, EUR: 2, GBP: 2, CHF: 2, CAD: 2, AUD: 2, JPY: 0, ILS: 2,
 }
 export const CURRENCIES = Object.keys(MINOR_DIGITS)
 export const SETTLEMENT_CURRENCY = 'USD'

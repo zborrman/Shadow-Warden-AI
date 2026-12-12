@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import agentic_profile as agentic
-from . import ai_feeds, attribution, sales_agent, slack_connect
+from . import ai_feeds, attribution, native_checkout, sales_agent, slack_connect
 from . import connected_sites as csites
 from . import customers as cust
 from . import order_requests as orq
@@ -78,6 +78,7 @@ def export_tenant(tenant_id: str) -> dict[str, Any]:
         } | tm.export_store(sid, tenant_id) | agentic.export_store(sid, tenant_id)
         | csites.export_store(sid, tenant_id)
         | ai_feeds.export_store(sid, tenant_id)
+        | native_checkout.export_store(sid, tenant_id)
         | sales_agent.export_store(sid, tenant_id)
         | attribution.export_store(sid, tenant_id)
         | doc_reg.export_store(sid, tenant_id))
@@ -117,7 +118,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
         for kind, sql in (_BY_TENANT | tm.PURGE_SQL | agentic.PURGE_SQL | csites.PURGE_SQL | ai_feeds.PURGE_SQL
                      | sales_agent.PURGE_SQL | attribution.PURGE_SQL
                      | doc_reg.PURGE_SQL | scoped.PURGE_SQL
-                     | slack_connect.PURGE_SQL).items():
+                     | slack_connect.PURGE_SQL | native_checkout.PURGE_SQL).items():
             removed[kind] = con.execute(sql, (tenant_id,)).rowcount
 
         removed["stores"] = con.execute(
