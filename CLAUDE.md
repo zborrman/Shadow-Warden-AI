@@ -81,7 +81,8 @@ keys are refused. Keys are AES-256-GCM sealed (key derived from `VAULT_MASTER_KE
 and store, 503 without it), never returned or exported. The server prices every order; only a
 signature-verified webhook with a matching amount and currency marks it PAID. Raw webhook bodies
 and buyer details are not stored. Off by default per store. Not yet run against real Stripe or
-PayPlus; the PayPlus callback field names are unverified (the parser fails closed). No stock hold
+PayPlus; the PayPlus callback field names are unverified (the parser fails closed). After keys are removed or replaced, orders already open can still be confirmed
+for 3 days with the keys they were opened with (sealed copy on the session row). No stock hold
 at session creation: a sale of stock already gone is flagged `oversold`.
 
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a

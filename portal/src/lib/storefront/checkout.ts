@@ -12,7 +12,7 @@ export interface CheckoutSession {
   status_token: string
 }
 
-export type CheckoutState = 'OPEN' | 'PAID' | 'EXPIRED' | 'FAILED'
+export type CheckoutState = 'OPEN' | 'PROCESSING' | 'PAID' | 'EXPIRED' | 'FAILED'
 
 export const tokenKey = (id: string) => `sw_checkout:${id}`
 

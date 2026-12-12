@@ -2006,13 +2006,16 @@ async def checkout_session_status(request: Request, slug: str):
 @router.post("/storefront/{slug}/webhooks/{provider}", response_model=dict)
 async def checkout_webhook(request: Request, slug: str, provider: str):
     """The only thing that marks an order paid. The signature is checked over the raw bytes."""
+    from warden.client_ip import get_client_ip
+
     size, chunks = 0, []
     async for chunk in request.stream():
         size += len(chunk)
         if size > native_checkout.MAX_WEBHOOK_BYTES:
             raise HTTPException(status_code=413, detail="Request too large")
         chunks.append(chunk)
-    _checkout_limit({"slug": slug[:64]}, "checkout_webhook", "public", 600)
+    # Per caller only: a shared quota would let unsigned traffic block the provider's callbacks.
+    _checkout_limit({"slug": slug[:64]}, "checkout_webhook", get_client_ip(request), 600)
     try:
         return await asyncio.to_thread(
             native_checkout.handle_webhook, slug, provider, b"".join(chunks), request.headers)

@@ -16,7 +16,7 @@ type Notice = 'none' | 'confirming' | 'paid' | 'pending' | 'canceled'
  */
 export function CheckoutReturn() {
   const { t, store } = useStorefront()
-  const { clear } = useCart(store.slug)
+  const { remove } = useCart(store.slug)
   const [notice, setNotice] = useState<Notice>('none')
 
   useEffect(() => {
@@ -25,8 +25,10 @@ export function CheckoutReturn() {
     if (mode === 'cancel') { setNotice('canceled'); return }
     const id = q.get('cs') || ''
     if (mode !== 'return' || !id) return
-    let token = ''
-    try { token = sessionStorage.getItem(tokenKey(id)) || '' } catch { /* storage blocked */ }
+    let saved: { token?: string; ids?: string[]; done?: boolean } = {}
+    try { saved = JSON.parse(sessionStorage.getItem(tokenKey(id)) || '{}') } catch { /* storage blocked */ }
+    if (saved.done) { setNotice('paid'); return }  // handled once: a reopened link leaves the cart alone
+    const { token, ids = [] } = saved
     if (!token) { setNotice('pending'); return }
 
     let stopped = false
@@ -37,7 +39,12 @@ export function CheckoutReturn() {
       let state = 'OPEN'
       try { state = (await getCheckoutStatus(store.slug, id, token)).state } catch { /* ask again */ }
       if (stopped) return
-      if (state === 'PAID') { setNotice('paid'); clear(); return }
+      if (state === 'PAID') {
+        setNotice('paid')
+        ids.forEach(remove)  // only what was bought
+        try { sessionStorage.setItem(tokenKey(id), JSON.stringify({ done: true })) } catch { /* not persisted */ }
+        return
+      }
       if (state !== 'OPEN' || ++polls >= MAX_POLLS) { setNotice('pending'); return }
       timer = setTimeout(poll, POLL_MS)
     }

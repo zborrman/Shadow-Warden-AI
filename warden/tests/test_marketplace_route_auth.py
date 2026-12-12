@@ -84,6 +84,12 @@ _KNOWN_OPEN: frozenset[str] = frozenset({
     "POST /m2m-store/storefront/{slug}/agent/chat",
     "POST /m2m-store/storefront/{slug}/agent/checkout-plan",
     "POST /m2m-store/storefront/{slug}/mcp",
+    # Task 18: hosted checkout on the seller's own payment account. A buyer has no key: sessions are
+    # gated (store takes payments), priced by the server and rate limited; status needs the session's
+    # one-time token; the webhook's authentication is the provider's signature over the raw body.
+    "POST /m2m-store/storefront/{slug}/checkout/sessions",
+    "POST /m2m-store/storefront/{slug}/checkout/status",
+    "POST /m2m-store/storefront/{slug}/webhooks/{provider}",
     # Task 13: the client site reports a conversion with the signed handoff token (HMAC, constant-time
     # compare, replay counts once, aggregates only). Gate first, then 60/min per caller.
     "POST /m2m-store/storefront/{slug}/agent/attribution/confirm",

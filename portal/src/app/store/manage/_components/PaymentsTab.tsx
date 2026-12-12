@@ -56,7 +56,7 @@ const box = 'rounded-xl border border-white/10 bg-dark-800 p-4'
 
 export function PaymentsTab({ store }: { store: Store }) {
   const qc = useQueryClient()
-  const base = `/portal/stores/${store.id}`
+  const base = `/stores/${store.id}`  // `api` already sits under /portal
   const key = ['m2m-payment-config', store.id]
   const config = useQuery({
     queryKey: key,
@@ -100,7 +100,7 @@ export function PaymentsTab({ store }: { store: Store }) {
   })
   const remove = useMutation({
     mutationFn: () => api.delete(`${base}/payment-config`),
-    onSuccess: () => done(undefined, 'Keys removed. The store takes quote requests only.'),
+    onSuccess: () => done(undefined, 'Keys removed. No new payments; pages already open can still be confirmed for 3 days.'),
     onError: e => toast.error(errorMessage(e)),
   })
 
@@ -187,9 +187,9 @@ export function PaymentsTab({ store }: { store: Store }) {
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" disabled={save.isPending}>Save payment settings</Button>
+          <Button type="submit" disabled={save.isPending || remove.isPending}>Save payment settings</Button>
           {saved.has_credentials && (
-            <Button type="button" variant="outline" disabled={remove.isPending} onClick={() => remove.mutate()}>
+            <Button type="button" variant="outline" disabled={save.isPending || remove.isPending} onClick={() => remove.mutate()}>
               Remove keys
             </Button>
           )}

@@ -33,7 +33,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from warden.config import settings
 from warden.db.ddl_registry import register
 from warden.observability import Reason, record_failopen
-from warden.secret_keys import _master_secret
 
 from . import slack_connect, telemetry
 from . import storefront as sf
@@ -56,6 +55,8 @@ SESSION_SECONDS = 31 * 60  # Stripe's shortest lifetime is 30 minutes
 STRIPE_TOLERANCE_S = 300
 MAX_WEBHOOK_BYTES = 64 * 1024
 MAX_LINES = 20
+# How long an unfinished order can still be confirmed after its page expired (Stripe retries for 3 days).
+CONFIRM_GRACE_SECONDS = 3 * 24 * 3600
 
 register("m2m_store", "native_checkout", """
     CREATE TABLE IF NOT EXISTS store_payment_configs (
@@ -85,6 +86,7 @@ register("m2m_store", "native_checkout", """
         shipping_zone_id    TEXT,
         source_channel      TEXT NOT NULL DEFAULT 'storefront',
         checkout_url        TEXT,
+        sealed_credentials  TEXT,
         oversold            INTEGER NOT NULL DEFAULT 0,
         expires_at          INTEGER NOT NULL,
         paid_at             TEXT,
@@ -150,7 +152,7 @@ class StatusIn(BaseModel):
 # ── Vault ─────────────────────────────────────────────────────────────────────
 
 def _aead_key() -> bytes:
-    master = (_master_secret() or "").encode()
+    master = os.getenv("VAULT_MASTER_KEY", "").encode()
     if len(master) < 16:
         raise CheckoutError(503, "vault_unavailable", "Payments are not available right now.")
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=b"shadow-warden-psp-vault-v1",
@@ -338,7 +340,10 @@ def _quote(store: dict[str, Any], body: SessionIn) -> dict[str, Any]:
         products.append((p, ln.quantity))
 
     zone, country = None, (body.customer_country or "").upper()
-    zones = [z for z in sf.list_zones(store["id"]) if z["currency"] in CURRENCIES]
+    all_zones = sf.list_zones(store["id"])
+    zones = [z for z in all_zones if z["currency"] in CURRENCIES]
+    if all_zones and not zones:  # never turn unusable zones into free shipping
+        raise CheckoutError(422, "no_shipping", "This store does not ship to that destination.")
     currency = store["default_currency"]
     # Always needed: without it the provider page would not ask for a shipping address.
     if not country:
@@ -428,11 +433,12 @@ def _payplus_session(creds: dict[str, str], sid: str, q: dict[str, Any], back: s
         "refURL_cancel": f"{back}?checkout=cancel", "refURL_failure": f"{back}?checkout=cancel",
         "refURL_callback": callback, "expiry_datetime": str(SESSION_SECONDS // 60),
     }
-    if auto_invoice:
-        payload["initial_invoice"] = True
+    payload["initial_invoice"] = auto_invoice  # explicit, or the page's own default applies
     data = _post(PAYPLUS_SANDBOX_URL if sandbox else PAYPLUS_URL, json=payload,
                  headers={"api-key": creds["api_key"], "secret-key": creds["secret_key"]})
-    body = data.get("data") or {}
+    body = data.get("data")
+    if not isinstance(body, dict):
+        raise CheckoutError(502, "provider_error", "The payment provider sent an unusable answer.")
     return str(body.get("page_request_uid") or ""), str(body.get("payment_page_link") or "")
 
 
@@ -450,10 +456,10 @@ def create_session(store: dict[str, Any], body: SessionIn, source_channel: str =
         con.execute(
             "INSERT INTO checkout_sessions(id, store_id, tenant_id, provider, status_token_sha256,"
             " currency, subtotal_minor, shipping_minor, total_minor, line_items_json, shipping_zone_id,"
-            " source_channel, expires_at, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " source_channel, expires_at, created_at, sealed_credentials) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (sid, store["id"], tenant_id, provider, hashlib.sha256(token.encode()).hexdigest(),
              q["currency"], q["subtotal"], q["shipping"], q["total"], json.dumps(q["lines"]),
-             q["zone_id"], source_channel, expires, datetime.now(UTC).isoformat()))
+             q["zone_id"], source_channel, expires, datetime.now(UTC).isoformat(), row["encrypted_credentials"]))
     back = f"{settings.portal_url.rstrip('/')}/s/{store['slug']}/"
     try:
         if provider == "stripe":
@@ -466,7 +472,8 @@ def create_session(store: dict[str, Any], body: SessionIn, source_channel: str =
             raise CheckoutError(502, "provider_error", "The payment provider sent an unusable answer.")
     except CheckoutError:
         with _db_lock, _conn() as con:
-            con.execute("UPDATE checkout_sessions SET state='FAILED' WHERE id=? AND state='OPEN'", (sid,))
+            con.execute("UPDATE checkout_sessions SET state='FAILED', sealed_credentials=NULL"
+                        " WHERE id=? AND state='OPEN'", (sid,))
         telemetry.native_order(store.get("slug"), provider, "failed")
         raise
     with _db_lock, _conn() as con:
@@ -499,7 +506,7 @@ def paid_orders(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
     with _db_lock, _conn() as con:
         rows = con.execute(
             "SELECT * FROM checkout_sessions WHERE store_id=? AND tenant_id=?"
-            " AND state IN ('PAID','OPEN','EXPIRED') ORDER BY (state='PAID') DESC, created_at DESC LIMIT 100",
+            " AND state IN ('PAID','PROCESSING','OPEN','EXPIRED') ORDER BY (state='PAID') DESC, created_at DESC LIMIT 100",
             (store_id, tenant_id)).fetchall()
     return [_session_view(r) for r in rows]
 
@@ -524,12 +531,12 @@ def _stripe_event(payload: dict[str, Any]) -> dict[str, Any] | None:
     kind = str(payload.get("type") or "")
     obj = (payload.get("data") or {}).get("object") or {}
     paid = kind in ("checkout.session.completed", "checkout.session.async_payment_succeeded")
-    if paid and obj.get("payment_status") != "paid":
-        return None  # a delayed method: wait for the async result
     new = ("PAID" if paid else "EXPIRED" if kind == "checkout.session.expired"
            else "FAILED" if kind == "checkout.session.async_payment_failed" else "")
     if not new:
         return None
+    if new == "PAID" and obj.get("payment_status") != "paid":
+        new = "PROCESSING"  # a delayed method: the async result decides
     return {"state": new, "event_id": str(payload.get("id") or ""), "type": kind,
             "session_id": str(obj.get("client_reference_id") or ""), "ref": str(obj.get("id") or ""),
             "amount_minor": obj.get("amount_total"), "currency": str(obj.get("currency") or "").upper()}
@@ -550,23 +557,31 @@ def _payplus_event(payload: dict[str, Any]) -> dict[str, Any] | None:
         amount = None
     return {"state": "PAID", "event_id": str(tx.get("uid") or tx.get("transaction_uid") or ""),
             "type": "payplus.charge", "session_id": str(tx.get("more_info") or payload.get("more_info") or ""),
-            "ref": "", "amount_minor": amount, "currency": currency}
+            "ref": str(tx.get("payment_request_uid") or payload.get("payment_request_uid") or ""),
+            "amount_minor": amount, "currency": currency}
 
 
 def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[str, Any]:
     """Verify, match, apply once. ``headers`` is the request's case-insensitive mapping."""
     store = _store_by_slug(slug)
-    row = _row(store["id"]) if store else None
-    if (store is None or row is None or provider not in PROVIDERS or row["provider"] != provider
-            or not row["encrypted_credentials"]):
+    if store is None or provider not in PROVIDERS:
         raise CheckoutError(404, "not_found", "Not found")
-    creds = _open_credentials(row)
-    if provider == "stripe":
-        ok = verify_stripe_signature(raw, headers.get("stripe-signature", ""), creds.get("webhook_secret", ""))
-    else:
-        ok = verify_payplus_signature(raw, headers.get("hash", ""), headers.get("user-agent", ""),
-                                      creds.get("secret_key", ""))
-    if not ok:
+    current, candidates = _webhook_keys(store["id"], provider)
+    if not candidates:
+        raise CheckoutError(404, "not_found", "Not found")
+    matched = ""
+    for sealed in candidates:
+        creds = _open_credentials({"encrypted_credentials": sealed, "tenant_id": store["tenant_id"],
+                                   "store_id": store["id"]})
+        if provider == "stripe":
+            ok = verify_stripe_signature(raw, headers.get("stripe-signature", ""), creds.get("webhook_secret", ""))
+        else:
+            ok = verify_payplus_signature(raw, headers.get("hash", ""), headers.get("user-agent", ""),
+                                          creds.get("secret_key", ""))
+        if ok:
+            matched = sealed
+            break
+    if not matched:
         telemetry.security_event(store["slug"], "checkout_bad_signature")
         raise CheckoutError(401, "bad_signature", "Signature check failed.")
     try:
@@ -578,16 +593,34 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
         return {"received": True, "applied": False}
     if not event["event_id"] or not event["session_id"]:
         raise CheckoutError(400, "bad_payload", "The event names no order.")
-    return _apply(store, provider, event)
+    # Replaced keys confirm only the orders they were used to open.
+    return _apply(store, provider, event, only_sealed=None if matched == current else matched)
 
 
-def _apply(store: Any, provider: str, event: dict[str, Any]) -> dict[str, Any]:
+def _webhook_keys(store_id: str, provider: str) -> tuple[str, list[str]]:
+    """The current sealed keys, then those still needed by unfinished orders after a change."""
+    row = _row(store_id)
+    current = ""
+    if row is not None and row["provider"] == provider:
+        current = row["encrypted_credentials"] or ""
+    with _db_lock, _conn() as con:
+        old = [r[0] for r in con.execute(
+            "SELECT DISTINCT sealed_credentials FROM checkout_sessions WHERE store_id=? AND provider=?"
+            " AND sealed_credentials IS NOT NULL AND expires_at>?",
+            (store_id, provider, int(time.time()) - CONFIRM_GRACE_SECONDS)).fetchall()]
+    return current, ([current] if current else []) + [k for k in old if k != current]
+
+
+def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: str | None = None) -> dict[str, Any]:
     with _db_lock, _conn() as con:
         r = con.execute("SELECT * FROM checkout_sessions WHERE id=? AND store_id=? AND provider=?",
                         (event["session_id"], store["id"], provider)).fetchone()
     if r is None:  # an event of the seller's own provider account that is not one of ours
         return {"received": True, "applied": False}
-    if event["ref"] and r["provider_session_id"] and event["ref"] != r["provider_session_id"]:
+    if only_sealed is not None and r["sealed_credentials"] != only_sealed:
+        return {"received": True, "applied": False}
+    unbound = provider == "payplus" and (not event["ref"] or not r["provider_session_id"])
+    if unbound or (event["ref"] and r["provider_session_id"] and event["ref"] != r["provider_session_id"]):
         raise CheckoutError(409, "session_mismatch", "The event does not match the order.")
     if event["state"] == "PAID" and (
             type(event["amount_minor"]) is not int or event["amount_minor"] != r["total_minor"]
@@ -604,23 +637,30 @@ def _apply(store: Any, provider: str, event: dict[str, Any]) -> dict[str, Any]:
             " checkout_session_id, event_type, processed_at) VALUES(?,?,?,?,?)",
                 (provider, event["event_id"], r["id"], event["type"][:80], now)).rowcount != 1:
             return {"received": True, "applied": False}
-        if event["state"] != "PAID":
-            con.execute("UPDATE checkout_sessions SET state=? WHERE id=? AND state='OPEN'",
-                        (event["state"], r["id"]))
+        if event["state"] == "PROCESSING":
+            con.execute("UPDATE checkout_sessions SET state='PROCESSING' WHERE id=? AND state='OPEN'", (r["id"],))
             return {"received": True, "applied": True}
-        if con.execute("UPDATE checkout_sessions SET state='PAID', paid_at=? WHERE id=? AND state!='PAID'",
+        if event["state"] != "PAID":
+            con.execute("UPDATE checkout_sessions SET state=?, sealed_credentials=NULL"
+                        " WHERE id=? AND state IN ('OPEN','PROCESSING')", (event["state"], r["id"]))
+            return {"received": True, "applied": True}
+        if con.execute("UPDATE checkout_sessions SET state='PAID', paid_at=?, sealed_credentials=NULL"
+                       " WHERE id=? AND state!='PAID'",
                        (now, r["id"])).rowcount != 1:
             return {"received": True, "applied": False}
         lines = json.loads(r["line_items_json"])
         for line in lines:
             have = con.execute(
-                "SELECT COALESCE(json_extract(data_json,'$.stock'),0) FROM m2m_products WHERE id=?",
+                "SELECT COALESCE(json_extract(data_json,'$.stock'),0),"
+                " COALESCE(json_extract(data_json,'$.reserved'),0) FROM m2m_products WHERE id=?",
                 (line["product_id"],)).fetchone()
-            if have is None or have[0] < line["qty"]:
+            if have is None or have[0] - have[1] < line["qty"]:
                 oversold = True  # the money has moved: record it and tell the seller
             con.execute(
                 "UPDATE m2m_products SET data_json=json_set(data_json,'$.stock',"
-                " MAX(0, COALESCE(json_extract(data_json,'$.stock'),0) - ?)) WHERE id=?",
+                " MAX(MIN(COALESCE(json_extract(data_json,'$.stock'),0),"
+                "         COALESCE(json_extract(data_json,'$.reserved'),0)),"
+                "     COALESCE(json_extract(data_json,'$.stock'),0) - ?)) WHERE id=?",
                 (line["qty"], line["product_id"]))
         if oversold:
             con.execute("UPDATE checkout_sessions SET oversold=1 WHERE id=?", (r["id"],))

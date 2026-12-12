@@ -68,7 +68,9 @@ export function CartView({ feed }: { feed: Feed }) {
         customer_country: dest,
         shipping_zone_id: q.zone_id,
       })
-      try { sessionStorage.setItem(tokenKey(s.checkout_session_id), s.status_token) } catch { /* storage blocked */ }
+      // Without the token the return page could never confirm the payment, so do not leave without it.
+      sessionStorage.setItem(tokenKey(s.checkout_session_id), JSON.stringify(
+        { token: s.status_token, ids: lines.map(l => l.id) }))
       window.location.assign(s.checkout_url)
     } catch (err) {
       setPayError(err instanceof OrderRequestError ? err.kind : 'failed')

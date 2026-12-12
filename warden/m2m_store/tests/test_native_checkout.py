@@ -82,9 +82,9 @@ def _stripe_hook(client, order, *, event_id="evt_1", amount=None, currency="usd"
                        headers={"Stripe-Signature": f"t={ts},v1={sig}"})
 
 
-def _payplus_hook(client, order, *, uid="tx-1", amount=None, ua="PayPlus", code="000", secret=None):
+def _payplus_hook(client, order, *, ref=None, uid="tx-1", amount=None, ua="PayPlus", code="000", secret=None):
     raw = json.dumps({"transaction_type": "Charge", "transaction": {
-        "uid": uid, "status_code": code, "more_info": order["checkout_session_id"],
+        "uid": uid, "status_code": code, "payment_request_uid": ref or _row(order["checkout_session_id"])["provider_session_id"], "more_info": order["checkout_session_id"],
         "amount": order["total_minor"] / 100 if amount is None else amount, "currency": "USD"}},
         separators=(",", ":")).encode()
     sig = base64.b64encode(hmac.new((secret or PP["secret_key"]).encode(), raw, hashlib.sha256).digest())
@@ -109,10 +109,15 @@ def test_keys_are_sealed_bound_to_the_store_and_never_returned(portal, store_cli
             nc.decrypt_credentials(sealed, tenant_id=tenant, store_id=store)
     assert portal.get(f"/portal/stores/{sid}/payment-config", headers=_as("tenant-b")).status_code == 404
     assert portal.delete(f"/portal/stores/{sid}/payment-config", headers=_as("tenant-b")).status_code == 404
+    order = _buy(store_client, pid).json()
+    assert _stripe_hook(store_client, order).json()["applied"] is True
+    with _db_lock, nc._conn() as con:
+        assert con.execute("SELECT COUNT(*) FROM checkout_webhook_events").fetchone()[0] == 1
     closure.purge_tenant("tenant-a")
     with _db_lock, nc._conn() as con:
         assert con.execute("SELECT COUNT(*) FROM store_payment_configs").fetchone()[0] == 0
         assert con.execute("SELECT COUNT(*) FROM checkout_sessions").fetchone()[0] == 0
+        assert con.execute("SELECT COUNT(*) FROM checkout_webhook_events").fetchone()[0] == 0
 
 
 def test_only_restricted_keys_and_a_paying_mode_needs_them(portal, store_client, psp):
@@ -179,8 +184,9 @@ def test_only_a_verified_matching_stripe_webhook_marks_paid_once(portal, store_c
     assert _stripe_hook(store_client, order, age=301).status_code == 401
     assert _stripe_hook(store_client, order, amount=1).status_code == 409
     assert _stripe_hook(store_client, order, currency="eur").status_code == 409
-    assert _stripe_hook(store_client, order, paid="unpaid").json()["applied"] is False
-    assert _row(cs)["state"] == "OPEN" and get_inventory().get_product(pid).stock == before
+    assert _row(cs)["state"] == "OPEN"
+    assert _stripe_hook(store_client, order, event_id="evt_0", paid="unpaid").status_code == 200
+    assert _row(cs)["state"] == "PROCESSING" and get_inventory().get_product(pid).stock == before
     assert _stripe_hook(store_client, order).json()["applied"] is True
     assert _stripe_hook(store_client, order).status_code == 200  # the provider retries
     assert _stripe_hook(store_client, order, event_id="evt_2").json()["applied"] is False
@@ -207,6 +213,7 @@ def test_payplus_webhook_needs_its_agent_hash_and_amount(portal, store_client, p
     assert _payplus_hook(store_client, order, ua="curl").status_code == 401
     assert _payplus_hook(store_client, order, secret="wrong").status_code == 401
     assert _payplus_hook(store_client, order, amount=0.01).status_code == 409
+    assert _payplus_hook(store_client, order, ref="another-page").status_code == 409
     assert _payplus_hook(store_client, order, code="033").json()["applied"] is False
     assert _row(cs)["state"] == "OPEN"
     assert _payplus_hook(store_client, order).json()["applied"] is True
@@ -259,7 +266,26 @@ def test_agents_get_native_checkout_only_on_a_configured_store(portal, store_cli
 
 def test_no_vault_key_means_no_payments_at_all(portal, store_client, psp, monkeypatch):
     sid, pid = _store(portal, store_client)
-    monkeypatch.setattr(nc, "_master_secret", lambda: None)
+    monkeypatch.delenv("VAULT_MASTER_KEY")
+    monkeypatch.setenv("COMMUNITY_VAULT_KEY", secrets.token_hex(32))  # not a stand-in
     assert _config(portal, sid).status_code == 503
     assert _buy(store_client, pid).status_code == 503
     assert not psp.calls
+
+
+def test_an_open_order_is_still_confirmed_after_the_seller_removes_the_keys(portal, store_client, psp):
+    sid, pid = _store(portal, store_client)
+    order = _buy(store_client, pid).json()
+    assert portal.delete(f"/portal/stores/{sid}/payment-config", headers=_as()).status_code == 204
+    assert _buy(store_client, pid).status_code == 404  # nothing new opens
+    assert _stripe_hook(store_client, order).json()["applied"] is True
+    assert _row(order["checkout_session_id"])["sealed_credentials"] is None
+    assert _stripe_hook(store_client, order, event_id="evt_9").status_code == 404
+
+
+def test_a_refused_config_never_echoes_the_keys(portal, store_client, psp):
+    sid, _ = _open_store(store_client)
+    long = STRIPE_KEY + "x" * 300
+    for body in ({"checkout_mode": "HYBRID", "provider": "stripe", "api_key": long}, {"api_key": STRIPE_KEY}):
+        r = portal.put(f"/portal/stores/{sid}/payment-config", headers=_as(), json=body)
+        assert r.status_code == 422 and STRIPE_KEY not in r.text

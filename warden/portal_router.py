@@ -1730,8 +1730,13 @@ async def get_payment_config(store_id: str, me: _PortalUser = Depends(require_po
 
 
 @router.put("/stores/{store_id}/payment-config")
-async def put_payment_config(store_id: str, body: native_checkout.PaymentConfigIn, request: Request,
+async def put_payment_config(store_id: str, request: Request,
                              me: _PortalUser = Depends(require_portal_user)):
+    # Validated here: the app's own 422 answer repeats the rejected input, and this input holds keys.
+    try:
+        body = native_checkout.PaymentConfigIn.model_validate(await request.json())
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Check the payment settings.") from None
     result = await _checkout(me, native_checkout.put_config, store_id, me.tenant_id, body)
     await asyncio.to_thread(ai_feeds.invalidate_store, store_id)
     await _record(request, me.tenant_id, me.user_id, "store.payment_config_updated")
