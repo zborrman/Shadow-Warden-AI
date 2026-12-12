@@ -55,7 +55,9 @@ from warden.db.connection import get_db
 from warden.db.sql_safety import safe_set_clause
 from warden.limiter import limiter as _limiter
 from warden.m2m_store import scoped_keys_and_billing as scoped
+from warden.m2m_store import order_requests as orq
 from warden.m2m_store import slack_connect as slack
+from warden.m2m_store import slack_optin
 from warden.m2m_store import store_quota
 from warden.m2m_store.closure import export_tenant, purge_tenant
 from warden.m2m_store.storefront import StoreNotFoundError
@@ -1563,6 +1565,7 @@ _SLACK_ERRORS = {
     "token_revoked": ("token_revoked", "Slack access was revoked. Connect the workspace again."),
     "account_inactive": ("token_revoked", "Slack access was revoked. Connect the workspace again."),
     "invalid_auth": ("token_revoked", "Slack access was revoked. Connect the workspace again."),
+    "opt_in_not_pending": ("opt_in_not_pending", "This request is not waiting for an invite."),
 }
 
 
@@ -1589,7 +1592,9 @@ async def _slack(fn, *args):
     except slack.OAuthStateError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except StoreNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="Store not found.") from exc
+        raise HTTPException(status_code=404, detail="Not found.") from exc
+    except orq.OrderRequestUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except slack.SlackError as exc:
         known = _SLACK_ERRORS.get(exc.code)
         if known:
@@ -1664,3 +1669,38 @@ async def slack_deal_room(
     _slack_manager(me)
     _slack_quota(me.tenant_id, "deal-room", 10)
     return await _slack(slack.connect_deal_room, me.tenant_id, body)
+
+
+@router.post("/integrations/slack/refresh-plan")
+async def slack_refresh_plan(me: _PortalUser = Depends(require_portal_user)):
+    _slack_manager(me)
+    _slack_quota(me.tenant_id, "refresh-plan", 10)
+    return await _slack(slack.refresh_plan, me.tenant_id)
+
+
+@router.get("/integrations/slack/pending-approvals")
+async def slack_pending_approvals(me: _PortalUser = Depends(require_portal_user)):
+    _slack_manager(me)
+    _slack_quota(me.tenant_id, "pending", 30)
+    return {"requests": await _slack(slack_optin.pending, me.tenant_id)}
+
+
+@router.post("/integrations/slack/order-requests/{order_request_id}/approve-connect")
+async def slack_approve_connect(
+    order_request_id: str, request: Request, body: slack_optin.ApproveConnect | None = None,
+    me: _PortalUser = Depends(require_portal_user),
+):
+    _slack_manager(me)
+    _slack_quota(me.tenant_id, "approve", 10)
+    result = await _slack(slack_optin.approve, me.tenant_id, order_request_id,
+                          body.channel_name if body else None)
+    await _record(request, me.tenant_id, me.user_id, "slack.deal_room_approved")
+    return result
+
+
+@router.post("/integrations/slack/order-requests/{order_request_id}/dismiss-connect")
+async def slack_dismiss_connect(order_request_id: str, me: _PortalUser = Depends(require_portal_user)):
+    _slack_manager(me)
+    _slack_quota(me.tenant_id, "approve", 10)
+    await _slack(slack_optin.dismiss, me.tenant_id, order_request_id)
+    return {"state": "DISMISSED"}

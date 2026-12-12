@@ -21,6 +21,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
@@ -38,7 +39,8 @@ from warden.secret_keys import InsecureKeyError, _master_secret, resolve_key
 
 from . import store_quota
 from . import storefront as sf
-from .inventory import _conn, _db_lock
+from .inventory import _conn as _base_conn
+from .inventory import _db_lock
 
 log = logging.getLogger("warden.m2m_store.slack_connect")
 
@@ -53,7 +55,9 @@ _DDL = """
         granted_scopes      TEXT NOT NULL,
         status              TEXT NOT NULL CHECK (status IN ('CONNECTED', 'DISCONNECTED_TOKEN_REVOKED')),
         connected_at        TEXT NOT NULL,
-        updated_at          TEXT NOT NULL
+        updated_at          TEXT NOT NULL,
+        slack_plan_tier     TEXT NOT NULL DEFAULT 'unknown',
+        slack_connect_capable INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS slack_oauth_states (
         nonce      TEXT PRIMARY KEY,
@@ -76,6 +80,7 @@ _DDL = """
         notify_doc_stale_180d   INTEGER NOT NULL,
         notify_quota_80pct      INTEGER NOT NULL,
         updated_at              TEXT NOT NULL,
+        allow_buyer_slack_connect_opt_in INTEGER NOT NULL DEFAULT 0,
         UNIQUE (tenant_id, store_id)
     );
     CREATE TABLE IF NOT EXISTS slack_connect_invites (
@@ -101,17 +106,51 @@ _DDL = """
 """
 register("m2m_store", "slack_connect", _DDL)
 
+# Columns added after the tables first shipped (Task 17B). ``ADD COLUMN`` is not
+# idempotent, so it cannot sit in the registered DDL: the column list is read first.
+_ADDED_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "slack_workspaces": (("slack_plan_tier", "TEXT NOT NULL DEFAULT 'unknown'"),
+                         ("slack_connect_capable", "INTEGER NOT NULL DEFAULT 0")),
+    "slack_channel_routes": (("allow_buyer_slack_connect_opt_in", "INTEGER NOT NULL DEFAULT 0"),),
+    "m2m_order_requests": (("slack_connect_state", "TEXT NOT NULL DEFAULT 'NONE'"),
+                           ("slack_connect_opt_in_at", "TEXT"), ("buyer_email_domain", "TEXT"),
+                           ("buyer_domain_tier", "TEXT"), ("deal_channel_id", "TEXT"),
+                           ("deal_channel_name", "TEXT"), ("slack_connect_claimed_at", "INTEGER")),
+}
+
+
+@contextmanager
+def _conn():
+    with _base_conn() as con:
+        for table, columns in _ADDED_COLUMNS.items():
+            have = {r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
+            if not have:  # the module that owns the table is not loaded
+                continue
+            for name, decl in columns:
+                if name in have:
+                    continue
+                try:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+                except Exception:  # another worker may have added it between the read and the ALTER
+                    if name not in {r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}:
+                        raise
+        yield con
+
 _TABLES = ("slack_workspaces", "slack_oauth_states", "slack_channel_routes",
            "slack_connect_invites", "slack_notices")
 PURGE_SQL = {t: f"DELETE FROM {t} WHERE tenant_id=?" for t in _TABLES}
 
 SCOPES = ("chat:write,channels:read,groups:read,channels:manage,groups:write,"
-          "conversations.connect:write,conversations.connect:read")
+          "conversations.connect:write,conversations.connect:read,team.billing:read")
 AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize"
 _API = "https://slack.com/api/"
 _METHODS = frozenset({"oauth.v2.access", "auth.revoke", "conversations.list", "conversations.create",
-                      "conversations.invite", "conversations.inviteShared", "chat.postMessage"})
+                      "conversations.invite", "conversations.inviteShared", "chat.postMessage",
+                      "team.billing.info"})
 _REVOKED = frozenset({"token_revoked", "account_inactive", "invalid_auth"})
+# Slack's answers that mean this workspace cannot send a Slack Connect invite.
+PAID_ERRORS = frozenset({"paid_teams_only", "restricted_action", "not_paid"})
+_PAID_TIERS = ("std", "plus", "enterprise")
 STATE_TTL = 600
 CHANNEL_CACHE_TTL = 30.0
 CHANNEL_PAGES = 5  # 200 per page
@@ -125,11 +164,13 @@ EVENTS: dict[str, tuple[str, str]] = {
     "site_quarantine": ("notify_site_quarantine", "ops_alerts_channel_id"),
     "doc_stale": ("notify_doc_stale_180d", "ops_alerts_channel_id"),
     "quota": ("notify_quota_80pct", "ops_alerts_channel_id"),
+    "connect_optin": ("notify_quote_requests", "sales_channel_id"),
 }
 _TITLES = {
     "quote_request": "New quote request", "cart_handoff": "Signed cart handoff",
     "conversion": "Conversion confirmed", "site_quarantine": "Connected site quarantined",
     "doc_stale": "Supplier invoice older than 180 days", "quota": "Plan limit nearly reached",
+    "connect_optin": "Buyer asked for a Slack Connect channel",
 }
 _PATHS = {
     "quote_request": "/store/manage/", "cart_handoff": "/store/manage/", "conversion": "/store/manage/",
@@ -178,6 +219,7 @@ class SlackChannelRoutingUpdate(BaseModel):
     notify_site_quarantine: bool = True
     notify_doc_stale_180d: bool = True
     notify_quota_80pct: bool = True
+    allow_buyer_slack_connect_opt_in: bool = False
 
 
 class SlackTestMessageRequest(BaseModel):
@@ -324,6 +366,61 @@ def _api(tenant_id: str, method: str, data: dict[str, str]) -> dict[str, Any]:
         raise
 
 
+# ── Plan capability ──────────────────────────────────────────────────────────
+
+def resolve_slack_connect_capability(*, has_enterprise_org: bool, billing_plan: str = "",
+                                     billing_error: str = "", has_connect_write_scope: bool) -> tuple[str, bool]:
+    """(plan tier, can send Slack Connect invites). Anything unrecognised is "no"."""
+    if not has_connect_write_scope:
+        return ("unknown", False)
+    if has_enterprise_org:
+        return ("enterprise", True)
+    if billing_plan == "free" or billing_plan in _PAID_TIERS:
+        return (billing_plan, billing_plan in _PAID_TIERS)
+    if billing_error == "enterprise_is_restricted":
+        return ("enterprise", True)
+    return ("unknown", False)
+
+
+def _detect_capability(token: str, *, enterprise: bool, scopes: str) -> tuple[str, bool, str]:
+    """(tier, capable, Slack's error name or "")."""
+    plan = error = ""
+    if not enterprise:
+        try:
+            plan = str(_call("team.billing.info", {}, token).get("plan") or "")
+        except SlackError as exc:
+            error = exc.code
+    tier, capable = resolve_slack_connect_capability(
+        has_enterprise_org=enterprise, billing_plan=plan, billing_error=error,
+        has_connect_write_scope="conversations.connect:write" in scopes.split(","))
+    return tier, capable, error
+
+
+def refresh_plan(tenant_id: str) -> dict[str, Any]:
+    """Ask Slack again; an upgrade puts plan-restricted requests back in the queue."""
+    token = _token(tenant_id)
+    row = _workspace(tenant_id)
+    tier, capable, error = _detect_capability(
+        token, enterprise=row["slack_plan_tier"] == "enterprise", scopes=row["granted_scopes"])
+    if error in _REVOKED or error in ("unreachable", "ratelimited"):
+        raise SlackError(error)  # not an answer about the plan: keep what we know
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE slack_workspaces SET slack_plan_tier=?, slack_connect_capable=?, updated_at=?"
+                    " WHERE tenant_id=?", (tier, int(capable), _now(), tenant_id))
+        if capable and con.execute("PRAGMA table_info(m2m_order_requests)").fetchall():
+            con.execute("UPDATE m2m_order_requests SET slack_connect_state='OPTED_IN_PENDING'"
+                        " WHERE seller_tenant_id=? AND slack_connect_state='PLAN_RESTRICTED'", (tenant_id,))
+    if error == "missing_scope":
+        raise SlackError(error)
+    return {"slack_plan_tier": tier, "slack_connect_capable": capable}
+
+
+def _latch_incapable(tenant_id: str) -> None:
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE slack_workspaces SET slack_connect_capable=0, updated_at=? WHERE tenant_id=?",
+                    (_now(), tenant_id))
+
+
 # ── Connect and disconnect ────────────────────────────────────────────────────
 
 def oauth_configured() -> bool:
@@ -377,6 +474,8 @@ def oauth_exchange(tenant_id: str, user_id: str, body: SlackOAuthExchange) -> st
     team_name = str(team.get("name") or "")[:120]
     installer = str((res.get("authed_user") or {}).get("id") or "")[:40]
     sealed = encrypt_slack_secret(token, tenant_id=tenant_id)
+    scopes = str(res.get("scope") or "")[:600]
+    tier, capable, _ = _detect_capability(token, enterprise=bool(res.get("enterprise")), scopes=scopes)
     with _db_lock, _conn() as con:
         old = con.execute("SELECT team_id FROM slack_workspaces WHERE tenant_id=?", (tenant_id,)).fetchone()
         if old is not None and old["team_id"] != str(team.get("id") or ""):
@@ -384,10 +483,10 @@ def oauth_exchange(tenant_id: str, user_id: str, body: SlackOAuthExchange) -> st
             con.execute("DELETE FROM slack_channel_routes WHERE tenant_id=?", (tenant_id,))
         con.execute(
             "INSERT OR REPLACE INTO slack_workspaces(tenant_id, team_id, team_name, bot_user_id,"
-            " installer_user_id, encrypted_bot_token, granted_scopes, status, connected_at, updated_at)"
-            " VALUES(?,?,?,?,?,?,?,'CONNECTED',?,?)",
+            " installer_user_id, encrypted_bot_token, granted_scopes, status, connected_at, updated_at,"
+            " slack_plan_tier, slack_connect_capable) VALUES(?,?,?,?,?,?,?,'CONNECTED',?,?,?,?)",
             (tenant_id, str(team.get("id") or ""), team_name, str(res.get("bot_user_id") or ""), installer,
-             sealed, str(res.get("scope") or "")[:600], _now(), _now()))
+             sealed, scopes, _now(), _now(), tier, int(capable)))
     _channel_cache.pop(tenant_id, None)
     return team_name
 
@@ -416,7 +515,7 @@ def _route_view(row: Any) -> dict[str, Any]:
     d.pop("updated_at", None)  # the form sends this view back, and the update refuses extra fields
     d["store_id"] = d["store_id"] or None
     for name, value in d.items():
-        if name.startswith("notify_"):
+        if name.startswith(("notify_", "allow_")):
             d[name] = bool(value)
     return d
 
@@ -442,7 +541,8 @@ def status(tenant_id: str) -> dict[str, Any]:
     workspace = None if row is None else {
         "team_id": row["team_id"], "team_name": row["team_name"], "status": row["status"],
         "granted_scopes": [s for s in row["granted_scopes"].split(",") if s],
-        "connected_at": row["connected_at"]}
+        "connected_at": row["connected_at"], "slack_plan_tier": row["slack_plan_tier"],
+        "slack_connect_capable": bool(row["slack_connect_capable"])}
     return {"oauth_configured_on_server": oauth_configured(), "workspace": workspace,
             "routes": _routes(tenant_id), "invites": _invites(tenant_id)}
 
@@ -494,7 +594,7 @@ def save_routing(tenant_id: str, body: SlackChannelRoutingUpdate) -> dict[str, A
             "INSERT INTO slack_channel_routes(id, tenant_id, store_id, sales_channel_id, sales_channel_name,"
             " ops_alerts_channel_id, ops_alerts_channel_name, notify_quote_requests, notify_cart_handoffs,"
             " notify_conversions, notify_site_quarantine, notify_doc_stale_180d, notify_quota_80pct,"
-            " updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " allow_buyer_slack_connect_opt_in, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (uuid.uuid4().hex, tenant_id, store_id, *values.values(), _now()))
         saved = con.execute("SELECT * FROM slack_channel_routes WHERE tenant_id=? AND store_id=?",
                             (tenant_id, store_id)).fetchone()
@@ -518,8 +618,8 @@ def _plain(text: str) -> dict[str, str]:
     return {"type": "plain_text", "text": text[:150]}
 
 
-def build_blocks(event: str, facts: dict[str, str], title: str) -> list[dict[str, Any]]:
-    link = settings.portal_url.rstrip("/") + _PATHS.get(event, "/integrations/slack/")
+def build_blocks(event: str, facts: dict[str, str], title: str, path: str = "") -> list[dict[str, Any]]:
+    link = settings.portal_url.rstrip("/") + (path or _PATHS.get(event, "/integrations/slack/"))
     blocks: list[dict[str, Any]] = [{"type": "header", "text": _plain(title)}]
     if facts:
         blocks.append({"type": "section",
@@ -529,10 +629,11 @@ def build_blocks(event: str, facts: dict[str, str], title: str) -> list[dict[str
     return blocks
 
 
-def _send(tenant_id: str, channel_id: str, event: str, facts: dict[str, str], title: str) -> None:
+def _send(tenant_id: str, channel_id: str, event: str, facts: dict[str, str], title: str,
+          path: str = "") -> None:
     _api(tenant_id, "chat.postMessage", {
         "channel": channel_id, "text": _escape(title), "unfurl_links": "false",
-        "blocks": json.dumps(build_blocks(event, facts, title))})
+        "blocks": json.dumps(build_blocks(event, facts, title, path))})
 
 
 def send_test(tenant_id: str, channel_id: str) -> None:
@@ -580,7 +681,8 @@ def _claim(tenant_id: str, key: str) -> bool:
                            (tenant_id, key, _now())).rowcount == 1
 
 
-def _deliver(tenant_id: str, store_id: str, event: str, facts: dict[str, str], once_key: str) -> None:
+def _deliver(tenant_id: str, store_id: str, event: str, facts: dict[str, str], once_key: str,
+             path: str = "") -> None:
     try:
         row = _workspace(tenant_id)
         if row is None or row["status"] != "CONNECTED":
@@ -597,7 +699,7 @@ def _deliver(tenant_id: str, store_id: str, event: str, facts: dict[str, str], o
             store_quota.enforce(f"slack-{event}", tenant_id, store_id or "-", ((60, 10), (3600, 120)))
             if store_id:
                 facts = {"Store": sf.get_store(store_id, tenant_id)["name"]} | facts
-            _send(tenant_id, route[column], event, facts, _TITLES[event])
+            _send(tenant_id, route[column], event, facts, _TITLES[event], path)
         except Exception as exc:
             if once_key:  # not delivered: let the next look try again
                 with _db_lock, _conn() as con:
@@ -609,10 +711,10 @@ def _deliver(tenant_id: str, store_id: str, event: str, facts: dict[str, str], o
 
 
 def notify(tenant_id: str, store_id: str, event: str, facts: dict[str, str] | None = None,
-           *, once_key: str = "") -> None:
+           *, once_key: str = "", path: str = "") -> None:
     """Queue one notification. Never raises; call it only after the caller's own write committed."""
     try:
-        _submit(lambda: _deliver(tenant_id, store_id, event, dict(facts or {}), once_key))
+        _submit(lambda: _deliver(tenant_id, store_id, event, dict(facts or {}), once_key, path))
     except Exception as exc:
         _fail(exc)
 
@@ -641,6 +743,13 @@ def connect_deal_room(tenant_id: str, req: SlackConnectDealRoomInviteRequest) ->
     short = hashlib.sha256(f"{req.store_id}:{req.channel_topic_slug}".encode()).hexdigest()[:6]
     slug = str(store.get("slug") or "store")[:30]
     name = f"deal-{slug}-{req.channel_topic_slug[:30]}-{short}"[:80]
+    create_deal_room(tenant_id, req.store_id, name, req.partner_email, req.external_limited)
+    return {"channel_name": name, "status": "sent", "external_limited": req.external_limited}
+
+
+def create_deal_room(tenant_id: str, store_id: str, name: str, partner_email: str,
+                     external_limited: bool) -> str:
+    """Create (or reuse) the private room, add the seller, invite the partner. Returns the channel id."""
     ws = _workspace(tenant_id)
     if ws is None or ws["status"] != "CONNECTED":
         raise SlackNotConnectedError("connect a Slack workspace first")
@@ -649,7 +758,7 @@ def connect_deal_room(tenant_id: str, req: SlackConnectDealRoomInviteRequest) ->
     with _db_lock, _conn() as con:
         known = con.execute("SELECT channel_id FROM slack_connect_invites WHERE tenant_id=? AND store_id=?"
                             " AND team_id=? AND channel_name=? LIMIT 1",
-                            (tenant_id, req.store_id, ws["team_id"], name)).fetchone()
+                            (tenant_id, store_id, ws["team_id"], name)).fetchone()
     channel_id = known["channel_id"] if known else _create_room(tenant_id, name, ws["bot_user_id"])
     # The bot is the room's only member until the seller is added.
     try:
@@ -660,22 +769,24 @@ def connect_deal_room(tenant_id: str, req: SlackConnectDealRoomInviteRequest) ->
     invite_id, state, error = "", "sent", None
     try:
         res = _api(tenant_id, "conversations.inviteShared", {
-            "channel": channel_id, "emails": req.partner_email,
-            "external_limited": "true" if req.external_limited else "false"})
+            "channel": channel_id, "emails": partner_email,
+            "external_limited": "true" if external_limited else "false"})
         invite_id = str(res.get("invite_id") or "")
     except SlackError as exc:
         state, error = "failed", exc
-    digest = hashlib.sha256(req.partner_email.strip().lower().encode()).hexdigest()
+        if exc.code in PAID_ERRORS:  # hides the storefront checkbox until the plan is checked again
+            _latch_incapable(tenant_id)
+    digest = hashlib.sha256(partner_email.strip().lower().encode()).hexdigest()
     with _db_lock, _conn() as con:  # recorded even on failure, so a retry reuses the channel
         con.execute(
             "INSERT INTO slack_connect_invites(id, tenant_id, store_id, team_id, channel_id, channel_name,"
             " slack_invite_id, invitee_email_sha256, external_limited, status, created_at)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (uuid.uuid4().hex, tenant_id, req.store_id, ws["team_id"], channel_id, name, invite_id, digest,
-             1 if req.external_limited else 0, state, _now()))
+            (uuid.uuid4().hex, tenant_id, store_id, ws["team_id"], channel_id, name, invite_id, digest,
+             1 if external_limited else 0, state, _now()))
     if error:
         raise error
-    return {"channel_name": name, "status": state, "external_limited": req.external_limited}
+    return channel_id
 
 
 # ── Closure ───────────────────────────────────────────────────────────────────

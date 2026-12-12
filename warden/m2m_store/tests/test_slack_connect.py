@@ -43,6 +43,7 @@ class FakeSlack:
         self.errors: dict[str, str] = {}
         self.raises: Exception | None = None
         self.token = _token()
+        self.plan = "std"
         self.listed: list[dict] = [{"id": "C123", "name": "sales", "is_member": True}]
 
     def post(self, method, data, headers):
@@ -52,12 +53,13 @@ class FakeSlack:
         if method in self.errors:
             return httpx.Response(200, json={"ok": False, "error": self.errors[method]})
         body = {
-            "oauth.v2.access": {"access_token": self.token, "bot_user_id": "U1", "scope": "chat:write",
+            "oauth.v2.access": {"access_token": self.token, "bot_user_id": "U1", "scope": "chat:write,conversations.connect:write",
                                 "authed_user": {"id": "U9"},
                                 "team": {"id": "T1", "name": "Acme"}},
             "conversations.list": {"channels": self.listed},
             "conversations.create": {"channel": {"id": "C999"}},
             "conversations.inviteShared": {"invite_id": "I1"},
+            "team.billing.info": {"plan": self.plan},
         }.get(method, {})
         return httpx.Response(200, json={"ok": True} | body)
 

@@ -135,6 +135,8 @@ class OrderRequestIn(BaseModel):
     country: str = Field(..., min_length=2, max_length=2)
     contact: ContactIn
     note: str = Field(default="", max_length=1000)
+    # The buyer asks to talk in a shared Slack Connect channel; recorded only, see slack_optin.
+    prefer_slack_connect: bool = False
     locale: str = Field(default="en", max_length=5)
     timezone: str = Field(default="UTC", max_length=64)
 
@@ -350,7 +352,11 @@ def _buyer_view(r: Any, slug: str) -> dict[str, Any]:
 def _seller_view(r: Any) -> dict[str, Any]:
     contact = _open(r["contact_enc"])
     note = contact.pop("note", "")
-    return _base_view(r) | {"store_id": r["store_id"], "contact": contact, "note": note}
+    view = _base_view(r) | {"store_id": r["store_id"], "contact": contact, "note": note}
+    if "slack_connect_state" in r.keys() and r["slack_connect_state"] != "NONE":  # noqa: SIM118
+        view["slack_connect"] = {"state": r["slack_connect_state"], "opted_in_at": r["slack_connect_opt_in_at"],
+                                 "email_domain": r["buyer_email_domain"], "channel": r["deal_channel_name"]}
+    return view
 
 
 def _row_for_buyer(slug: str, request_id: str, token: str) -> tuple[Any, dict[str, Any]]:
