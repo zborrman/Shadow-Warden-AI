@@ -201,9 +201,13 @@
     "GET /docs",
     "GET /openapi-public.json",
     "GET /openapi.json",
+    "GET /portal/integrations/slack/pending-approvals",
     "GET /redoc"
   ],
   "warden.api.email_guard": [
+    "POST /portal/integrations/slack/order-requests/{order_request_id}/approve-connect",
+    "POST /portal/integrations/slack/order-requests/{order_request_id}/dismiss-connect",
+    "POST /portal/integrations/slack/refresh-plan",
     "POST /scan/email"
   ],
   "warden.api.ers": [

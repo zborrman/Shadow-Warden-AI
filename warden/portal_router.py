@@ -54,11 +54,10 @@ from warden.config import settings
 from warden.db.connection import get_db
 from warden.db.sql_safety import safe_set_clause
 from warden.limiter import limiter as _limiter
-from warden.m2m_store import scoped_keys_and_billing as scoped
 from warden.m2m_store import order_requests as orq
+from warden.m2m_store import scoped_keys_and_billing as scoped
 from warden.m2m_store import slack_connect as slack
-from warden.m2m_store import slack_optin
-from warden.m2m_store import store_quota
+from warden.m2m_store import slack_optin, store_quota
 from warden.m2m_store.closure import export_tenant, purge_tenant
 from warden.m2m_store.storefront import StoreNotFoundError
 from warden.observability import Reason, record_failopen

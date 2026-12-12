@@ -8,6 +8,7 @@ import { TopBar } from '@/components/layout/TopBar'
 import { Panel, PanelActions, Row, Switch } from '@/components/ui/settings'
 import { SLACK_STATUS_KEY, slackApi, slackError, type SlackChannel, type SlackRoute, type SlackStatus } from '@/lib/slackApi'
 import { storeApi, type Store } from '@/lib/storeApi'
+import { PendingApprovals } from './PendingApprovals'
 import { useUi } from '@/lib/ui-i18n'
 
 const TOGGLES: [keyof SlackRoute, string, string][] = [
@@ -23,6 +24,7 @@ const blank = (storeId: string | null): SlackRoute => ({
   store_id: storeId, sales_channel_id: '', sales_channel_name: '', ops_alerts_channel_id: '',
   ops_alerts_channel_name: '', notify_quote_requests: true, notify_cart_handoffs: true, notify_conversions: true,
   notify_site_quarantine: true, notify_doc_stale_180d: true, notify_quota_80pct: true,
+  allow_buyer_slack_connect_opt_in: false,
 })
 
 export default function SlackPage() {
@@ -94,17 +96,19 @@ function Connected({ data }: { data: SlackStatus }) {
   return (
     <>
       {channels.isError && <p role="alert" className="text-sm text-red-300">{slackError(channels.error)}</p>}
+      <PendingApprovals capable={!!data.workspace?.slack_connect_capable} />
       <Routing key={storeId} stores={list} storeId={storeId} setStoreId={setStoreId}
                initial={saved ?? { ...(fallback ?? blank(null)), store_id: storeId || null }}
-               inherited={!!storeId && !saved} channels={channels.data ?? []} />
+               inherited={!!storeId && !saved} channels={channels.data ?? []}
+               capable={!!data.workspace?.slack_connect_capable} />
       <DealRooms stores={list} invites={data.invites} />
     </>
   )
 }
 
-function Routing({ stores, storeId, setStoreId, initial, inherited, channels }: {
+function Routing({ stores, storeId, setStoreId, initial, inherited, channels, capable }: {
   stores: Store[]; storeId: string; setStoreId: (id: string) => void
-  initial: SlackRoute; inherited: boolean; channels: SlackChannel[]
+  initial: SlackRoute; inherited: boolean; channels: SlackChannel[]; capable: boolean
 }) {
   const { t } = useUi()
   const qc = useQueryClient()
@@ -125,6 +129,13 @@ function Routing({ stores, storeId, setStoreId, initial, inherited, channels }: 
     mutationFn: slackApi.test,
     onSuccess: () => toast.success(t('Test message sent')),
     onError: e => toast.error(slackError(e)),
+  })
+
+  const refresh = useMutation({
+    mutationFn: slackApi.refreshPlan,
+    onSuccess: () => toast.success(t('Slack plan checked')),
+    onError: e => toast.error(slackError(e)),
+    onSettled: () => qc.invalidateQueries({ queryKey: SLACK_STATUS_KEY }),
   })
 
   const picker = (kind: 'sales' | 'ops_alerts', label: string) => {
@@ -166,6 +177,23 @@ function Routing({ stores, storeId, setStoreId, initial, inherited, channels }: 
             <Switch label={t(label)} checked={route[key] as boolean} onChange={v => setRoute(r => ({ ...r, [key]: v }))} />
           </Row>
         ))}
+        <Row label={t('Show B2B Slack Connect opt-in on storefront Order Request form')}
+             help={capable ? t('Buyers can ask for a shared channel. Nothing is sent until you approve it.') : undefined}>
+          <div className="flex flex-wrap items-center gap-2">
+            {!capable && (
+              <>
+                <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-xs text-amber-300">
+                  {t('Requires Slack Pro, Business+, or Enterprise')}
+                </span>
+                <button type="button" className="btn-ghost" disabled={refresh.isPending}
+                        onClick={() => refresh.mutate()}>{t('Check plan again')}</button>
+              </>
+            )}
+            <Switch label={t('Show B2B Slack Connect opt-in on storefront Order Request form')}
+                    disabled={!capable} checked={capable && route.allow_buyer_slack_connect_opt_in}
+                    onChange={v => setRoute(r => ({ ...r, allow_buyer_slack_connect_opt_in: v }))} />
+          </div>
+        </Row>
         <PanelActions>
           <button type="submit" className="btn-primary" disabled={save.isPending}>{t('Save')}</button>
         </PanelActions>

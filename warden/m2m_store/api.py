@@ -76,6 +76,7 @@ from warden.m2m_store import (
     media,
     plans,
     sales_agent,
+    slack_optin,
     store_quota,
     telemetry,
     tm_search,
@@ -84,7 +85,6 @@ from warden.m2m_store import connected_sites as csites
 from warden.m2m_store import customers as cust
 from warden.m2m_store import gtin as gtin_mod
 from warden.m2m_store import order_requests as orq
-from warden.m2m_store import slack_optin
 from warden.m2m_store import scoped_keys_and_billing as scoped
 from warden.m2m_store import storefront as sf
 from warden.m2m_store import trademarks as tm
