@@ -687,11 +687,14 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
     except QuarantineError as exc:
         with _db_lock, _conn() as con:
             # An owner who paused or removed the source while it was being read keeps that decision.
-            changed = con.execute(
-                "UPDATE m2m_connected_sites SET status='QUARANTINED', quarantine_reason=?,"
-                " items_eligible=0 WHERE id=? AND tenant_id=? AND status!='PAUSED'",
-                (exc.reason, site_id, tenant_id)).rowcount
-        if changed and site["status"] != "QUARANTINED":  # the transition, not every failed re-read
+            # The database decides the transition: two workers may both have read ACTIVE.
+            entered = con.execute(
+                "UPDATE m2m_connected_sites SET status='QUARANTINED' WHERE id=? AND tenant_id=?"
+                " AND status NOT IN ('PAUSED', 'QUARANTINED')", (site_id, tenant_id)).rowcount
+            con.execute(
+                "UPDATE m2m_connected_sites SET quarantine_reason=?, items_eligible=0"
+                " WHERE id=? AND tenant_id=? AND status='QUARANTINED'", (exc.reason, site_id, tenant_id))
+        if entered:  # the transition, not every failed re-read
             slack_connect.notify(tenant_id, store_id, "site_quarantine")
         log.warning("connected site quarantined reason=%s", exc.reason)
         telemetry.security_event(telemetry.slug_of_store(store_id), "quarantine_tripped")

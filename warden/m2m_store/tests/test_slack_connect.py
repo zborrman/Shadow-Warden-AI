@@ -43,6 +43,7 @@ class FakeSlack:
         self.errors: dict[str, str] = {}
         self.raises: Exception | None = None
         self.token = _token()
+        self.listed: list[dict] = [{"id": "C123", "name": "sales", "is_member": True}]
 
     def post(self, method, data, headers):
         self.calls.append((method, data, headers.get("Authorization", "")))
@@ -52,8 +53,9 @@ class FakeSlack:
             return httpx.Response(200, json={"ok": False, "error": self.errors[method]})
         body = {
             "oauth.v2.access": {"access_token": self.token, "bot_user_id": "U1", "scope": "chat:write",
+                                "authed_user": {"id": "U9"},
                                 "team": {"id": "T1", "name": "Acme"}},
-            "conversations.list": {"channels": [{"id": "C123", "name": "sales", "is_member": True}]},
+            "conversations.list": {"channels": self.listed},
             "conversations.create": {"channel": {"id": "C999"}},
             "conversations.inviteShared": {"invite_id": "I1"},
         }.get(method, {})
@@ -351,3 +353,41 @@ def test_an_undelivered_once_only_alert_is_tried_again(portal, fake):
     for _ in range(2):
         slack.notify("tenant-a", "", "quota", once_key="quota:x")
     assert len(fake.of("chat.postMessage")) == 2  # the failed attempt and the one delivery
+
+
+def test_the_seller_is_in_the_room_and_another_workspace_gets_its_own(portal, store_client, fake):
+    sid = _store(store_client)
+    _connect(portal)
+    assert _invite(portal, sid).status_code == 201
+    assert fake.of("conversations.invite")[0][1] == {"channel": "C999", "users": "U9"}
+    fake.errors["conversations.invite"] = "already_in_channel"
+    assert _invite(portal, sid).status_code == 201
+    assert len(fake.of("conversations.create")) == 1
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE slack_workspaces SET team_id='T2'")
+    assert _invite(portal, sid).status_code == 201
+    assert len(fake.of("conversations.create")) == 2
+
+
+@pytest.mark.parametrize("creator,expected", [("U1", 201), ("U-someone", 409)])
+def test_a_lost_create_answer_is_recovered_only_for_our_own_room(portal, store_client, fake, creator, expected):
+    sid = _store(store_client)
+    _connect(portal)
+    assert _invite(portal, sid).status_code == 201
+    name = fake.of("conversations.create")[0][1]["name"]
+    with _db_lock, _conn() as con:
+        con.execute("DELETE FROM slack_connect_invites")
+    fake.errors["conversations.create"] = "name_taken"
+    fake.listed = [{"id": "C999", "name": name, "creator": creator}]
+    assert _invite(portal, sid).status_code == expected
+
+
+def test_sent_notices_do_not_use_up_the_allowance(portal, fake):
+    _connect(portal)
+    _route(portal)
+    for _ in range(2):
+        for n in range(10):
+            slack.notify("tenant-a", "", "doc_stale", once_key=f"doc:{n}")
+    slack.notify("tenant-a", "", "doc_stale", once_key="doc:new")  # over the minute's ten: not sent
+    assert len(fake.of("chat.postMessage")) == 10
+    assert "doc:new" not in {r["key"] for r in _rows("slack_notices")}  # so it is tried again later

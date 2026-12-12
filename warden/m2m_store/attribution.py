@@ -100,6 +100,12 @@ def verify_signed_handoff_token(
     return True, "VALID"
 
 
+def _money(minor: int, currency: str) -> str:
+    """The recorded amount, so an alert can never round differently from the counters."""
+    digits = EXTERNAL_MINOR_DIGITS[currency]
+    return f"{Decimal(minor).scaleb(-digits):.{digits}f} {currency}"
+
+
 def _minor(total: float, currency: str) -> int:
     if currency not in EXTERNAL_MINOR_DIGITS:
         raise ValueError("unsupported currency")
@@ -168,7 +174,7 @@ def record(store: dict[str, Any], *, token: str, session_id: str, external_id: s
             con.execute("DELETE FROM m2m_attribution_seen WHERE ts < ?", (now - SEEN_KEEP_SECONDS,))
             con.execute("DELETE FROM m2m_attribution WHERE hour < ?", ((now - BUCKET_KEEP_SECONDS) // 3600,))
     slack_connect.notify(store["tenant_id"], store["id"], "conversion",
-                         {"Amount reported by the client's page": f"{order_total:.2f} {currency}"})
+                         {"Amount reported by the client's page": _money(minor, currency)})
     return {"recorded": True, "already_recorded": False}
 
 

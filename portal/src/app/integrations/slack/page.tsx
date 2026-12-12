@@ -94,7 +94,7 @@ function Connected({ data }: { data: SlackStatus }) {
   return (
     <>
       {channels.isError && <p role="alert" className="text-sm text-red-300">{slackError(channels.error)}</p>}
-      <Routing key={`${storeId}:${saved ? 'saved' : 'new'}`} stores={list} storeId={storeId} setStoreId={setStoreId}
+      <Routing key={storeId} stores={list} storeId={storeId} setStoreId={setStoreId}
                initial={saved ?? { ...(fallback ?? blank(null)), store_id: storeId || null }}
                inherited={!!storeId && !saved} channels={channels.data ?? []} />
       <DealRooms stores={list} invites={data.invites} />
@@ -132,7 +132,7 @@ function Routing({ stores, storeId, setStoreId, initial, inherited, channels }: 
                   }}>
             <option value="">{t('Do not send')}</option>
             {id && !channels.some(c => c.id === id) && <option value={id}>#{route[`${kind}_channel_name`] || id}</option>}
-            {channels.map(c => <option key={c.id} value={c.id}>#{c.name}{c.is_member ? '' : ` (${t('invite the app first')})`}</option>)}
+            {channels.map(c => <option key={c.id} value={c.id} disabled={!c.is_member && c.id !== id}>#{c.name}{c.is_member ? '' : ` (${t('invite the app first')})`}</option>)}
           </select>
           <button type="button" className="btn-ghost" disabled={!id || test.isPending} onClick={() => test.mutate(id)}>
             {t('Send test ping')}
