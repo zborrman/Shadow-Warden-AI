@@ -301,3 +301,34 @@ def test_closing_removes_keys_and_billing_details(client):
     closure.purge_tenant(tenant)
     assert sk.list_keys(tenant) == []
     assert client.get("/m2m-store/stores", headers={"X-API-Key": made["key"]}).status_code == 401
+
+
+# ── follow-ups to review ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("bad", ["sw_" + "live_invalid", "SW_" + "TEST_" + "0" * 8, "sw_" + "live_" + "g" * 41])
+def test_anything_shaped_like_our_key_but_malformed_is_a_401(client, bad):
+    """With the gateway guard open (dev), a bad key must still not pass as the default tenant."""
+    r = client.get("/m2m-store/stores", headers={"X-API-Key": bad})
+    assert (r.status_code, r.json()["detail"]) == (401, "INVALID_KEY")
+
+
+def test_the_grace_window_never_outlives_the_old_keys_expiry(client):
+    tenant = _tenant()
+    old = sk.create_key(tenant, sk.CreateScopedApiKeyRequest(name="short", expires_in_days=30))
+    soon = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    _set(old["id"], "expires_at", soon)
+    r = client.post(f"/portal/keys/{old['id']}/roll", headers=_session(tenant),
+                    json={"grace_period_hours": 24})
+    assert r.status_code == 201
+    shown = next(k for k in sk.list_keys(tenant) if k["id"] == old["id"])
+    assert shown["grace_expires_at"] == soon
+
+
+def test_revoking_has_its_own_budget(client):
+    head = _session(_tenant())
+    made = [client.post("/portal/keys", headers=head, json={"name": f"k{i}"}) for i in range(21)]
+    assert [m.status_code for m in made][-1] == 429             # issuing is exhausted
+    ids = [m.json()["id"] for m in made if m.status_code == 201]
+    assert client.delete(f"/portal/keys/{ids[0]}", headers=head).status_code == 204
+    codes = [client.delete(f"/portal/keys/{i}", headers=head).status_code for i in ids[1:]]
+    assert codes == [204] * 19                                  # 20 revokes in all, under 30

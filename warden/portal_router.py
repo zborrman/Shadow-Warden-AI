@@ -1180,9 +1180,13 @@ def _key_admin(me: _PortalUser) -> None:
         raise HTTPException(status_code=403, detail="API keys need an owner or admin.")
 
 
-def _key_quota(tenant_id: str) -> None:
+def _key_quota(tenant_id: str, *, revoke: bool = False) -> None:
+    """Issuing and rolling share 20/min; revoking has its own bucket so an exhausted one never blocks it."""
     try:
-        store_quota.enforce("api-keys", tenant_id, "-", ((60, 20),))
+        if revoke:
+            store_quota.enforce("api-keys-revoke", tenant_id, "-", ((60, 30),))
+        else:
+            store_quota.enforce("api-keys", tenant_id, "-", ((60, 20),))
     except store_quota.StoreQuotaError as exc:
         raise HTTPException(status_code=429, detail="Too many key changes. Try again shortly.",
                             headers={"Retry-After": str(exc.retry_after)}) from exc
@@ -1298,6 +1302,7 @@ async def revoke_key(
     db: AsyncSession = Depends(get_db),
 ):
     _key_admin(me)
+    _key_quota(me.tenant_id, revoke=True)
     prefix = await asyncio.to_thread(scoped.revoke_key, me.tenant_id, key_id)
     if prefix is not None:
         await _record(request, me.tenant_id, me.user_id, "apikey.revoked", prefix)

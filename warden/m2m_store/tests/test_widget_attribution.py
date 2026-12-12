@@ -550,3 +550,35 @@ def test_chat_handoff_and_conversion_reach_the_30_day_totals(client):
     after = scoped.activity_30d("tenant-a")
     assert {k: after[k] - before[k] for k in after} == {
         "agent_searches": 1, "signed_handoffs": 1, "confirmed_conversions": 1}
+
+
+def test_a_replayed_token_does_not_add_to_the_30_day_totals(client):
+    from warden.m2m_store import scoped_keys_and_billing as scoped
+
+    sid, _ = _attr_setup(client)
+    before = scoped.activity_30d("tenant-a")["confirmed_conversions"]
+    tok = _token(sid)
+    assert _confirm(client, tok).json()["recorded"] is True
+    assert _confirm(client, tok).json()["already_recorded"] is True
+    assert scoped.activity_30d("tenant-a")["confirmed_conversions"] - before == 1
+
+
+def test_a_failing_activity_counter_never_costs_the_conversion_or_the_event(client):
+    from warden.m2m_store import scoped_keys_and_billing as scoped
+
+    sid, src = _attr_setup(client)
+    before = scoped.activity_30d("tenant-a")
+    with _db_lock, _conn() as con:
+        con.execute("CREATE TRIGGER no_activity BEFORE INSERT ON m2m_activity_daily"
+                    " BEGIN SELECT RAISE(ABORT, 'broken'); END")
+    try:
+        assert client.post(f"{API}/storefront/shop-a/agent/chat",
+                           json={"session_id": SESSION, "message": "lamp"}).status_code == 200
+        assert _confirm(client, _token(sid)).json()["recorded"] is True
+        summary = client.get(f"{API}/stores/{sid}/agent-sales/summary").json()
+        assert summary["attributed_orders_24h"] == 1          # the conversion survived
+        assert summary["searches_24h"] >= 1                   # and so did the event row
+    finally:
+        with _db_lock, _conn() as con:
+            con.execute("DROP TRIGGER no_activity")
+    assert scoped.activity_30d("tenant-a") == before          # only the counter was lost
