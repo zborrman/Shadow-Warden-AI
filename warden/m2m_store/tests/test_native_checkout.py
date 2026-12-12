@@ -289,3 +289,13 @@ def test_a_refused_config_never_echoes_the_keys(portal, store_client, psp):
     for body in ({"checkout_mode": "HYBRID", "provider": "stripe", "api_key": long}, {"api_key": STRIPE_KEY}):
         r = portal.put(f"/portal/stores/{sid}/payment-config", headers=_as(), json=body)
         assert r.status_code == 422 and STRIPE_KEY not in r.text
+
+
+def test_two_retired_keys_sharing_a_webhook_secret_confirm_both_orders(portal, store_client, psp):
+    sid, pid = _store(portal, store_client)
+    first = _buy(store_client, pid, qty=1).json()
+    assert _config(portal, sid, api_key="rk" + "_test_" + secrets.token_hex(12)).status_code == 200
+    second = _buy(store_client, pid, qty=1).json()
+    assert portal.delete(f"/portal/stores/{sid}/payment-config", headers=_as()).status_code == 204
+    for i, order in enumerate((first, second)):
+        assert _stripe_hook(store_client, order, event_id=f"evt_{i}").json()["applied"] is True

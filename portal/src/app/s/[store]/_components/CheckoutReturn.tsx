@@ -45,7 +45,7 @@ export function CheckoutReturn() {
         try { sessionStorage.setItem(tokenKey(id), JSON.stringify({ done: true })) } catch { /* not persisted */ }
         return
       }
-      if (state !== 'OPEN' || ++polls >= MAX_POLLS) { setNotice('pending'); return }
+      if ((state !== 'OPEN' && state !== 'PROCESSING') || ++polls >= MAX_POLLS) { setNotice('pending'); return }
       timer = setTimeout(poll, POLL_MS)
     }
     poll()

@@ -569,7 +569,8 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
     current, candidates = _webhook_keys(store["id"], provider)
     if not candidates:
         raise CheckoutError(404, "not_found", "Not found")
-    matched = ""
+    # Every key that verifies, not the first: two sealed copies can share one webhook secret.
+    matched: set[str] = set()
     for sealed in candidates:
         creds = _open_credentials({"encrypted_credentials": sealed, "tenant_id": store["tenant_id"],
                                    "store_id": store["id"]})
@@ -579,8 +580,7 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
             ok = verify_payplus_signature(raw, headers.get("hash", ""), headers.get("user-agent", ""),
                                           creds.get("secret_key", ""))
         if ok:
-            matched = sealed
-            break
+            matched.add(sealed)
     if not matched:
         telemetry.security_event(store["slug"], "checkout_bad_signature")
         raise CheckoutError(401, "bad_signature", "Signature check failed.")
@@ -594,7 +594,7 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
     if not event["event_id"] or not event["session_id"]:
         raise CheckoutError(400, "bad_payload", "The event names no order.")
     # Replaced keys confirm only the orders they were used to open.
-    return _apply(store, provider, event, only_sealed=None if matched == current else matched)
+    return _apply(store, provider, event, only_sealed=None if current in matched else matched)
 
 
 def _webhook_keys(store_id: str, provider: str) -> tuple[str, list[str]]:
@@ -611,13 +611,13 @@ def _webhook_keys(store_id: str, provider: str) -> tuple[str, list[str]]:
     return current, ([current] if current else []) + [k for k in old if k != current]
 
 
-def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: str | None = None) -> dict[str, Any]:
+def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[str] | None = None) -> dict[str, Any]:
     with _db_lock, _conn() as con:
         r = con.execute("SELECT * FROM checkout_sessions WHERE id=? AND store_id=? AND provider=?",
                         (event["session_id"], store["id"], provider)).fetchone()
     if r is None:  # an event of the seller's own provider account that is not one of ours
         return {"received": True, "applied": False}
-    if only_sealed is not None and r["sealed_credentials"] != only_sealed:
+    if only_sealed is not None and r["sealed_credentials"] not in only_sealed:
         return {"received": True, "applied": False}
     unbound = provider == "payplus" and (not event["ref"] or not r["provider_session_id"])
     if unbound or (event["ref"] and r["provider_session_id"] and event["ref"] != r["provider_session_id"]):

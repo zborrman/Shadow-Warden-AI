@@ -180,7 +180,7 @@ export function PaymentsTab({ store }: { store: Store }) {
             </div>
             <p className="mt-1 text-xs text-slate-400">
               {provider === 'stripe'
-                ? 'Add it in Stripe with the events checkout.session.completed and checkout.session.expired. An order is marked paid only when this endpoint is called.'
+                ? 'Add it in Stripe with the events checkout.session.completed, checkout.session.expired, checkout.session.async_payment_succeeded and checkout.session.async_payment_failed. An order is marked paid only when this endpoint is called.'
                 : 'Sent to PayPlus with each payment page. An order is marked paid only when PayPlus calls it.'}
             </p>
           </div>
