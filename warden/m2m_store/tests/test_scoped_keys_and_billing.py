@@ -317,11 +317,16 @@ def test_the_grace_window_never_outlives_the_old_keys_expiry(client):
     old = sk.create_key(tenant, sk.CreateScopedApiKeyRequest(name="short", expires_in_days=30))
     soon = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
     _set(old["id"], "expires_at", soon)
+    before = datetime.now(UTC)
     r = client.post(f"/portal/keys/{old['id']}/roll", headers=_session(tenant),
                     json={"grace_period_hours": 24})
+    after = datetime.now(UTC)
     assert r.status_code == 201
-    shown = next(k for k in sk.list_keys(tenant) if k["id"] == old["id"])
-    assert shown["grace_expires_at"] == soon
+    keys = {k["id"]: k for k in sk.list_keys(tenant)}
+    assert keys[old["id"]]["grace_expires_at"] == soon
+    # The replacement gets the old key's lifetime, counted from the roll.
+    life = datetime.fromisoformat(soon) - datetime.fromisoformat(keys[old["id"]]["created_at"])
+    assert before + life <= datetime.fromisoformat(keys[r.json()["id"]]["expires_at"]) <= after + life
 
 
 def test_revoking_has_its_own_budget(client):
