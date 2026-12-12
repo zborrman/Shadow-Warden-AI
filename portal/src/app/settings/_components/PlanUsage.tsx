@@ -113,8 +113,9 @@ function TaxForm({ initial }: { initial: Profile }) {
       <Panel title={t('Billing & tax details')}>
         {FIELDS.map(f => (
           <Row key={f.id} label={t(f.label)} htmlFor={`tax-${f.id}`}
-               help={fieldErrors[f.id] && <span role="alert" className="text-red-400">{fieldErrors[f.id]}</span>}>
-            <input id={`tax-${f.id}`} className="input" aria-invalid={fieldErrors[f.id] ? true : undefined} type={f.type ?? 'text'} maxLength={f.max}
+               help={fieldErrors[f.id] && <span id={`tax-${f.id}-error`} role="alert" className="text-red-400">{fieldErrors[f.id]}</span>}>
+            <input id={`tax-${f.id}`} className="input" aria-invalid={fieldErrors[f.id] ? true : undefined}
+                   aria-describedby={fieldErrors[f.id] ? `tax-${f.id}-error` : undefined} type={f.type ?? 'text'} maxLength={f.max}
                    pattern={f.id === 'country_code' ? '[A-Z]{2}' : undefined}
                    value={form[f.id]}
                    onChange={e => {

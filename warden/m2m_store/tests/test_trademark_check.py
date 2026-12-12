@@ -325,11 +325,14 @@ def test_a_check_answers_and_keeps_only_the_outcome(client):
     from warden.m2m_store.inventory import _conn
     with _conn() as con:
         row = dict(con.execute("SELECT * FROM m2m_trademark_checks").fetchone())
-    # Judge the content columns only: id and created_at are random/time-based and can contain "495".
-    content = {k: v for k, v in row.items() if k not in ("id", "created_at")}
-    assert "495" not in json.dumps(content) and "495" not in json.dumps(content.get("flag_codes"))
-    for fragment in ("publication", "portal", "uspto-trademark"):
-        assert fragment not in json.dumps(content, default=str)
+    # A new column must be classified here before it can be stored.
+    assert set(row) == {"id", "tenant_id", "store_id", "risk", "flag_codes", "channel",
+                        "serial_number", "evidence_sha256", "created_at"}
+    # Judge only what comes from the notice: ids, hashes and times are hex or digits that
+    # can contain "495" by chance.
+    content = json.dumps([row[k] for k in ("risk", "flag_codes", "channel", "serial_number")])
+    for fragment in ("495", "publication", "portal", "uspto-trademark"):
+        assert fragment not in content
 
 
 def test_a_bad_hash_or_serial_is_refused(client):
