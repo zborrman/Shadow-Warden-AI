@@ -1,0 +1,657 @@
+"""Task 18: hosted checkout on the seller's own payment account (BYO-PSP).
+
+The seller is the merchant of record. The buyer pays on a page hosted by Stripe
+or PayPlus; no card data ever reaches this service. Rules this module keeps:
+
+* prices, shipping and stock come from the database, never from the request;
+* only a signature-verified webhook marks a session PAID - a browser return never does;
+* one provider event is applied once, in one transaction with the stock change;
+* PSP keys are sealed (AES-256-GCM, bound to tenant and store) and never returned;
+* webhook bodies carry buyer details, so they are never stored or logged.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import time
+import uuid
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any, Literal
+
+import httpx
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from pydantic import BaseModel, ConfigDict, Field
+
+from warden.config import settings
+from warden.db.ddl_registry import register
+from warden.observability import Reason, record_failopen
+from warden.secret_keys import _master_secret
+
+from . import slack_connect, telemetry
+from . import storefront as sf
+from .inventory import _conn, _db_lock, get_inventory
+from .models import MINOR_DIGITS
+
+log = logging.getLogger("warden.m2m_store.native_checkout")
+
+CheckoutMode = Literal["QUOTE_ONLY", "NATIVE_CHECKOUT", "HYBRID"]
+Provider = Literal["stripe", "payplus"]
+PROVIDERS = frozenset({"stripe", "payplus"})
+PAYING_MODES = frozenset({"NATIVE_CHECKOUT", "HYBRID"})
+CURRENCIES = frozenset({"USD", "EUR", "GBP", "ILS", "CAD", "AUD", "JPY"}) & frozenset(MINOR_DIGITS)
+
+STRIPE_URL = "https://api.stripe.com/v1/checkout/sessions"
+PAYPLUS_URL = "https://restapi.payplus.co.il/api/v1.0/PaymentPages/generateLink"
+PAYPLUS_SANDBOX_URL = "https://restapidev.payplus.co.il/api/v1.0/PaymentPages/generateLink"
+TIMEOUT_S = 8.0
+SESSION_SECONDS = 31 * 60  # Stripe's shortest lifetime is 30 minutes
+STRIPE_TOLERANCE_S = 300
+MAX_WEBHOOK_BYTES = 64 * 1024
+MAX_LINES = 20
+
+register("m2m_store", "native_checkout", """
+    CREATE TABLE IF NOT EXISTS store_payment_configs (
+        store_id              TEXT PRIMARY KEY,
+        tenant_id             TEXT NOT NULL,
+        checkout_mode         TEXT NOT NULL DEFAULT 'QUOTE_ONLY',
+        provider              TEXT,
+        sandbox_mode          INTEGER NOT NULL DEFAULT 0,
+        encrypted_credentials TEXT,
+        credentials_hint      TEXT,
+        payplus_auto_invoice  INTEGER NOT NULL DEFAULT 0,
+        updated_at            TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS checkout_sessions (
+        id                  TEXT PRIMARY KEY,
+        store_id            TEXT NOT NULL,
+        tenant_id           TEXT NOT NULL,
+        provider            TEXT NOT NULL,
+        provider_session_id TEXT,
+        status_token_sha256 TEXT NOT NULL,
+        state               TEXT NOT NULL DEFAULT 'OPEN',
+        currency            TEXT NOT NULL,
+        subtotal_minor      INTEGER NOT NULL,
+        shipping_minor      INTEGER NOT NULL,
+        total_minor         INTEGER NOT NULL,
+        line_items_json     TEXT NOT NULL,
+        shipping_zone_id    TEXT,
+        source_channel      TEXT NOT NULL DEFAULT 'storefront',
+        checkout_url        TEXT,
+        oversold            INTEGER NOT NULL DEFAULT 0,
+        expires_at          INTEGER NOT NULL,
+        paid_at             TEXT,
+        created_at          TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_checkout_sessions_store ON checkout_sessions(store_id, created_at);
+    CREATE TABLE IF NOT EXISTS checkout_webhook_events (
+        provider            TEXT NOT NULL,
+        provider_event_id   TEXT NOT NULL,
+        checkout_session_id TEXT NOT NULL,
+        event_type          TEXT NOT NULL,
+        processed_at        TEXT NOT NULL,
+        PRIMARY KEY (provider, provider_event_id)
+    );
+""")
+
+
+class CheckoutError(Exception):
+    """A refusal the route turns into an HTTP answer. The message is safe to show."""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+class PaymentConfigIn(BaseModel):
+    """Key fields left empty keep the stored ones (same provider only)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    checkout_mode: CheckoutMode
+    provider: Provider | None = None
+    sandbox_mode: bool = False
+    payplus_auto_invoice: bool = False
+    api_key: str = Field(default="", max_length=255)
+    secret_key: str = Field(default="", max_length=255)      # PayPlus
+    webhook_secret: str = Field(default="", max_length=255)  # Stripe
+    payment_page_uid: str = Field(default="", max_length=80)  # PayPlus
+
+
+class CartLine(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    product_id: str = Field(..., min_length=1, max_length=160)
+    quantity: int = Field(..., ge=1, le=100)
+
+
+class SessionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[CartLine] = Field(..., min_length=1, max_length=MAX_LINES)
+    shipping_zone_id: str | None = Field(default=None, max_length=64)
+    customer_country: str | None = Field(default=None, pattern=r"^[A-Za-z]{2}$")
+
+
+class StatusIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    checkout_session_id: str = Field(..., pattern=r"^cs_[0-9a-f]{32}$")
+    status_token: str = Field(..., min_length=16, max_length=128)
+
+
+# ── Vault ─────────────────────────────────────────────────────────────────────
+
+def _aead_key() -> bytes:
+    master = (_master_secret() or "").encode()
+    if len(master) < 16:
+        raise CheckoutError(503, "vault_unavailable", "Payments are not available right now.")
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=b"shadow-warden-psp-vault-v1",
+                info=b"native-checkout-psp-aes256gcm").derive(master)
+
+
+def encrypt_credentials(creds: dict[str, str], *, tenant_id: str, store_id: str) -> str:
+    nonce = os.urandom(12)
+    aad = f"tenant:{tenant_id}:store:{store_id}".encode()
+    payload = json.dumps(creds, separators=(",", ":"), sort_keys=True).encode()
+    return "v1:" + base64.urlsafe_b64encode(
+        nonce + AESGCM(_aead_key()).encrypt(nonce, payload, aad)).decode("ascii")
+
+
+def _open_credentials(row: Any) -> dict[str, str]:
+    try:
+        return decrypt_credentials(row["encrypted_credentials"], tenant_id=row["tenant_id"],
+                                   store_id=row["store_id"])
+    except CheckoutError:
+        raise
+    except Exception as exc:  # a changed vault key or a damaged row: never a 500 with detail
+        log.error("checkout credentials cannot be opened: %s", type(exc).__name__)
+        raise CheckoutError(503, "vault_unavailable", "Payments are not available right now.") from exc
+
+
+def decrypt_credentials(ciphertext: str, *, tenant_id: str, store_id: str) -> dict[str, str]:
+    if not ciphertext.startswith("v1:"):
+        raise ValueError("Unsupported PSP vault version")
+    raw = base64.urlsafe_b64decode(ciphertext[3:].encode("ascii"))
+    aad = f"tenant:{tenant_id}:store:{store_id}".encode()
+    parsed = json.loads(AESGCM(_aead_key()).decrypt(raw[:12], raw[12:], aad))
+    return {str(k): str(v) for k, v in parsed.items()}
+
+
+# ── Signatures ────────────────────────────────────────────────────────────────
+
+def verify_stripe_signature(raw: bytes, header: str, secret: str, now: int | None = None) -> bool:
+    if not header or not secret:
+        return False
+    ts, sigs = "", []
+    for item in header.split(","):
+        k, _, v = item.strip().partition("=")
+        if k == "t" and not ts:
+            ts = v
+        elif k == "v1" and v:
+            sigs.append(v)
+    if not sigs or not ts.isascii() or not ts.isdigit():
+        return False
+    if abs((int(time.time()) if now is None else now) - int(ts)) > STRIPE_TOLERANCE_S:
+        return False
+    want = hmac.new(secret.encode(), ts.encode() + b"." + raw, hashlib.sha256).hexdigest().encode()
+    return any(hmac.compare_digest(want, s.lower().encode()) for s in sigs)
+
+
+def verify_payplus_signature(raw: bytes, hash_header: str, user_agent: str, secret: str) -> bool:
+    if not hash_header or not secret or user_agent != "PayPlus":
+        return False
+    want = base64.b64encode(hmac.new(secret.encode(), raw, hashlib.sha256).digest())
+    return hmac.compare_digest(want, hash_header.strip().encode())
+
+
+# ── Seller configuration ──────────────────────────────────────────────────────
+
+def _row(store_id: str) -> Any:
+    with _db_lock, _conn() as con:
+        return con.execute("SELECT * FROM store_payment_configs WHERE store_id=?", (store_id,)).fetchone()
+
+
+def webhook_url(slug: str, provider: str) -> str:
+    base = settings.public_api_url.rstrip("/")
+    return f"{base}/m2m-store/storefront/{slug}/webhooks/{provider}"
+
+
+def _config_view(store: dict[str, Any], row: Any) -> dict[str, Any]:
+    provider = row["provider"] if row else None
+    return {
+        "checkout_mode": row["checkout_mode"] if row else "QUOTE_ONLY",
+        "provider": provider,
+        "sandbox_mode": bool(row["sandbox_mode"]) if row else False,
+        "payplus_auto_invoice": bool(row["payplus_auto_invoice"]) if row else False,
+        "has_credentials": bool(row and row["encrypted_credentials"]),
+        "credentials_hint": (row["credentials_hint"] or "") if row else "",
+        "webhook_urls": {p: webhook_url(store["slug"], p) for p in sorted(PROVIDERS)},
+    }
+
+
+def get_config(store_id: str, tenant_id: str) -> dict[str, Any]:
+    store = sf.get_store(store_id, tenant_id)
+    return _config_view(store, _row(store_id))
+
+
+def _checked_credentials(body: PaymentConfigIn) -> dict[str, str]:
+    """The new keys, shape-checked. Messages never repeat what was typed."""
+    def bad(message: str) -> CheckoutError:
+        return CheckoutError(422, "bad_credentials", message)
+
+    if body.provider == "stripe":
+        key, hook = body.api_key.strip(), body.webhook_secret.strip()
+        mode = "test" if body.sandbox_mode else "live"
+        if not key.startswith(f"rk_{mode}_") or len(key) < 20 or not key.isascii():
+            raise bad(f"Enter a restricted Stripe key for {mode} mode with write access to Checkout "
+                      "Sessions. Full secret keys are not accepted.")
+        if not hook.startswith("wh" + "sec_") or len(hook) < 20 or not hook.isascii():
+            raise bad("Enter the signing secret of your Stripe webhook endpoint.")
+        return {"api_key": key, "webhook_secret": hook}
+    out = {"api_key": body.api_key.strip(), "secret_key": body.secret_key.strip(),
+           "payment_page_uid": body.payment_page_uid.strip()}
+    if any(len(v) < 8 or not v.isascii() or not v.isprintable() for v in out.values()):
+        raise bad("Enter the PayPlus API key, secret key and payment page UID.")
+    return out
+
+
+def put_config(store_id: str, tenant_id: str, body: PaymentConfigIn) -> dict[str, Any]:
+    sf.get_store(store_id, tenant_id)
+    row = _row(store_id)
+    typed = any((body.api_key, body.secret_key, body.webhook_secret, body.payment_page_uid))
+    sealed, hint = None, ""
+    if body.provider and typed:
+        creds = _checked_credentials(body)
+        sealed = encrypt_credentials(creds, tenant_id=tenant_id, store_id=store_id)
+        hint = "…" + creds["api_key"][-4:]
+    elif body.provider and row and row["provider"] == body.provider:
+        # Stored keys belong to one environment: switching it needs them typed again.
+        if bool(row["sandbox_mode"]) != body.sandbox_mode:
+            raise CheckoutError(422, "keys_required", "Enter the keys again to switch test mode.")
+        sealed, hint = row["encrypted_credentials"], row["credentials_hint"]
+    if body.checkout_mode in PAYING_MODES and not sealed:
+        raise CheckoutError(422, "keys_required", "Add your payment provider keys first.")
+    with _db_lock, _conn() as con:
+        con.execute(
+            "INSERT INTO store_payment_configs(store_id, tenant_id, checkout_mode, provider,"
+            " sandbox_mode, encrypted_credentials, credentials_hint, payplus_auto_invoice, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(store_id) DO UPDATE SET"
+            " checkout_mode=excluded.checkout_mode, provider=excluded.provider,"
+            " sandbox_mode=excluded.sandbox_mode, encrypted_credentials=excluded.encrypted_credentials,"
+            " credentials_hint=excluded.credentials_hint,"
+            " payplus_auto_invoice=excluded.payplus_auto_invoice, updated_at=excluded.updated_at",
+            (store_id, tenant_id, body.checkout_mode, body.provider, int(body.sandbox_mode), sealed, hint,
+             int(body.payplus_auto_invoice), datetime.now(UTC).isoformat()))
+    return get_config(store_id, tenant_id)
+
+
+def delete_config(store_id: str, tenant_id: str) -> None:
+    sf.get_store(store_id, tenant_id)
+    wipe_store(store_id)
+
+
+def wipe_store(store_id: str) -> None:
+    """Remove the keys and switch the store back to quote requests."""
+    with _db_lock, _conn() as con:
+        con.execute("DELETE FROM store_payment_configs WHERE store_id=?", (store_id,))
+
+
+def checkout_mode(store_id: str) -> str:
+    """The one public fact: can this store take a payment? Unsure is QUOTE_ONLY."""
+    try:
+        row = _row(store_id)
+    except Exception as exc:
+        record_failopen("native_checkout", Reason.BACKEND_ERROR, RuntimeError(type(exc).__name__))
+        return "QUOTE_ONLY"
+    if row is None or row["provider"] not in PROVIDERS or not row["encrypted_credentials"]:
+        return "QUOTE_ONLY"
+    return str(row["checkout_mode"])
+
+
+def enabled(store_id: str) -> bool:
+    return checkout_mode(store_id) in PAYING_MODES
+
+
+# ── Session creation ──────────────────────────────────────────────────────────
+
+def _quote(store: dict[str, Any], body: SessionIn) -> dict[str, Any]:
+    """Lines, shipping and currency from the database. Nothing here is the buyer's number."""
+    ids = [ln.product_id for ln in body.items]
+    if len(set(ids)) != len(ids):
+        raise CheckoutError(422, "duplicate_item", "A product is listed twice.")
+    inventory = get_inventory()
+    products = []
+    for ln in body.items:
+        p = inventory.get_product(ln.product_id)
+        if p is None or p.store_id != store["id"] or p.deleted_at or not p.active:
+            raise CheckoutError(409, "item_unavailable", "A product is not available for checkout.")
+        if p.available < ln.quantity:
+            raise CheckoutError(409, "out_of_stock", "Not enough stock for this order.")
+        products.append((p, ln.quantity))
+
+    zone, country = None, (body.customer_country or "").upper()
+    zones = [z for z in sf.list_zones(store["id"]) if z["currency"] in CURRENCIES]
+    currency = store["default_currency"]
+    # Always needed: without it the provider page would not ask for a shipping address.
+    if not country:
+        raise CheckoutError(422, "country_required", "Choose the country to ship to.")
+    if zones:
+        fit = [z for z in zones if country in z["countries"]] or [z for z in zones if "*" in z["countries"]]
+        if body.shipping_zone_id:
+            fit = [z for z in fit if z["id"] == body.shipping_zone_id]
+        if not fit:
+            raise CheckoutError(422, "no_shipping", "This store does not ship to that destination.")
+        zone = min(fit, key=lambda z: (z["currency"] != currency, z["rate_minor"], z["name"]))
+        currency = zone["currency"]
+    elif body.shipping_zone_id:
+        raise CheckoutError(422, "no_shipping", "This store has no shipping zones.")
+    if currency not in CURRENCIES:
+        raise CheckoutError(422, "currency", "This currency is not supported for checkout.")
+
+    lines: list[dict[str, Any]] = []
+    for p, qty in products:
+        prices = {x["currency"]: x["amount_minor"] for x in sf.get_prices(p.id)}
+        unit = prices.get(currency)
+        if not unit or unit <= 0:
+            raise CheckoutError(422, "no_price", "A product has no price in the checkout currency.")
+        lines.append({"product_id": p.id, "title": p.name[:120], "qty": qty, "unit_minor": int(unit)})
+    subtotal = sum(x["unit_minor"] * x["qty"] for x in lines)
+    shipping = 0
+    if zone and not (zone["free_over_minor"] is not None and subtotal >= zone["free_over_minor"]):
+        shipping = int(zone["rate_minor"])
+    return {"currency": currency, "lines": lines, "subtotal": subtotal, "shipping": shipping,
+            "total": subtotal + shipping, "zone_id": zone["id"] if zone else None,
+            "zone_name": zone["name"] if zone else "", "country": country}
+
+
+def _decimal(minor: int, currency: str) -> Decimal:
+    return Decimal(minor) / (Decimal(10) ** MINOR_DIGITS[currency])
+
+
+def _post(url: str, **kw: Any) -> dict[str, Any]:
+    try:
+        res = httpx.post(url, timeout=TIMEOUT_S, follow_redirects=False, **kw)
+        data = res.json()
+        if res.status_code == 200 and isinstance(data, dict):
+            return data
+        log.warning("checkout provider answered %s", res.status_code)
+    except (httpx.HTTPError, ValueError) as exc:
+        log.warning("checkout provider call failed: %s", type(exc).__name__)
+    raise CheckoutError(502, "provider_error", "The payment provider did not accept the request. Try again.")
+
+
+def _stripe_session(creds: dict[str, str], sid: str, q: dict[str, Any], back: str,
+                    expires: int) -> tuple[str, str]:
+    cur = q["currency"].lower()
+    form: dict[str, str] = {
+        "mode": "payment", "client_reference_id": sid, "metadata[checkout_session_id]": sid,
+        "success_url": f"{back}?checkout=return&cs={sid}", "cancel_url": f"{back}?checkout=cancel",
+        "expires_at": str(expires),
+    }
+    for i, line in enumerate(q["lines"]):
+        p = f"line_items[{i}]"
+        form |= {f"{p}[quantity]": str(line["qty"]), f"{p}[price_data][currency]": cur,
+                 f"{p}[price_data][unit_amount]": str(line["unit_minor"]),
+                 f"{p}[price_data][product_data][name]": line["title"]}
+    if q["country"]:  # the address stays with the seller's Stripe account, not with us
+        form["shipping_address_collection[allowed_countries][0]"] = q["country"]
+    if q["shipping"]:
+        p = "shipping_options[0][shipping_rate_data]"
+        form |= {f"{p}[type]": "fixed_amount", f"{p}[display_name]": q["zone_name"][:90] or "Shipping",
+                 f"{p}[fixed_amount][amount]": str(q["shipping"]), f"{p}[fixed_amount][currency]": cur}
+    data = _post(STRIPE_URL, data=form, headers={
+        "Authorization": f"Bearer {creds['api_key']}", "Idempotency-Key": sid})
+    return str(data.get("id") or ""), str(data.get("url") or "")
+
+
+def _payplus_session(creds: dict[str, str], sid: str, q: dict[str, Any], back: str, callback: str,
+                     *, sandbox: bool, auto_invoice: bool) -> tuple[str, str]:
+    cur = q["currency"]
+    items = [{"name": x["title"], "quantity": x["qty"], "price": float(_decimal(x["unit_minor"], cur))}
+             for x in q["lines"]]
+    if q["shipping"]:
+        items.append({"name": q["zone_name"][:90] or "Shipping", "quantity": 1, "shipping": True,
+                      "price": float(_decimal(q["shipping"], cur))})
+    payload: dict[str, Any] = {
+        "payment_page_uid": creds["payment_page_uid"], "charge_method": 1,
+        "amount": float(_decimal(q["total"], cur)), "currency_code": cur, "items": items,
+        "more_info": sid, "sendEmailApproval": True, "sendEmailFailure": False,
+        "refURL_success": f"{back}?checkout=return&cs={sid}",
+        "refURL_cancel": f"{back}?checkout=cancel", "refURL_failure": f"{back}?checkout=cancel",
+        "refURL_callback": callback, "expiry_datetime": str(SESSION_SECONDS // 60),
+    }
+    if auto_invoice:
+        payload["initial_invoice"] = True
+    data = _post(PAYPLUS_SANDBOX_URL if sandbox else PAYPLUS_URL, json=payload,
+                 headers={"api-key": creds["api_key"], "secret-key": creds["secret_key"]})
+    body = data.get("data") or {}
+    return str(body.get("page_request_uid") or ""), str(body.get("payment_page_link") or "")
+
+
+def create_session(store: dict[str, Any], body: SessionIn, source_channel: str = "storefront") -> dict[str, Any]:
+    row = _row(store["id"])
+    if row is None or row["checkout_mode"] not in PAYING_MODES or not row["encrypted_credentials"]:
+        raise CheckoutError(409, "checkout_off", "This store does not take online payments.")
+    tenant_id, provider = row["tenant_id"], row["provider"]
+    creds = _open_credentials(row)
+    q = _quote(store, body)
+    sid = "cs_" + uuid.uuid4().hex
+    token = secrets.token_urlsafe(32)
+    expires = int(time.time()) + SESSION_SECONDS
+    with _db_lock, _conn() as con:  # recorded first, so a fast webhook always finds it
+        con.execute(
+            "INSERT INTO checkout_sessions(id, store_id, tenant_id, provider, status_token_sha256,"
+            " currency, subtotal_minor, shipping_minor, total_minor, line_items_json, shipping_zone_id,"
+            " source_channel, expires_at, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (sid, store["id"], tenant_id, provider, hashlib.sha256(token.encode()).hexdigest(),
+             q["currency"], q["subtotal"], q["shipping"], q["total"], json.dumps(q["lines"]),
+             q["zone_id"], source_channel, expires, datetime.now(UTC).isoformat()))
+    back = f"{settings.portal_url.rstrip('/')}/s/{store['slug']}/"
+    try:
+        if provider == "stripe":
+            ref, url = _stripe_session(creds, sid, q, back, expires)
+        else:
+            ref, url = _payplus_session(
+                creds, sid, q, back, webhook_url(store["slug"], "payplus"),
+                sandbox=bool(row["sandbox_mode"]), auto_invoice=bool(row["payplus_auto_invoice"]))
+        if not ref or not url.startswith("https://"):
+            raise CheckoutError(502, "provider_error", "The payment provider sent an unusable answer.")
+    except CheckoutError:
+        with _db_lock, _conn() as con:
+            con.execute("UPDATE checkout_sessions SET state='FAILED' WHERE id=? AND state='OPEN'", (sid,))
+        telemetry.native_order(store.get("slug"), provider, "failed")
+        raise
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE checkout_sessions SET provider_session_id=?, checkout_url=? WHERE id=?",
+                    (ref, url, sid))
+    telemetry.native_order(store.get("slug"), provider, "created")
+    return {"checkout_session_id": sid, "checkout_url": url, "status_token": token,
+            "expires_at": expires, "total_minor": q["total"], "currency": q["currency"],
+            "subtotal_minor": q["subtotal"], "shipping_minor": q["shipping"]}
+
+
+def _state_now(r: Any) -> str:
+    return "EXPIRED" if r["state"] == "OPEN" and r["expires_at"] < time.time() else r["state"]
+
+
+def status(store_id: str, body: StatusIn) -> dict[str, Any]:
+    with _db_lock, _conn() as con:
+        r = con.execute("SELECT * FROM checkout_sessions WHERE id=? AND store_id=?",
+                        (body.checkout_session_id, store_id)).fetchone()
+    digest = hashlib.sha256(body.status_token.encode()).hexdigest()
+    if r is None or not hmac.compare_digest(digest, r["status_token_sha256"]):
+        raise CheckoutError(404, "not_found", "Not found")
+    return {"checkout_session_id": r["id"], "state": _state_now(r), "currency": r["currency"],
+            "total_minor": r["total_minor"], "paid_at": r["paid_at"]}
+
+
+def paid_orders(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    """The seller's fulfilment list. Buyer details are in the seller's provider dashboard."""
+    sf.get_store(store_id, tenant_id)
+    with _db_lock, _conn() as con:
+        rows = con.execute(
+            "SELECT * FROM checkout_sessions WHERE store_id=? AND tenant_id=?"
+            " AND state IN ('PAID','OPEN','EXPIRED') ORDER BY (state='PAID') DESC, created_at DESC LIMIT 100",
+            (store_id, tenant_id)).fetchall()
+    return [_session_view(r) for r in rows]
+
+
+def _session_view(r: Any) -> dict[str, Any]:
+    return {"checkout_session_id": r["id"], "state": _state_now(r), "provider": r["provider"],
+            "currency": r["currency"], "subtotal_minor": r["subtotal_minor"],
+            "shipping_minor": r["shipping_minor"], "total_minor": r["total_minor"],
+            "items": json.loads(r["line_items_json"]), "source_channel": r["source_channel"],
+            "oversold": bool(r["oversold"]), "created_at": r["created_at"], "paid_at": r["paid_at"]}
+
+
+# ── Webhooks ──────────────────────────────────────────────────────────────────
+
+def _store_by_slug(slug: str) -> Any:
+    """Also a store that has since been switched off: a buyer's money can still arrive."""
+    with _db_lock, _conn() as con:
+        return con.execute("SELECT id, slug, tenant_id FROM m2m_stores WHERE slug=?", (slug,)).fetchone()
+
+
+def _stripe_event(payload: dict[str, Any]) -> dict[str, Any] | None:
+    kind = str(payload.get("type") or "")
+    obj = (payload.get("data") or {}).get("object") or {}
+    paid = kind in ("checkout.session.completed", "checkout.session.async_payment_succeeded")
+    if paid and obj.get("payment_status") != "paid":
+        return None  # a delayed method: wait for the async result
+    new = ("PAID" if paid else "EXPIRED" if kind == "checkout.session.expired"
+           else "FAILED" if kind == "checkout.session.async_payment_failed" else "")
+    if not new:
+        return None
+    return {"state": new, "event_id": str(payload.get("id") or ""), "type": kind,
+            "session_id": str(obj.get("client_reference_id") or ""), "ref": str(obj.get("id") or ""),
+            "amount_minor": obj.get("amount_total"), "currency": str(obj.get("currency") or "").upper()}
+
+
+def _payplus_event(payload: dict[str, Any]) -> dict[str, Any] | None:
+    tx = payload.get("transaction") if isinstance(payload.get("transaction"), dict) else payload
+    kind = str(payload.get("transaction_type") or tx.get("type") or "Charge")
+    if str(tx.get("status_code")) != "000" or kind.lower() != "charge":
+        return None  # a refusal can be retried by the buyer; a refund is not a payment
+    currency = str(tx.get("currency") or tx.get("currency_code") or "").upper()
+    amount = None
+    try:
+        if currency in MINOR_DIGITS:
+            exact = Decimal(str(tx.get("amount"))) * (Decimal(10) ** MINOR_DIGITS[currency])
+            amount = int(exact) if exact == exact.to_integral_value(ROUND_HALF_UP) else None
+    except (InvalidOperation, ValueError, OverflowError):
+        amount = None
+    return {"state": "PAID", "event_id": str(tx.get("uid") or tx.get("transaction_uid") or ""),
+            "type": "payplus.charge", "session_id": str(tx.get("more_info") or payload.get("more_info") or ""),
+            "ref": "", "amount_minor": amount, "currency": currency}
+
+
+def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[str, Any]:
+    """Verify, match, apply once. ``headers`` is the request's case-insensitive mapping."""
+    store = _store_by_slug(slug)
+    row = _row(store["id"]) if store else None
+    if (store is None or row is None or provider not in PROVIDERS or row["provider"] != provider
+            or not row["encrypted_credentials"]):
+        raise CheckoutError(404, "not_found", "Not found")
+    creds = _open_credentials(row)
+    if provider == "stripe":
+        ok = verify_stripe_signature(raw, headers.get("stripe-signature", ""), creds.get("webhook_secret", ""))
+    else:
+        ok = verify_payplus_signature(raw, headers.get("hash", ""), headers.get("user-agent", ""),
+                                      creds.get("secret_key", ""))
+    if not ok:
+        telemetry.security_event(store["slug"], "checkout_bad_signature")
+        raise CheckoutError(401, "bad_signature", "Signature check failed.")
+    try:
+        payload = json.loads(raw)
+        event = _stripe_event(payload) if provider == "stripe" else _payplus_event(payload)
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise CheckoutError(400, "bad_payload", "Unreadable event.") from exc
+    if event is None:
+        return {"received": True, "applied": False}
+    if not event["event_id"] or not event["session_id"]:
+        raise CheckoutError(400, "bad_payload", "The event names no order.")
+    return _apply(store, provider, event)
+
+
+def _apply(store: Any, provider: str, event: dict[str, Any]) -> dict[str, Any]:
+    with _db_lock, _conn() as con:
+        r = con.execute("SELECT * FROM checkout_sessions WHERE id=? AND store_id=? AND provider=?",
+                        (event["session_id"], store["id"], provider)).fetchone()
+    if r is None:  # an event of the seller's own provider account that is not one of ours
+        return {"received": True, "applied": False}
+    if event["ref"] and r["provider_session_id"] and event["ref"] != r["provider_session_id"]:
+        raise CheckoutError(409, "session_mismatch", "The event does not match the order.")
+    if event["state"] == "PAID" and (
+            type(event["amount_minor"]) is not int or event["amount_minor"] != r["total_minor"]
+            or event["currency"] != r["currency"]):
+        telemetry.security_event(store["slug"], "checkout_amount_mismatch")
+        log.warning("checkout amount or currency mismatch for %s", r["id"])
+        raise CheckoutError(409, "amount_mismatch", "The paid amount does not match the order.")
+
+    now = datetime.now(UTC).isoformat()
+    oversold = False
+    with _db_lock, _conn() as con:  # one transaction: the event, the state and the stock
+        if con.execute(
+            "INSERT OR IGNORE INTO checkout_webhook_events(provider, provider_event_id,"
+            " checkout_session_id, event_type, processed_at) VALUES(?,?,?,?,?)",
+                (provider, event["event_id"], r["id"], event["type"][:80], now)).rowcount != 1:
+            return {"received": True, "applied": False}
+        if event["state"] != "PAID":
+            con.execute("UPDATE checkout_sessions SET state=? WHERE id=? AND state='OPEN'",
+                        (event["state"], r["id"]))
+            return {"received": True, "applied": True}
+        if con.execute("UPDATE checkout_sessions SET state='PAID', paid_at=? WHERE id=? AND state!='PAID'",
+                       (now, r["id"])).rowcount != 1:
+            return {"received": True, "applied": False}
+        lines = json.loads(r["line_items_json"])
+        for line in lines:
+            have = con.execute(
+                "SELECT COALESCE(json_extract(data_json,'$.stock'),0) FROM m2m_products WHERE id=?",
+                (line["product_id"],)).fetchone()
+            if have is None or have[0] < line["qty"]:
+                oversold = True  # the money has moved: record it and tell the seller
+            con.execute(
+                "UPDATE m2m_products SET data_json=json_set(data_json,'$.stock',"
+                " MAX(0, COALESCE(json_extract(data_json,'$.stock'),0) - ?)) WHERE id=?",
+                (line["qty"], line["product_id"]))
+        if oversold:
+            con.execute("UPDATE checkout_sessions SET oversold=1 WHERE id=?", (r["id"],))
+
+    telemetry.native_order(store["slug"], provider, "paid")
+    facts = {"Order": "Paid Native Order", "SKUs": str(len(lines)),
+             "Total": f"{_decimal(r['total_minor'], r['currency']):.{MINOR_DIGITS[r['currency']]}f} "
+                      f"{r['currency']}"}
+    if oversold:
+        facts["Stock"] = "Short - check before shipping"
+    slack_connect.notify(r["tenant_id"], r["store_id"], "paid_order", facts, once_key=f"paid:{r['id']}")
+    return {"received": True, "applied": True}
+
+
+# ── Export and closure ────────────────────────────────────────────────────────
+
+def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
+    with _db_lock, _conn() as con:
+        cfg = con.execute("SELECT checkout_mode, provider, sandbox_mode, payplus_auto_invoice, updated_at"
+                          " FROM store_payment_configs WHERE store_id=? AND tenant_id=?",
+                          (store_id, tenant_id)).fetchone()
+        rows = con.execute("SELECT * FROM checkout_sessions WHERE store_id=? AND tenant_id=?"
+                           " ORDER BY created_at", (store_id, tenant_id)).fetchall()
+    return {"payment_config": dict(cfg) if cfg else None,
+            "checkout_sessions": [_session_view(r) for r in rows]}
+
+
+PURGE_SQL = {
+    # events first: they are found through the sessions
+    "checkout_webhook_events": "DELETE FROM checkout_webhook_events WHERE checkout_session_id IN"
+                               " (SELECT id FROM checkout_sessions WHERE tenant_id=?)",
+    "checkout_sessions": "DELETE FROM checkout_sessions WHERE tenant_id=?",
+    "store_payment_configs": "DELETE FROM store_payment_configs WHERE tenant_id=?",
+}

@@ -16,6 +16,8 @@ export interface PublicCategory {
 export interface PublicStore {
   /** The only Slack fact the gateway tells an anonymous visitor. */
   slack_connect_opt_in_available?: boolean
+  /** QUOTE_ONLY unless the seller connected a payment account. */
+  checkout_mode?: 'QUOTE_ONLY' | 'NATIVE_CHECKOUT' | 'HYBRID'
   id: string
   slug: string
   name: string
@@ -60,6 +62,7 @@ export interface Feed {
 }
 
 export interface ShippingQuote {
+  zone_id: string
   zone: string
   country: string
   currency: string
