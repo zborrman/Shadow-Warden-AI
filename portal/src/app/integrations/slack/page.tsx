@@ -108,7 +108,10 @@ function Routing({ stores, storeId, setStoreId, initial, inherited, channels }: 
 }) {
   const { t } = useUi()
   const qc = useQueryClient()
-  const [route, setRoute] = useState<SlackRoute>(initial)
+  // Until the first edit the form follows the server, so a status refresh is not shadowed.
+  const [draft, setDraft] = useState<SlackRoute | null>(null)
+  const route = draft ?? initial
+  const setRoute = (change: (r: SlackRoute) => SlackRoute) => setDraft(d => change(d ?? initial))
   const save = useMutation({
     mutationFn: () => slackApi.saveRouting(route),
     onSuccess: () => { qc.invalidateQueries({ queryKey: SLACK_STATUS_KEY }); toast.success(t('Saved')) },

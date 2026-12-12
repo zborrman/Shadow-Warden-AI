@@ -386,8 +386,9 @@ def test_sent_notices_do_not_use_up_the_allowance(portal, fake):
     _connect(portal)
     _route(portal)
     for _ in range(2):
-        for n in range(10):
+        for n in range(9):
             slack.notify("tenant-a", "", "doc_stale", once_key=f"doc:{n}")
+    slack.notify("tenant-a", "", "doc_stale", once_key="doc:tenth")  # the repeats cost nothing
     slack.notify("tenant-a", "", "doc_stale", once_key="doc:new")  # over the minute's ten: not sent
     assert len(fake.of("chat.postMessage")) == 10
     assert "doc:new" not in {r["key"] for r in _rows("slack_notices")}  # so it is tried again later
