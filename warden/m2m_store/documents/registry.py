@@ -14,7 +14,7 @@ from typing import Any
 
 from warden.db.ddl_registry import register
 
-from .. import ai_feeds
+from .. import ai_feeds, slack_connect
 from .. import storefront as sf
 from .. import trademarks as tm
 from ..inventory import _conn, _db_lock
@@ -281,6 +281,15 @@ def list_private(store_id: str, tenant_id: str, today: date | None = None) -> li
         rows = con.execute("SELECT * FROM m2m_store_private_documents WHERE store_id=? AND tenant_id=?"
                            " ORDER BY created_at DESC, id", (store_id, tenant_id)).fetchall()
     return [_doc_view(r, day) for r in rows]
+
+
+def open_private(store_id: str, tenant_id: str, today: date | None = None) -> list[dict[str, Any]]:
+    """The Documents page: the only read that alerts Slack (an export reads ``list_private``)."""
+    views = list_private(store_id, tenant_id, today)
+    for view in views:
+        if view["freshness_status"] == "STALE_180D":
+            slack_connect.notify(tenant_id, store_id, "doc_stale", once_key=f"doc:{view['id']}")
+    return views
 
 
 def add_private(store_id: str, tenant_id: str, body: eng.PrivateDocumentRegisterRequest,

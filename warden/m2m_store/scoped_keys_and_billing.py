@@ -562,7 +562,7 @@ def billing_summary(tenant_id: str) -> dict[str, Any]:
     from warden.billing.pricing import store_plan_limits
     from warden.billing.quota_middleware import get_quota_usage
 
-    from . import ai_feeds, plans
+    from . import ai_feeds, plans, slack_connect
     from . import connected_sites as csites
     from . import storefront as sf
 
@@ -596,6 +596,10 @@ def billing_summary(tenant_id: str) -> dict[str, Any]:
         # No daily allowance exists for lookups, so none is shown.
         build_quota_meter("ip_lookups_today", "IP Shield Checks Today", lookups, None),
     ]
+    for m in meters:
+        if m.alert_level != "ok":  # once per meter, level and month
+            slack_connect.notify(tenant_id, "", "quota", {"Meter": m.label, "Used": f"{m.used} of {m.limit}"},
+                                 once_key=f"quota:{m.key}:{m.alert_level}:{start:%Y-%m}")
     catalog = _plans()
     plan_id = quota["plan"]
     return {

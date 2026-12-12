@@ -49,6 +49,17 @@ Exempt: security fixes, work that a numbered phase of the launch programme calls
 for, and repairs to something already shipped. When declining work under this
 rule, name the rule — do not silently narrow the scope.
 
+**Slack Connect exemption (owner, 2026-12-12, Task 17).** One new outside integration: the
+seller's **own** Slack workspace (`warden/m2m_store/slack_connect.py`, routes on the existing
+portal router under `/portal/integrations/slack/*`, env `SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET`,
+optional `SLACK_OAUTH_STATE_KEY`). Outbound only, to `https://slack.com/api/` methods named in the
+module. Stored: the bot token (AES-256-GCM, bound to the tenant; never returned, exported or
+logged), workspace and channel ids, routing toggles, and a SHA-256 of each invited address.
+Messages carry counts, amounts, the store name and a portal link - never chat text, buyer contacts
+or documents. A Slack Connect invite is one explicit seller click with the consent box; nothing
+invites automatically. Quota and 180-day document alerts fire only when the seller opens the page
+that computes them. Nothing else is exempted.
+
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
 "Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
 It brings one new outside integration, the USPTO **TSDR** status API, read-only,

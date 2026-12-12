@@ -88,4 +88,5 @@ export const SETTINGS_ROWS: Rows = [
   R('From your authenticator app.', 'Depuis votre application d’authentification.', 'Aus Ihrer Authenticator-App.', 'De tu app de autenticación.', 'Dall’app di autenticazione.', 'Do seu app autenticador.', 'Z aplikacji uwierzytelniającej.', 'Из приложения-аутентификатора.', '来自您的身份验证器应用。', '認証アプリから。', 'من تطبيق المصادقة.'),
   R('Type DELETE to confirm', 'Tapez DELETE pour confirmer', 'Zum Bestätigen DELETE eingeben', 'Escribe DELETE para confirmar', 'Digita DELETE per confermare', 'Digite DELETE para confirmar', 'Wpisz DELETE, aby potwierdzić', 'Введите DELETE для подтверждения', '输入 DELETE 以确认', '確認のため DELETE と入力', 'اكتب DELETE للتأكيد'),
   R('Close my account', 'Fermer mon compte', 'Mein Konto schließen', 'Cerrar mi cuenta', 'Chiudi il mio account', 'Encerrar minha conta', 'Zamknij moje konto', 'Закрыть мой аккаунт', '注销我的账户', 'アカウントを閉鎖する', 'إغلاق حسابي'),
+  R('Integrations', 'Intégrations', 'Integrationen', 'Integraciones', 'Integrazioni', 'Integrações', 'Integracje', 'Интеграции', '集成', '連携', 'التكاملات'),
 ]

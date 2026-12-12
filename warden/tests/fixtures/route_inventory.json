@@ -949,10 +949,13 @@
     "POST /payments/usdc/intent"
   ],
   "warden.portal_router": [
+    "DELETE /portal/integrations/slack/disconnect",
     "DELETE /portal/keys/{key_id}",
     "DELETE /portal/me/sessions/{session_id}",
     "GET /portal/auth/totp/status",
     "GET /portal/billing",
+    "GET /portal/integrations/slack/channels",
+    "GET /portal/integrations/slack/status",
     "GET /portal/keys",
     "GET /portal/me",
     "GET /portal/me/preferences",
@@ -976,6 +979,10 @@
     "POST /portal/auth/totp/enroll/start",
     "POST /portal/auth/totp/setup",
     "POST /portal/cert/apply",
+    "POST /portal/integrations/slack/connect-deal-room",
+    "POST /portal/integrations/slack/oauth/exchange",
+    "POST /portal/integrations/slack/oauth/start",
+    "POST /portal/integrations/slack/test-message",
     "POST /portal/keys",
     "POST /portal/keys/{key_id}/roll",
     "POST /portal/me/2fa/recovery-codes/regenerate",
@@ -984,6 +991,7 @@
     "POST /portal/me/export",
     "POST /portal/me/sessions/revoke-others",
     "POST /portal/waitlist",
+    "PUT /portal/integrations/slack/routing",
     "PUT /portal/me/preferences"
   ],
   "warden.protocols.a2a.api": [

@@ -164,6 +164,9 @@ class Settings:
     slack_webhook_url: str = field(
         default_factory=lambda: _env("SLACK_WEBHOOK_URL", "")
     )
+    # Slack app for sellers' own workspaces (Task 17). Empty = connecting is off (503).
+    slack_client_id: str = field(default_factory=lambda: _env("SLACK_CLIENT_ID", ""))
+    slack_client_secret: str = field(default_factory=lambda: _env("SLACK_CLIENT_SECRET", ""))
     # PagerDuty Events API v2 routing key.  Empty = PagerDuty disabled.
     pagerduty_routing_key: str = field(
         default_factory=lambda: _env("PAGERDUTY_ROUTING_KEY", "")

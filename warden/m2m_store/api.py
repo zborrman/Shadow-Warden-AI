@@ -1179,7 +1179,7 @@ async def put_store_policy(store_id: str, policy_type: doc_eng.PublicPolicyType,
 @router.get("/stores/{store_id}/documents/private", response_model=list[dict])
 async def list_private_documents(store_id: str, auth: AuthResult = OwnerDep):
     with _document_errors():
-        return doc_reg.list_private(store_id, auth.tenant_id)
+        return doc_reg.open_private(store_id, auth.tenant_id)
 
 
 @router.post("/stores/{store_id}/documents/private", response_model=dict, status_code=201)

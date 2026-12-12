@@ -324,6 +324,8 @@ const EVENTS: Record<string, string> = {
   'apikey.created': 'API key created',
   'apikey.rolled': 'API key rolled',
   'apikey.revoked': 'API key revoked',
+  'slack.workspace_connected': 'Slack workspace connected',
+  'slack.workspace_disconnected': 'Slack workspace disconnected',
 }
 
 interface Activity { event_type: string; device_label: string; masked_ip: string; created_at: string }

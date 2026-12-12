@@ -9,12 +9,14 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
   BarChart2, BookOpen, ChevronRight, ClipboardCheck, Code2, ExternalLink, FileSearch, Globe, Key,
-  LogOut, Menu, Moon, Scale, Settings, Stamp, Store, Sun, Tag, X, HeartPulse, MessageCircleQuestion } from 'lucide-react'
+  Hash, LogOut, Menu, Moon, Scale, Settings, Stamp, Store, Sun, Tag, X, HeartPulse, MessageCircleQuestion } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { logout } from '@/lib/auth'
+import { SLACK_STATUS_KEY, slackApi } from '@/lib/slackApi'
 import { useTheme } from '@/components/ui/ThemeProvider'
 import { UI_LANGS, isLang, useUi } from '@/lib/ui-i18n'
 
-type Item = { href: string; label: string; icon: React.ElementType; badge?: string; external?: boolean }
+type Item = { href: string; label: string; icon: React.ElementType; badge?: string; external?: boolean; connected?: boolean }
 type Hub = { label: string; color: string; items: Item[] }
 
 const SITE = 'https://www.shadow-warden-ai.com'
@@ -32,6 +34,7 @@ export const QUICK: Item[] = [
   { href: '/dashboard/', label: 'Overview', icon: BarChart2 },
 ]
 export const HUBS: Hub[] = [
+  { label: 'Integrations', color: '#a78bfa', items: [{ href: '/integrations/slack/', label: 'Slack Connect', icon: Hash, badge: 'New' }] },
   { label: 'Develop', color: '#fbbf24', items: [
     { href: '/api-keys/', label: 'API Keys', icon: Key },
     { href: '/sdk/', label: 'SDK & API', icon: Code2 },
@@ -67,7 +70,9 @@ function Row({ item, path, onNavigate }: { item: Item; path: string; onNavigate?
     <>
       <Icon className="sw-item__icon" width={16} height={16} strokeWidth={1.75} aria-hidden />
       <span className="sw-item__label">{t(item.label)}</span>
-      {item.badge && <span className="sw-badge">{t(item.badge)}</span>}
+      {item.connected
+        ? <span className="ml-auto h-2 w-2 rounded-full bg-emerald-400" role="img" aria-label={t('Connected')} />
+        : item.badge && <span className="sw-badge">{t(item.badge)}</span>}
       {item.external && <ExternalLink className="sw-item__ext" width={12} height={12} aria-hidden />}
     </>
   )
@@ -80,6 +85,9 @@ function Nav({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
   const { t } = useUi()
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const isOpen = (h: Hub) => open[h.label] ?? true
+  // Only decides between the dot and the badge, so a failure is silent.
+  const slack = useQuery({ queryKey: SLACK_STATUS_KEY, queryFn: slackApi.status, staleTime: 300_000, retry: false })
+  const connected = slack.data?.workspace?.status === 'CONNECTED'
   return (
     <>
       <ul className="sw-quick">
@@ -98,7 +106,7 @@ function Nav({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
           </div>
           <div className="sw-hub__body" id={`hub-${n}`}>
             <ul className="sw-hub__list">
-              {h.items.map(i => <li key={i.href}><Row item={i} path={path} onNavigate={onNavigate} /></li>)}
+              {h.items.map(i => <li key={i.href}><Row item={i.href === '/integrations/slack/' ? { ...i, connected } : i} path={path} onNavigate={onNavigate} /></li>)}
             </ul>
           </div>
         </div>

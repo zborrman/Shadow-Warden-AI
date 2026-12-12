@@ -8,6 +8,7 @@ import { Button } from '@/components/ui'
 import { CopyField, Panel, PanelActions, Row, Switch } from '@/components/ui/settings'
 import { LOCALES, errorMessage, storeApi, type AgentMode, type Store, type StoreSettings, type StoreSettingsUpdate } from '@/lib/storeApi'
 import { ChipSet } from './fields'
+import { SlackSummary } from './SlackSummary'
 
 const toForm = (s: StoreSettings): StoreSettingsUpdate => ({
   store_name: s.store_name, store_description: s.store_description, visible_to_buyers: s.visible_to_buyers,
@@ -35,6 +36,8 @@ export function SettingsTab({ store, onDeleted }: { store: Store; onDeleted: () 
       {query.isLoading && <p className="text-sm text-slate-400" role="status">{t('Loading…')}</p>}
       {query.isError && <p className="text-sm text-red-300" role="alert">{errorMessage(query.error)}</p>}
       {query.data && <SettingsForm key={store.id} store={store} settings={query.data} />}
+
+      <SlackSummary storeId={store.id} />
 
       <Panel title={t('Danger zone')} tone="danger">
         <Row label={t('Delete store')} htmlFor="confirm-slug"

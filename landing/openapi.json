@@ -43067,6 +43067,278 @@
           }
         ]
       }
+    },
+    "/portal/integrations/slack/status": {
+      "get": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Status",
+        "operationId": "slack_status_portal_integrations_slack_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/integrations/slack/oauth/start": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Oauth Start",
+        "operationId": "slack_oauth_start_portal_integrations_slack_oauth_start_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/integrations/slack/oauth/exchange": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Oauth Exchange",
+        "operationId": "slack_oauth_exchange_portal_integrations_slack_oauth_exchange_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlackOAuthExchange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/integrations/slack/disconnect": {
+      "delete": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Disconnect",
+        "operationId": "slack_disconnect_portal_integrations_slack_disconnect_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/integrations/slack/channels": {
+      "get": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Channels",
+        "operationId": "slack_channels_portal_integrations_slack_channels_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/integrations/slack/routing": {
+      "put": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Routing",
+        "operationId": "slack_routing_portal_integrations_slack_routing_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlackChannelRoutingUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/integrations/slack/test-message": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Test Message",
+        "operationId": "slack_test_message_portal_integrations_slack_test_message_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlackTestMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/portal/integrations/slack/connect-deal-room": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Slack Deal Room",
+        "operationId": "slack_deal_room_portal_integrations_slack_connect_deal_room_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlackConnectDealRoomInviteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -53392,6 +53664,157 @@
           "name"
         ],
         "title": "CreateScopedApiKeyRequest"
+      },
+      "SlackTestMessageRequest": {
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "pattern": "^[CG][A-Z0-9]{2,30}$",
+            "title": "Channel Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "channel_id"
+        ],
+        "title": "SlackTestMessageRequest"
+      },
+      "SlackChannelRoutingUpdate": {
+        "properties": {
+          "store_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Store Id"
+          },
+          "sales_channel_id": {
+            "type": "string",
+            "pattern": "^$|^[CG][A-Z0-9]{2,30}$",
+            "title": "Sales Channel Id",
+            "default": ""
+          },
+          "sales_channel_name": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Sales Channel Name",
+            "default": ""
+          },
+          "ops_alerts_channel_id": {
+            "type": "string",
+            "pattern": "^$|^[CG][A-Z0-9]{2,30}$",
+            "title": "Ops Alerts Channel Id",
+            "default": ""
+          },
+          "ops_alerts_channel_name": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Ops Alerts Channel Name",
+            "default": ""
+          },
+          "notify_quote_requests": {
+            "type": "boolean",
+            "title": "Notify Quote Requests",
+            "default": true
+          },
+          "notify_cart_handoffs": {
+            "type": "boolean",
+            "title": "Notify Cart Handoffs",
+            "default": true
+          },
+          "notify_conversions": {
+            "type": "boolean",
+            "title": "Notify Conversions",
+            "default": true
+          },
+          "notify_site_quarantine": {
+            "type": "boolean",
+            "title": "Notify Site Quarantine",
+            "default": true
+          },
+          "notify_doc_stale_180d": {
+            "type": "boolean",
+            "title": "Notify Doc Stale 180D",
+            "default": true
+          },
+          "notify_quota_80pct": {
+            "type": "boolean",
+            "title": "Notify Quota 80Pct",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SlackChannelRoutingUpdate"
+      },
+      "SlackConnectDealRoomInviteRequest": {
+        "properties": {
+          "store_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Store Id"
+          },
+          "partner_email": {
+            "type": "string",
+            "maxLength": 254,
+            "minLength": 5,
+            "pattern": "^[^@\\s,]+@[^@\\s,]+\\.[^@\\s,]+$",
+            "title": "Partner Email"
+          },
+          "channel_topic_slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{1,40}$",
+            "title": "Channel Topic Slug"
+          },
+          "external_limited": {
+            "type": "boolean",
+            "title": "External Limited",
+            "default": true
+          },
+          "partner_opt_in_confirmed": {
+            "type": "boolean",
+            "title": "Partner Opt In Confirmed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "store_id",
+          "partner_email",
+          "channel_topic_slug",
+          "partner_opt_in_confirmed"
+        ],
+        "title": "SlackConnectDealRoomInviteRequest"
+      },
+      "SlackOAuthExchange": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Code"
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "State"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "state"
+        ],
+        "title": "SlackOAuthExchange"
       }
     },
     "securitySchemes": {
