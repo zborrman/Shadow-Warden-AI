@@ -55,6 +55,7 @@ from warden.db.connection import get_db
 from warden.db.sql_safety import safe_set_clause
 from warden.limiter import limiter as _limiter
 from warden.m2m_store import scoped_keys_and_billing as scoped
+from warden.m2m_store import slack_connect as slack
 from warden.m2m_store import store_quota
 from warden.m2m_store.closure import export_tenant, purge_tenant
 from warden.m2m_store.storefront import StoreNotFoundError
@@ -1544,3 +1545,122 @@ async def cert_apply(
         "status":  "ok",
         "message": "Application received! Our team will review it within 48 hours.",
     }
+
+
+# ── Slack Connect (Task 17) ───────────────────────────────────────────────────
+# Every route takes the portal session first, so an anonymous caller gets 401
+# before anything about the server's Slack setup is revealed.
+
+# Slack's refusals the seller can act on: (status, code, what to do).
+_SLACK_ERRORS = {
+    "not_paid": ("paid_teams_only", "Slack Connect needs a paid Slack plan."),
+    "paid_teams_only": ("paid_teams_only", "Slack Connect needs a paid Slack plan."),
+    "restricted_action": ("restricted_action", "Your Slack workspace settings do not allow this."),
+    "missing_scope": ("missing_scope", "Reconnect Slack to grant the missing permission."),
+    "not_in_channel": ("not_in_channel", "Invite the app to that channel in Slack, then try again."),
+    "channel_not_found": ("channel_not_found", "That channel no longer exists or the app cannot see it."),
+    "name_taken": ("name_taken", "A channel with that name already exists. Choose another topic."),
+    "token_revoked": ("token_revoked", "Slack access was revoked. Connect the workspace again."),
+    "account_inactive": ("token_revoked", "Slack access was revoked. Connect the workspace again."),
+    "invalid_auth": ("token_revoked", "Slack access was revoked. Connect the workspace again."),
+}
+
+
+def _slack_manager(me: _PortalUser) -> None:
+    if me.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Slack settings need an owner or admin.")
+
+
+def _slack_quota(tenant_id: str, scope: str, per_minute: int) -> None:
+    try:
+        store_quota.enforce(f"slack-api-{scope}", tenant_id, "-", ((60, per_minute),))
+    except store_quota.StoreQuotaError as exc:
+        raise HTTPException(status_code=429, detail="Too many Slack requests. Try again shortly.",
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
+
+
+async def _slack(fn, *args):
+    try:
+        return await asyncio.to_thread(fn, *args)
+    except slack.SlackUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except slack.SlackNotConnectedError as exc:
+        raise HTTPException(status_code=409, detail={"code": "not_connected", "message": str(exc)}) from exc
+    except slack.OAuthStateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except StoreNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Store not found.") from exc
+    except slack.SlackError as exc:
+        known = _SLACK_ERRORS.get(exc.code)
+        if known:
+            raise HTTPException(status_code=409, detail={"code": known[0], "message": known[1]}) from exc
+        raise HTTPException(status_code=502, detail={
+            "code": "slack_error", "message": "Slack did not accept the request. Try again."}) from exc
+
+
+@router.get("/integrations/slack/status")
+async def slack_status(me: _PortalUser = Depends(require_portal_user)):
+    _slack_quota(me.tenant_id, "status", 60)
+    return await _slack(slack.status, me.tenant_id)
+
+
+@router.post("/integrations/slack/oauth/start")
+async def slack_oauth_start(me: _PortalUser = Depends(require_portal_user)):
+    _slack_manager(me)
+    _slack_quota(me.tenant_id, "oauth", 10)
+    return {"authorize_url": await _slack(slack.oauth_start, me.tenant_id, me.user_id)}
+
+
+@router.post("/integrations/slack/oauth/exchange")
+async def slack_oauth_exchange(
+    request: Request, body: slack.SlackOAuthExchange, me: _PortalUser = Depends(require_portal_user),
+):
+    _slack_manager(me)
+    _slack_quota(me.tenant_id, "oauth", 10)
+    team_name = await _slack(slack.oauth_exchange, me.tenant_id, me.user_id, body)
+    await _record(request, me.tenant_id, me.user_id, "slack.workspace_connected")
+    return {"connected": True, "team_name": team_name}
+
+
+@router.delete("/integrations/slack/disconnect")
+async def slack_disconnect(request: Request, me: _PortalUser = Depends(require_portal_user)):
+    _slack_manager(me)
+    _slack_quota(me.tenant_id, "oauth", 10)
+    if await _slack(slack.disconnect, me.tenant_id):
+        await _record(request, me.tenant_id, me.user_id, "slack.workspace_disconnected")
+    return {"connected": False}
+
+
+@router.get("/integrations/slack/channels")
+async def slack_channels(me: _PortalUser = Depends(require_portal_user)):
+    _slack_manager(me)
+    _slack_quota(me.tenant_id, "channels", 30)
+    return {"channels": await _slack(slack.list_channels, me.tenant_id)}
+
+
+@router.put("/integrations/slack/routing")
+async def slack_routing(
+    body: slack.SlackChannelRoutingUpdate, me: _PortalUser = Depends(require_portal_user),
+):
+    _slack_manager(me)
+    _slack_quota(me.tenant_id, "routing", 30)
+    return await _slack(slack.save_routing, me.tenant_id, body)
+
+
+@router.post("/integrations/slack/test-message")
+async def slack_test_message(
+    body: slack.SlackTestMessageRequest, me: _PortalUser = Depends(require_portal_user),
+):
+    _slack_manager(me)
+    _slack_quota(me.tenant_id, "test", 5)
+    await _slack(slack.send_test, me.tenant_id, body.channel_id)
+    return {"sent": True}
+
+
+@router.post("/integrations/slack/connect-deal-room", status_code=201)
+async def slack_deal_room(
+    body: slack.SlackConnectDealRoomInviteRequest, me: _PortalUser = Depends(require_portal_user),
+):
+    _slack_manager(me)
+    _slack_quota(me.tenant_id, "deal-room", 10)
+    return await _slack(slack.connect_deal_room, me.tenant_id, body)

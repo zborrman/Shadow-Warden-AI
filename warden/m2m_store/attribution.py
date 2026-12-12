@@ -27,6 +27,7 @@ from typing import Any
 
 from warden.db.ddl_registry import register
 
+from . import slack_connect
 from .inventory import _conn, _db_lock
 from .models import EXTERNAL_MINOR_DIGITS
 from .scoped_keys_and_billing import count_activity
@@ -166,6 +167,8 @@ def record(store: dict[str, Any], *, token: str, session_id: str, external_id: s
         if now % 20 == 0:
             con.execute("DELETE FROM m2m_attribution_seen WHERE ts < ?", (now - SEEN_KEEP_SECONDS,))
             con.execute("DELETE FROM m2m_attribution WHERE hour < ?", ((now - BUCKET_KEEP_SECONDS) // 3600,))
+    slack_connect.notify(store["tenant_id"], store["id"], "conversion",
+                         {"Amount reported by the client's page": f"{order_total:.2f} {currency}"})
     return {"recorded": True, "already_recorded": False}
 
 

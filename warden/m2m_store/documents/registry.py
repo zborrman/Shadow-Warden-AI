@@ -14,7 +14,7 @@ from typing import Any
 
 from warden.db.ddl_registry import register
 
-from .. import ai_feeds
+from .. import ai_feeds, slack_connect
 from .. import storefront as sf
 from .. import trademarks as tm
 from ..inventory import _conn, _db_lock
@@ -280,7 +280,11 @@ def list_private(store_id: str, tenant_id: str, today: date | None = None) -> li
     with _db_lock, _conn() as con:
         rows = con.execute("SELECT * FROM m2m_store_private_documents WHERE store_id=? AND tenant_id=?"
                            " ORDER BY created_at DESC, id", (store_id, tenant_id)).fetchall()
-    return [_doc_view(r, day) for r in rows]
+    views = [_doc_view(r, day) for r in rows]
+    for r, view in zip(rows, views, strict=True):
+        if "STALE_180D" in view.values():
+            slack_connect.notify(tenant_id, store_id, "doc_stale", once_key=f"doc:{r['id']}")
+    return views
 
 
 def add_private(store_id: str, tenant_id: str, body: eng.PrivateDocumentRegisterRequest,

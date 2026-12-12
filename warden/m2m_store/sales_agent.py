@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from warden.db.ddl_registry import register
 from warden.observability import Reason, record_failopen
 
-from . import ai_feeds, telemetry
+from . import ai_feeds, slack_connect, telemetry
 from . import connected_sites as csites
 from .inventory import _conn, _db_lock
 from .scoped_keys_and_billing import count_activity
@@ -695,6 +695,12 @@ def checkout_plan(store: dict[str, Any], session_id: str, lines: list[CheckoutLi
     if plan.action_type == "NATIVE_CHECKOUT_RESERVATION":
         hold_stock(store["slug"], session_id, plan)
     note_plan(store, plan, session_id)
+    event = {"QUOTE_ONLY": "quote_request", "CLIENT_CART_HANDOFF": "cart_handoff"}.get(plan.action_type)
+    if event:
+        facts = {"Products": str(len(lines))}
+        if plan.subtotal_amount is not None:
+            facts["Subtotal"] = f"{plan.subtotal_amount:.2f} {plan.currency}"
+        slack_connect.notify(store["tenant_id"], store["id"], event, facts)
     return plan
 
 
