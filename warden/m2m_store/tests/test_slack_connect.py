@@ -333,3 +333,21 @@ def test_a_signed_handoff_and_its_confirmation_each_post_once(portal, store_clie
     titles = [json.loads(c[1]["blocks"])[0]["text"]["text"] for c in fake.of("chat.postMessage")]
     assert titles == ["Signed cart handoff", "Conversion confirmed"]
     assert all("sw_handoff" not in c[1]["blocks"] for c in fake.of("chat.postMessage"))
+
+
+def test_a_slack_timeout_on_a_portal_route_is_a_clean_502(portal, fake):
+    _connect(portal)
+    fake.raises = httpx.ConnectTimeout("slow")
+    r = portal.post(f"{BASE}/test-message", headers=_as(), json={"channel_id": "C123"})
+    assert r.status_code == 502 and r.json()["detail"]["code"] == "slack_error", r.text
+
+
+def test_an_undelivered_once_only_alert_is_tried_again(portal, fake):
+    _connect(portal)
+    _route(portal)
+    fake.raises = httpx.ConnectTimeout("slow")
+    slack.notify("tenant-a", "", "quota", once_key="quota:x")
+    fake.raises = None
+    for _ in range(2):
+        slack.notify("tenant-a", "", "quota", once_key="quota:x")
+    assert len(fake.of("chat.postMessage")) == 2  # the failed attempt and the one delivery

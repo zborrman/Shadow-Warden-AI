@@ -276,8 +276,8 @@ def _call(method: str, data: dict[str, str], token: str = "") -> dict[str, Any]:
         body = res.json() if res.status_code == 200 else None
     except SlackError:
         raise
-    except Exception as exc:  # the response may carry the token: never chain or log its text
-        raise SlackError("unreachable") from type(exc)()
+    except Exception:  # the response may carry the token: never chain or log its text
+        raise SlackError("unreachable") from None
     if not isinstance(body, dict):
         raise SlackError("unreachable")
     if not body.get("ok"):
@@ -575,7 +575,13 @@ def _deliver(tenant_id: str, store_id: str, event: str, facts: dict[str, str], o
             facts = {"Store": sf.get_store(store_id, tenant_id)["name"]} | facts
         if once_key and not _claim(tenant_id, once_key):
             return
-        _send(tenant_id, route[column], event, facts, _TITLES[event])
+        try:
+            _send(tenant_id, route[column], event, facts, _TITLES[event])
+        except Exception:
+            if once_key:  # not delivered: let the next look try again
+                with _db_lock, _conn() as con:
+                    con.execute("DELETE FROM slack_notices WHERE tenant_id=? AND key=?", (tenant_id, once_key))
+            raise
     except Exception as exc:
         _fail(exc)
 
