@@ -113,8 +113,12 @@ function Routing({ stores, storeId, setStoreId, initial, inherited, channels }: 
   const route = draft ?? initial
   const setRoute = (change: (r: SlackRoute) => SlackRoute) => setDraft(d => change(d ?? initial))
   const save = useMutation({
-    mutationFn: () => slackApi.saveRouting(route),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: SLACK_STATUS_KEY }); toast.success(t('Saved')) },
+    mutationFn: (sent: SlackRoute) => slackApi.saveRouting(sent),
+    onSuccess: async (_saved, sent) => {
+      toast.success(t('Saved'))
+      await qc.invalidateQueries({ queryKey: SLACK_STATUS_KEY })
+      setDraft(d => (d === sent ? null : d))  // edits made while saving are kept
+    },
     onError: e => toast.error(slackError(e)),
   })
   const test = useMutation({
@@ -146,7 +150,7 @@ function Routing({ stores, storeId, setStoreId, initial, inherited, channels }: 
   }
 
   return (
-    <form onSubmit={e => { e.preventDefault(); save.mutate() }}>
+    <form onSubmit={e => { e.preventDefault(); save.mutate(route) }}>
       <Panel title={t('Event & channel routing')}>
         <Row label={t('Applies to')} htmlFor="slack-scope"
              help={inherited ? t('This store uses the organization default until you save its own routing.') : undefined}>
@@ -180,16 +184,24 @@ function DealRooms({ stores, invites }: { stores: Store[]; invites: SlackStatus[
   const [consent, setConsent] = useState(false)
   const store = storeId || stores[0]?.id || ''
   const invite = useMutation({
-    mutationFn: () => slackApi.invite({
-      store_id: store, partner_email: email.trim(), channel_topic_slug: topic,
+    mutationFn: (sent: { partner_email: string }) => slackApi.invite({
+      store_id: store, partner_email: sent.partner_email, channel_topic_slug: topic,
       external_limited: limited, partner_opt_in_confirmed: consent,
     }),
-    onSuccess: d => { setEmail(''); setConsent(false); toast.success(`${t('Invite sent')}: #${d.channel_name}`) },
+    onSuccess: (d, sent) => {
+      // Only clear what was sent: the next buyer may already be typed in.
+      setEmail(now => {
+        if (now.trim() !== sent.partner_email) return now
+        setConsent(false)
+        return ''
+      })
+      toast.success(`${t('Invite sent')}: #${d.channel_name}`)
+    },
     onError: e => toast.error(slackError(e)),
     onSettled: () => qc.invalidateQueries({ queryKey: SLACK_STATUS_KEY }),
   })
   return (
-    <form onSubmit={e => { e.preventDefault(); invite.mutate() }}>
+    <form onSubmit={e => { e.preventDefault(); invite.mutate({ partner_email: email.trim() }) }}>
       <Panel title={t('B2B Slack Connect deal rooms')}>
         <p className="px-5 py-3 text-xs text-slate-400">
           {t('Shared external channels need a paid Slack plan (Pro, Business+ or Enterprise+). Slack sends the invitation; we keep only a hash of the address.')}

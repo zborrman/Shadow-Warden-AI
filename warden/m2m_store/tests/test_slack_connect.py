@@ -392,3 +392,11 @@ def test_sent_notices_do_not_use_up_the_allowance(portal, fake):
     slack.notify("tenant-a", "", "doc_stale", once_key="doc:new")  # over the minute's ten: not sent
     assert len(fake.of("chat.postMessage")) == 10
     assert "doc:new" not in {r["key"] for r in _rows("slack_notices")}  # so it is tried again later
+
+
+def test_a_saved_route_can_be_sent_straight_back(portal, fake):
+    _connect(portal)
+    _route(portal)
+    saved, = portal.get(f"{BASE}/status", headers=_as()).json()["routes"]
+    r = portal.put(f"{BASE}/routing", headers=_as(), json=saved | {"notify_conversions": False})
+    assert r.status_code == 200, r.text

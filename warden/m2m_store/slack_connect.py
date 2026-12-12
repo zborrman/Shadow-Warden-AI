@@ -413,6 +413,7 @@ def _route_view(row: Any) -> dict[str, Any]:
     d = dict(row)
     d.pop("id", None)
     d.pop("tenant_id", None)
+    d.pop("updated_at", None)  # the form sends this view back, and the update refuses extra fields
     d["store_id"] = d["store_id"] or None
     for name, value in d.items():
         if name.startswith("notify_"):
