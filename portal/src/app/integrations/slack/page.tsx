@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { TopBar } from '@/components/layout/TopBar'
 import { Panel, PanelActions, Row, Switch } from '@/components/ui/settings'
-import { SLACK_STATUS_KEY, slackApi, slackError, type SlackChannel, type SlackRoute, type SlackStatus } from '@/lib/slackApi'
+import { SLACK_PENDING_KEY, SLACK_STATUS_KEY, slackApi, slackError, type SlackChannel, type SlackRoute, type SlackStatus } from '@/lib/slackApi'
 import { storeApi, type Store } from '@/lib/storeApi'
 import { PendingApprovals } from './PendingApprovals'
 import { useUi } from '@/lib/ui-i18n'
@@ -135,7 +135,9 @@ function Routing({ stores, storeId, setStoreId, initial, inherited, channels, ca
     mutationFn: slackApi.refreshPlan,
     onSuccess: () => toast.success(t('Slack plan checked')),
     onError: e => toast.error(slackError(e)),
-    onSettled: () => qc.invalidateQueries({ queryKey: SLACK_STATUS_KEY }),
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: SLACK_STATUS_KEY }), qc.invalidateQueries({ queryKey: SLACK_PENDING_KEY }),
+    ]),
   })
 
   const picker = (kind: 'sales' | 'ops_alerts', label: string) => {

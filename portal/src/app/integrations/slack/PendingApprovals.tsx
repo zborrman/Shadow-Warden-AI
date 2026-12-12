@@ -74,12 +74,14 @@ function Request({ item, capable, focused }: { item: PendingApproval; capable: b
           <button type="button" className="btn-ghost" disabled={busy}
                   onClick={() => dismiss.mutate()}>{t('Dismiss')}</button>
         </div>
+      ) : item.state === 'INVITE_SENT' ? (
+        <p className="text-xs">{`${t('Invite sent')}: #${item.suggested_channel_name}`}</p>
       ) : (
-        <p className="text-xs">
-          {item.state === 'INVITE_SENT'
-            ? `${t('Invite sent')}: #${item.suggested_channel_name}`
-            : t('Your Slack plan did not allow the invite.')}
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-xs">{t('Your Slack plan did not allow the invite.')}</p>
+          <button type="button" className="btn-ghost" disabled={busy}
+                  onClick={() => dismiss.mutate()}>{t('Dismiss')}</button>
+        </div>
       )}
     </li>
   )

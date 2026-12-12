@@ -164,3 +164,39 @@ def test_a_typed_name_cannot_put_two_buyers_in_one_room(portal, store_client, fa
     assert r.status_code == 409 and r.json()["detail"]["code"] == "name_taken", r.text
     assert len(fake.of("conversations.inviteShared")) == 1
     assert _state(second["id"])["slack_connect_state"] == "OPTED_IN_PENDING"
+
+
+def test_sent_invites_never_push_a_waiting_request_out_of_the_queue(portal, store_client, fake):
+    _, pid = _ready(portal, store_client, fake)
+    waiting = _order(store_client, pid)
+    with _db_lock, slack._conn() as con:
+        row = dict(con.execute("SELECT * FROM m2m_order_requests WHERE id=?", (waiting["id"],)).fetchone())
+        for n in range(60):
+            row.update(id=f"sent-{n}", created_at=f"2999-01-01T00:00:{n:02d}", slack_connect_state=optin.SENT,
+                       **{k: f"{k}-{n}" for k in ("token_hash",) if k in row})
+            con.execute(f"INSERT INTO m2m_order_requests ({','.join(row)}) VALUES"
+                        f" ({','.join('?' * len(row))})", list(row.values()))
+    queue = optin.pending("tenant-a")
+    assert len(queue) == 50 and queue[0]["order_request_id"] == waiting["id"]
+
+
+def test_an_expired_claim_cannot_overwrite_the_newer_approval(portal, store_client, fake):
+    _, pid = _ready(portal, store_client, fake)
+    order = _order(store_client, pid)
+    stale = optin._claim("tenant-a", order["id"]) - optin.CLAIM_SECONDS - 1
+    with _db_lock, slack._conn() as con:
+        con.execute("UPDATE m2m_order_requests SET slack_connect_claimed_at=? WHERE id=?",
+                    (stale, order["id"]))
+    assert _approve(portal, order["id"]).status_code == 200
+    optin._finish(order["id"], stale, optin.PENDING)
+    assert _state(order["id"])["slack_connect_state"] == "INVITE_SENT"
+
+
+def test_a_plan_restricted_request_can_be_dismissed(portal, store_client, fake):
+    _, pid = _ready(portal, store_client, fake)
+    order = _order(store_client, pid)
+    fake.errors["conversations.inviteShared"] = "paid_teams_only"
+    _approve(portal, order["id"])
+    url = f"{BASE}/order-requests/{order['id']}/dismiss-connect"
+    assert portal.post(url, headers=_as()).status_code == 200
+    assert _state(order["id"])["slack_connect_state"] == "DISMISSED"

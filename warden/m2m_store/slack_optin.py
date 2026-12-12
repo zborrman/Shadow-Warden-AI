@@ -124,19 +124,25 @@ def record(order_request_id: str, buyer_email: str) -> None:
 
 
 def pending(tenant_id: str) -> list[dict[str, Any]]:
-    """The seller's queue, newest 50. A cancelled or rejected order withdraws the wish."""
+    """The seller's queue, 50 rows. A cancelled or rejected order withdraws the wish.
+
+    Rows the seller can still act on come first, so sent invites never push them out.
+    """
+    stores = {s["id"]: s for s in sf.list_stores(tenant_id)}
+    if not stores:
+        return []
+    marks = ",".join("?" * len(stores))  # a deleted store's requests are not offered
     with _db_lock, slack._conn() as con:
         rows = con.execute(
             "SELECT * FROM m2m_order_requests WHERE seller_tenant_id=?"
             " AND slack_connect_state IN (?,?,?) AND status NOT IN (?,?)"
-            " ORDER BY created_at DESC LIMIT 50",
-            (tenant_id, PENDING, SENT, RESTRICTED, orq.CANCELLED, orq.REJECTED)).fetchall()
-    stores = {s["id"]: s for s in sf.list_stores(tenant_id)}
+            f" AND store_id IN ({marks})"
+            " ORDER BY (slack_connect_state=?), created_at DESC LIMIT 50",
+            (tenant_id, PENDING, SENT, RESTRICTED, orq.CANCELLED, orq.REJECTED,
+             *stores, SENT)).fetchall()
     out = []
     for r in rows:
-        store = stores.get(r["store_id"])
-        if store is None:  # a deleted store's requests are not offered for an invite
-            continue
+        store = stores[r["store_id"]]
         items = orq._base_view(r)["items"]
         out.append({
             "order_request_id": r["id"], "store_id": r["store_id"], "store_name": store["name"],
@@ -160,26 +166,32 @@ def _owned(tenant_id: str, order_request_id: str) -> Any:
     return r
 
 
-def _claim(tenant_id: str, order_request_id: str) -> None:
-    """One approver at a time, across workers: the database hands out the order once."""
+def _claim(tenant_id: str, order_request_id: str, states: tuple[str, ...] = (PENDING,)) -> int:
+    """One approver at a time, across workers: the database hands out the order once.
+
+    Returns the claim stamp; only its holder may write the outcome.
+    """
+    marks = ",".join("?" * len(states))
     now = int(time.time())
     with _db_lock, slack._conn() as con:
         claimed = con.execute(
             "UPDATE m2m_order_requests SET slack_connect_claimed_at=? WHERE id=? AND seller_tenant_id=?"
-            " AND slack_connect_state=? AND slack_connect_opt_in_at IS NOT NULL AND status NOT IN (?,?)"
+            f" AND slack_connect_state IN ({marks}) AND slack_connect_opt_in_at IS NOT NULL AND status NOT IN (?,?)"
             " AND (slack_connect_claimed_at IS NULL OR slack_connect_claimed_at < ?)",
-            (now, order_request_id, tenant_id, PENDING, orq.CANCELLED, orq.REJECTED,
+            (now, order_request_id, tenant_id, *states, orq.CANCELLED, orq.REJECTED,
              now - CLAIM_SECONDS)).rowcount
     if claimed != 1:
         raise slack.SlackError("opt_in_not_pending")
+    return now
 
 
-def _finish(order_request_id: str, state: str, channel_id: str | None = None,
+def _finish(order_request_id: str, claim: int, state: str, channel_id: str | None = None,
             channel_name: str | None = None) -> None:
     with _db_lock, slack._conn() as con:
         con.execute(
             "UPDATE m2m_order_requests SET slack_connect_state=?, deal_channel_id=?, deal_channel_name=?,"
-            " slack_connect_claimed_at=NULL WHERE id=?", (state, channel_id, channel_name, order_request_id))
+            " slack_connect_claimed_at=NULL WHERE id=? AND slack_connect_claimed_at=?",
+            (state, channel_id, channel_name, order_request_id, claim))
 
 
 def approve(tenant_id: str, order_request_id: str, channel_name: str | None = None) -> dict[str, Any]:
@@ -191,7 +203,7 @@ def approve(tenant_id: str, order_request_id: str, channel_name: str | None = No
     if not ws["slack_connect_capable"]:
         raise slack.SlackError("paid_teams_only")
     store = sf.get_store(r["store_id"], tenant_id)
-    _claim(tenant_id, order_request_id)
+    claim = _claim(tenant_id, order_request_id)
     state = PENDING
     channel_id = None
     try:
@@ -208,11 +220,11 @@ def approve(tenant_id: str, order_request_id: str, channel_name: str | None = No
             state = RESTRICTED
         raise
     finally:
-        _finish(order_request_id, state, channel_id, name if state == SENT else None)
+        _finish(order_request_id, claim, state, channel_id, name if state == SENT else None)
     return {"state": SENT, "channel_name": name}
 
 
 def dismiss(tenant_id: str, order_request_id: str) -> None:
     _owned(tenant_id, order_request_id)
-    _claim(tenant_id, order_request_id)
-    _finish(order_request_id, DISMISSED)
+    claim = _claim(tenant_id, order_request_id, (PENDING, RESTRICTED))
+    _finish(order_request_id, claim, DISMISSED)
