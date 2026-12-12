@@ -213,7 +213,7 @@ function DealRooms({ stores, invites }: { stores: Store[]; invites: SlackStatus[
         </Row>
         <Row label={t('Buyer email')} htmlFor="deal-email">
           <input id="deal-email" type="email" required maxLength={254} className="input" value={email}
-                 onChange={e => setEmail(e.target.value)} />
+                 onChange={e => { setEmail(e.target.value); setConsent(false) }} />
         </Row>
         <Row label={t('Topic')} htmlFor="deal-topic" help={t('Lowercase letters, digits and dashes.')}>
           <input id="deal-topic" required pattern="[a-z0-9][a-z0-9\-]{1,40}" className="input" value={topic}
