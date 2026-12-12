@@ -200,3 +200,16 @@ def test_a_plan_restricted_request_can_be_dismissed(portal, store_client, fake):
     url = f"{BASE}/order-requests/{order['id']}/dismiss-connect"
     assert portal.post(url, headers=_as()).status_code == 200
     assert _state(order["id"])["slack_connect_state"] == "DISMISSED"
+
+
+def test_a_derived_name_collision_never_reuses_another_buyers_room(portal, store_client, fake, monkeypatch):
+    _, pid = _ready(portal, store_client, fake)
+    monkeypatch.setattr(optin, "build_deal_room_channel_name", lambda **_: "deal-shop-a-gmail-same")
+    first = _order(store_client, pid, email="a@gmail.com")
+    second = _order(store_client, pid, email="b@gmail.com")
+    assert _approve(portal, first["id"]).status_code == 200
+    fake.errors["conversations.create"] = "name_taken"
+    fake.listed = [{"id": "C999", "name": "deal-shop-a-gmail-same", "creator": "U1"}]
+    r = _approve(portal, second["id"])
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "name_taken", r.text
+    assert len(fake.of("conversations.inviteShared")) == 1

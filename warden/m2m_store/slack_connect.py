@@ -748,21 +748,26 @@ def connect_deal_room(tenant_id: str, req: SlackConnectDealRoomInviteRequest) ->
 
 
 def create_deal_room(tenant_id: str, store_id: str, name: str, partner_email: str,
-                     external_limited: bool, *, reuse: bool = True) -> str:
+                     external_limited: bool, *, reuse: bool = True, same_invitee: bool = False) -> str:
     """Create the private room, add the seller, invite the partner. Returns the channel id.
 
     ``reuse`` lets an existing room of that name be used again. It must be False for a name a
-    person typed: that could be another buyer's room.
+    person typed: that could be another buyer's room. ``same_invitee`` also refuses reuse when
+    the room was ever opened for another address (two derived names can collide).
     """
     ws = _workspace(tenant_id)
     if ws is None or ws["status"] != "CONNECTED":
         raise SlackNotConnectedError("connect a Slack workspace first")
     if not ws["installer_user_id"]:
         raise SlackNotConnectedError("reconnect Slack so you can be added to the deal room")
-    with _db_lock, _conn() as con:
-        known = con.execute("SELECT channel_id FROM slack_connect_invites WHERE tenant_id=? AND store_id=?"
-                            " AND team_id=? AND channel_name=? LIMIT 1",
-                            (tenant_id, store_id, ws["team_id"], name)).fetchone()
+    digest = hashlib.sha256(partner_email.strip().lower().encode()).hexdigest()
+    with _db_lock, _conn() as con:  # every record of this name in the workspace, whoever wrote it
+        rooms = con.execute("SELECT tenant_id, store_id, channel_id, invitee_email_sha256"
+                            " FROM slack_connect_invites WHERE team_id=? AND channel_name=?",
+                            (ws["team_id"], name)).fetchall()
+    if same_invitee and any(r["invitee_email_sha256"] != digest for r in rooms):
+        reuse = False
+    known = next((r for r in rooms if (r["tenant_id"], r["store_id"]) == (tenant_id, store_id)), None)
     channel_id = (known["channel_id"] if known and reuse
                   else _create_room(tenant_id, name, ws["bot_user_id"], reuse))
     # The bot is the room's only member until the seller is added.
@@ -781,7 +786,6 @@ def create_deal_room(tenant_id: str, store_id: str, name: str, partner_email: st
         state, error = "failed", exc
         if exc.code in PAID_ERRORS:  # hides the storefront checkbox until the plan is checked again
             _latch_incapable(tenant_id)
-    digest = hashlib.sha256(partner_email.strip().lower().encode()).hexdigest()
     with _db_lock, _conn() as con:  # recorded even on failure, so a retry reuses the channel
         con.execute(
             "INSERT INTO slack_connect_invites(id, tenant_id, store_id, team_id, channel_id, channel_name,"

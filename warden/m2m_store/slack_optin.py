@@ -66,7 +66,7 @@ def build_deal_room_channel_name(*, store_slug: str, buyer_domain: str, order_re
     def clean(text: str, fallback: str) -> str:
         return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:24] or fallback
 
-    short = hashlib.sha256(order_request_id.encode()).hexdigest()[:6]
+    short = hashlib.sha256(order_request_id.encode()).hexdigest()[:12]
     company = clean(buyer_domain.split(".")[0], "buyer")
     return f"deal-{clean(store_slug, 'store')}-{company}-{short}"[:80].strip("-")
 
@@ -213,7 +213,8 @@ def approve(tenant_id: str, order_request_id: str, channel_name: str | None = No
             order_request_id=order_request_id)
         name = channel_name or derived
         # Only this order's own derived name may reuse a room: a typed one could be another buyer's.
-        channel_id = slack.create_deal_room(tenant_id, r["store_id"], name, email, True, reuse=name == derived)
+        channel_id = slack.create_deal_room(tenant_id, r["store_id"], name, email, True,
+                                            reuse=name == derived, same_invitee=True)
         state = SENT
     except slack.SlackError as exc:
         if exc.code in slack.PAID_ERRORS:
