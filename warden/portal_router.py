@@ -34,7 +34,7 @@ import os
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 import bcrypt
 import pyotp
@@ -54,12 +54,23 @@ from warden.config import settings
 from warden.db.connection import get_db
 from warden.db.sql_safety import safe_set_clause
 from warden.limiter import limiter as _limiter
-from warden.m2m_store import ai_feeds, native_checkout, plans, slack_optin, store_quota, variants
+from warden.m2m_store import (
+    ai_feeds,
+    catalog_io,
+    categories,
+    native_checkout,
+    plans,
+    sales_agent,
+    slack_optin,
+    store_quota,
+    taxonomy,
+    variants,
+)
 from warden.m2m_store import order_requests as orq
 from warden.m2m_store import scoped_keys_and_billing as scoped
 from warden.m2m_store import slack_connect as slack
 from warden.m2m_store.closure import export_tenant, purge_tenant
-from warden.m2m_store.storefront import StoreInvalidError, StoreNotFoundError
+from warden.m2m_store.storefront import StoreConflictError, StoreInvalidError, StoreNotFoundError
 from warden.observability import Reason, record_failopen
 from warden.secret_keys import InsecureKeyError
 
@@ -1782,6 +1793,100 @@ async def _studio(me: _PortalUser, store_id: str, fn, *args, changes: bool = Fal
 
 
 _VARIANTS = "/stores/{store_id}/products/{product_id}/variants"
+_CATEGORIES = "/stores/{store_id}/categories"
+
+
+def _catalog_changed(store_id: str) -> None:
+    ai_feeds.invalidate_store(store_id)
+    sales_agent.clear_catalog_cache(store_id)
+
+
+async def _catalog(me: _PortalUser, store_id: str, fn, *args, changes: bool = False,
+                   limit: tuple[int, int] = (60, 120), scope: str = "catalog", **kwargs):
+    if me.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Store changes need an owner or admin.")
+    try:
+        store_quota.enforce(scope, me.tenant_id, "-", (limit,))
+    except store_quota.StoreQuotaError as exc:
+        raise HTTPException(status_code=429, detail="Too many requests. Try again shortly.",
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
+    try:
+        result = await asyncio.to_thread(fn, *args, **kwargs)
+    except StoreNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Not found.") from exc
+    except StoreConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (StoreInvalidError, catalog_io.CsvError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except plans.PlanLimitError as exc:
+        raise HTTPException(status_code=409, detail="This would pass your plan's product limit.") from exc
+    if changes:
+        await asyncio.to_thread(_catalog_changed, store_id)
+    return result
+
+
+@router.get("/stores/{store_id}/products")
+async def list_catalog(
+    store_id: str,
+    q: str = "",
+    readiness: Literal["all", "ready", "needs_facts"] = "all",
+    stock: Literal["all", "in_stock", "low_stock", "out_of_stock"] = "all",
+    missing_barcode: bool = False,
+    feed_visibility: Literal["", "AUTO", "INCLUDED", "EXCLUDED"] = "",
+    category_id: str = "",
+    sort: Literal["updated_desc", "price_asc", "price_desc", "stock_asc", "ai_score_desc"] = "updated_desc",
+    me: _PortalUser = Depends(require_portal_user),
+):
+    return await _catalog(me, store_id, catalog_io.listing, store_id, me.tenant_id, q=q[:120],
+                          readiness=readiness, stock=stock, missing_barcode=missing_barcode,
+                          feed_visibility=feed_visibility, category_id=category_id, sort=sort)
+
+
+@router.post("/stores/{store_id}/catalog/bulk")
+async def bulk_catalog(store_id: str, body: catalog_io.BulkIn, me: _PortalUser = Depends(require_portal_user)):
+    return await _catalog(me, store_id, catalog_io.bulk, store_id, me.tenant_id, body, changes=True)
+
+
+@router.get("/stores/{store_id}/catalog/export.csv")
+async def export_catalog(store_id: str, me: _PortalUser = Depends(require_portal_user)):
+    text = await _catalog(me, store_id, catalog_io.export_csv, store_id, me.tenant_id,
+                          limit=(60, 10), scope="catalog-csv-out")
+    return Response(content=text, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="catalog.csv"',
+                             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/stores/{store_id}/catalog/import-csv")
+async def import_catalog(store_id: str, body: catalog_io.ImportIn, me: _PortalUser = Depends(require_portal_user)):
+    return await _catalog(me, store_id, catalog_io.import_csv, store_id, me.tenant_id, body,
+                          changes=not body.dry_run, limit=(60, 10), scope="catalog-csv-in")
+
+
+@router.get(_CATEGORIES)
+async def list_catalog_categories(store_id: str, me: _PortalUser = Depends(require_portal_user)):
+    return await _catalog(me, store_id, categories.seller_tree, store_id, me.tenant_id)
+
+
+@router.post(_CATEGORIES + "/reorder")
+async def reorder_categories(store_id: str, body: categories.ReorderIn, me: _PortalUser = Depends(require_portal_user)):
+    return await _catalog(me, store_id, categories.reorder, store_id, me.tenant_id, body, changes=True)
+
+
+@router.patch(_CATEGORIES + "/{category_id}")
+async def edit_catalog_category(store_id: str, category_id: str, body: categories.CategoryEdit,
+                                me: _PortalUser = Depends(require_portal_user)):
+    return await _catalog(me, store_id, categories.edit, store_id, category_id, me.tenant_id, body, changes=True)
+
+
+@router.post(_CATEGORIES + "/{category_id}/products")
+async def category_members(store_id: str, category_id: str, body: categories.MembersIn,
+                           me: _PortalUser = Depends(require_portal_user)):
+    return await _catalog(me, store_id, categories.members, store_id, category_id, me.tenant_id, body, changes=True)
+
+
+@router.get("/taxonomy/search")
+async def search_taxonomy(q: str = "", me: _PortalUser = Depends(require_portal_user)):
+    return {"paths": taxonomy.search(q[:80])}
 
 
 @router.get(_VARIANTS)

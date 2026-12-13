@@ -38,8 +38,8 @@ from warden.db.ddl_registry import register
 from warden.observability import Reason, record_failopen
 
 from . import agentic_profile as agentic
+from . import categories, media, variants
 from . import connected_sites as csites
-from . import media, variants
 from .inventory import _conn, _db_lock, _now_iso, get_inventory
 from .models import MINOR_DIGITS
 from .storefront import StoreNotFoundError, get_prices, get_store, get_translations
@@ -281,6 +281,7 @@ def _native_item(store: dict[str, Any], p: Any, prof: agentic.ProfileIn, images:
         "question_and_answer": [{"question": f.question, "answer": f.answer} for f in prof.faq_pairs],
         "return_policy_url": prof.return_policy_url, "score": score,
         "checkout": False, "stock_qty": p.available,
+        "product_category": "", "buying_guide": "",
         "variants": [v for v in options if v["is_active"]],
     }
 
@@ -299,6 +300,7 @@ def _native(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     items: list[dict[str, Any]] = []
     from .documents import registry as doc_registry  # late: it imports this module
     store_return_url = doc_registry.feed_return_policy_url(store["id"])  # once per store, not per product
+    placed = categories.feed_categories(store, live)
     for p in live:
         prof = profiles.get(p.id)
         mine = options.get(p.id, [])
@@ -314,9 +316,13 @@ def _native(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
             continue
         item = _native_item(store, p, prof, images, mine, ev["readiness_score"])
         if item is not None:
-            items.append(item)
+            items.append(_categorised(item, placed.get(p.id, ("", ""))))
     items.sort(key=lambda i: (-i["score"], i["id"]))
     return items, len(live) - len(items)
+
+
+def _categorised(item: dict[str, Any], placed: tuple[str, str]) -> dict[str, Any]:
+    return item | {"product_category": plain(placed[0], 200), "buying_guide": plain(placed[1], 600)}
 
 
 def expand_variants(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -332,7 +338,7 @@ def expand_variants(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "id": v["id"], "item_group_id": i["id"], "localized_titles": {},
                 "title": plain(f"{i['title']} - {v['option_summary']}", 200),
                 "price": {"amount": _money(v["price_minor"], v["currency"]), "currency": v["currency"]},
-                "availability": "in_stock" if v["stock_qty"] > 0 else "out_of_stock",
+                "availability": "in_stock" if v["stock_qty"] > 0 and i["stock_qty"] > 0 else "out_of_stock",
                 "gtin": v["gtin"], "sku": v["sku"], "stock_qty": v["stock_qty"],
                 "identifier_type": "GTIN" if v["gtin"] else "SKU" if v["sku"] else "NONE",
                 "identifier_value": v["gtin"] or v["sku"],
@@ -382,6 +388,9 @@ def preview(store_id: str, product_id: str, tenant_id: str) -> dict[str, Any]:
     mine = variants.by_parent(store_id, tenant_id).get(product_id, [])
     ev = agentic.evaluate(p.name, p.description, prof, len(images))
     item = _native_item(store, p, prof, images, mine, ev["readiness_score"])
+    if item:
+        placed = categories.feed_categories(store | {"tenant_id": tenant_id}, [p])
+        item = _categorised(item, placed.get(p.id, ("", "")))
     rows = expand_variants([item]) if item else []
     warnings = list(ev["missing_requirements"])
     checks = (
@@ -496,8 +505,8 @@ def _catalog_item(i: dict[str, Any]) -> dict[str, Any]:
     keep = ("id", "source_type", "seller_domain", "title", "localized_titles", "description", "url",
             "image_link", "price", "availability", "brand", "identifier_type", "identifier_value",
             "technical_attributes", "use_cases", "not_suitable_for", "question_and_answer",
-            "item_group_id", "sku")
-    return {k: i[k] for k in keep if k in i}
+            "item_group_id", "sku", "product_category")
+    return {k: i[k] for k in keep if k in i and (k != "product_category" or i[k])}
 
 
 def _render_catalog(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -517,7 +526,7 @@ def _render_openai(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[s
             "brand": i["brand"], "is_eligible_search": True, "enable_search": True,
             "is_eligible_checkout": i["checkout"], "enable_checkout": i["checkout"],
         }
-        for key in ("gtin", "sku", "item_group_id"):
+        for key in ("gtin", "sku", "item_group_id", "product_category"):
             if i.get(key):
                 row[key] = i[key]
         if i["return_policy_url"]:

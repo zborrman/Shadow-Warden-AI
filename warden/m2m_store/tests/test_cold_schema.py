@@ -19,7 +19,7 @@ from .test_sales_agent import SESSION
 
 TASK14_TABLES = ("m2m_store_settings", "m2m_store_policy_documents", "m2m_store_private_documents")
 TASK18_TABLES = ("store_payment_configs", "checkout_sessions", "checkout_webhook_events")
-TASK19_TABLES = ("m2m_product_variants",)
+TASK19_TABLES = ("m2m_product_variants", "m2m_product_category_links")
 TASK13_COLUMNS = (("m2m_connected_items", ("price_amount", "currency", "in_stock")),
                   ("m2m_connected_sites", ("default_currency", "currency_confirmed")))
 
@@ -43,7 +43,7 @@ def _make_cold() -> None:
     for table, cols in TASK13_COLUMNS:
         for col in cols:
             con.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
-    con.execute("DELETE FROM _warden_ddl_applied WHERE module IN ('store_documents','native_checkout','product_variants')")
+    con.execute("DELETE FROM _warden_ddl_applied WHERE module IN ('store_documents','native_checkout','product_variants','storefront')")
     con.commit()
     con.close()
     ddl_registry.reset_memo()
@@ -99,3 +99,21 @@ def _tables() -> list[str]:
         return [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
     finally:
         con.close()
+
+
+def test_an_old_category_table_gains_the_catalog_columns(tmp_path, monkeypatch):
+    from warden.db.connect import open_db
+    from warden.m2m_store import categories, inventory, storefront
+
+    path = str(tmp_path / "old_categories.db")
+    with open_db("test_old_categories", path) as con:
+        con.execute("CREATE TABLE m2m_categories (id TEXT PRIMARY KEY, store_id TEXT NOT NULL, tenant_id TEXT NOT NULL,"
+                " parent_id TEXT NOT NULL DEFAULT '', slug TEXT NOT NULL, name TEXT NOT NULL,"
+                " position INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,"
+                    " deleted_at TEXT NOT NULL DEFAULT '')")
+        con.execute("INSERT INTO m2m_categories VALUES('c','s','t','','a','A',0,'now','')")
+    monkeypatch.setattr(inventory, "_get_db_path", lambda: path)
+    monkeypatch.setattr(storefront, "_get_db_path", lambda: path)
+    row = categories.rows("s")[0]
+    assert row["collection_mode"] == "MANUAL" and row["is_visible"] is True
+    assert categories.links("s") == []

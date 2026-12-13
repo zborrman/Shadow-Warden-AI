@@ -99,6 +99,13 @@ requests and stock reservation still work on the parent product, so a variant ca
 on its own and no copy may say it can. A check digit that matches does not mean the number was
 licensed to the seller. Categories 2.0 (19B) is not covered.
 
+**Task 19B catalog exemption (owner, 2026-12-13).** Catalog list with filters and totals, bulk
+actions, CSV import/export and Manual/Smart/Hybrid categories, inside `warden/m2m_store/`
+(`categories.py`, `catalog_io.py`, `taxonomy.py`), the existing portal router and screens; no new
+router prefix, frontend or outside integration. The taxonomy list is our own, vendored in the
+repo and never fetched. A product's own `category_id` counts as a manual assignment; links hold
+extra assignments, pins and exclusions. The buying guide is the seller's text shown as such.
+
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
 "Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
 It brings one new outside integration, the USPTO **TSDR** status API, read-only,

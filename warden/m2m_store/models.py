@@ -98,6 +98,7 @@ class Product(BaseModel):
     weight_grams: int | None = Field(default=None, ge=0, le=10_000_000)
     low_stock_threshold: int = Field(default=3, ge=0, le=1_000_000)
     feed_visibility: Literal["AUTO", "INCLUDED", "EXCLUDED"] = "AUTO"
+    updated_at: str = ""  # set by the server, for the catalog's "newest first"
     metadata: dict[str, Any] = Field(default_factory=dict)
     active: bool = True
 
