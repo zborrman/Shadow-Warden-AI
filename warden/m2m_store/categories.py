@@ -18,7 +18,7 @@ import sqlite3
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import agentic_profile as agentic
 from . import storefront as sf
@@ -40,6 +40,11 @@ class SmartRules(BaseModel):
     max_price: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("1000000000"))
     brand_equals: str | None = Field(default=None, max_length=120)
     keyword_contains: str | None = Field(default=None, max_length=80)
+
+    @field_validator("brand_equals", "keyword_contains")
+    @classmethod
+    def _blank_is_no_rule(cls, value: str | None) -> str | None:
+        return value if value and value.strip() else None  # "   " would match every product
 
     def is_empty(self) -> bool:
         return not (self.in_stock_only or self.min_ai_score is not None or self.min_price is not None
@@ -128,7 +133,7 @@ def _facts(products: list[Any], store: dict[str, Any]) -> dict[str, dict[str, An
     for p in products:
         prof = profiles.get(p.id) or agentic.ProfileIn()
         prices = {x["currency"]: x["amount_minor"] for x in sf.get_prices(p.id)}
-        cur = store["default_currency"] if store["default_currency"] in prices else "USD"
+        cur = store["default_currency"]  # one currency per rule: another one's number means something else
         price = Decimal(prices[cur]) / (10 ** MINOR_DIGITS[cur]) if cur in prices else None
         out[p.id] = {
             "in_stock": ai_feeds._in_stock(p, options.get(p.id, [])),

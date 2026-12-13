@@ -119,7 +119,7 @@ def test_taxonomy_path_reaches_the_feeds_and_the_guide_the_agent(portal, store_c
     items = sales_agent.load_catalog({"id": sid, "slug": "shop-a", "tenant_id": "tenant-a"} | sf.get_public_store("shop-a"),
                                      fresh=True)
     matrix = sales_agent.build_comparison_matrix(items, [pid])
-    assert matrix["buying_guides"] == ["Use one litre for eight square metres."]
+    assert matrix["buying_guides"] == [{"source": "seller", "text": "Use one litre for eight square metres."}]
     found = portal.get("/portal/taxonomy/search", headers=_as(), params={"q": "paint"}).json()["paths"]
     assert found[0] == path
 
@@ -265,3 +265,44 @@ def test_the_public_feed_keeps_category_id_for_the_current_portal(portal, store_
     get_inventory().add_product(product, tenant_id="tenant-a")
     feed = store_client.get(f"{API}/storefront/shop-a/catalog/ucp").json()
     assert feed["products"][0]["category_id"] == cid and feed["categories"][0]["id"] == cid
+
+
+def test_our_own_export_imports_back_without_duplicates(portal, store_client):
+    sid, _ = _open_store(store_client)
+    assert _import(portal, sid, "name,price_usd\nFree sample,0\n'=quoted,1.00\n").json()["created"] == 2
+    names = sorted(p.name for p in categories.live_products(sid, "tenant-a"))
+    assert "=quoted" in names
+    product = next(p for p in categories.live_products(sid, "tenant-a") if p.name == "=quoted")
+    product.name = "'=quoted"  # a literal apostrophe the seller typed
+    get_inventory().add_product(product, tenant_id="tenant-a")
+    text = portal.get(f"/portal/stores/{sid}/catalog/export.csv", headers=_as()).content.decode("utf-8-sig")
+    for _ in range(2):  # products without a SKU are found by id
+        res = _import(portal, sid, text).json()
+        assert (res["created"], res["updated"], res["errors"]) == (0, 3, []), res
+    assert _count(sid) == 3 and get_inventory().get_product(product.id).name == "'=quoted"
+    res = _import(portal, sid, "id,name,price_usd\nnot-ours,X,1.00\n").json()
+    assert res["errors"][0]["field"] == "id" and _count(sid) == 3
+
+
+def test_blank_rules_match_nothing_and_exclusions_reach_the_public_field(portal, store_client):
+    sid, pid = _open_store(store_client)
+    cid = _cat(store_client, sid, "own")
+    assert _edit(portal, sid, cid, collection_mode="HYBRID", smart_rules={"keyword_contains": "   "}).status_code == 200
+    assert _tree(portal, sid)[0]["product_ids"] == []
+    product = get_inventory().get_product(pid)
+    product.category_id = cid
+    get_inventory().add_product(product, tenant_id="tenant-a")
+    assert _members(portal, sid, cid, "exclude", pid).status_code == 200
+    row = sf.store_ucp_catalog("shop-a")["products"][0]
+    assert row["category_id"] == "" and row["category_ids"] == []
+
+
+def test_a_smart_parent_takes_what_a_deleted_child_hands_up(portal, store_client):
+    sid, pid = _open_store(store_client)
+    top = _cat(store_client, sid, "top")
+    low = _cat(store_client, sid, "low", top)
+    assert _edit(portal, sid, top, collection_mode="SMART", smart_rules={"keyword_contains": "zzz"}).status_code == 200
+    assert _members(portal, sid, low, "assign", pid).status_code == 200
+    assert store_client.delete(f"{API}/categories/{low}").status_code == 204
+    node = _tree(portal, sid)[0]
+    assert node["collection_mode"] == "HYBRID" and node["product_ids"] == [pid]

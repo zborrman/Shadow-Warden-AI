@@ -147,7 +147,7 @@ def bulk(store_id: str, tenant_id: str, body: BulkIn) -> dict[str, int]:
 def safe_cell(value: Any) -> str:
     """OWASP CSV injection: a spreadsheet must not run a cell as a formula."""
     text = "" if value is None else str(value)
-    return "'" + text if text.startswith(_DANGEROUS) else text
+    return "'" + text if text.startswith((*_DANGEROUS, "'")) else text
 
 
 def _decimal_text(minor: int | None) -> str:
@@ -184,9 +184,9 @@ def _parse(text: str) -> list[dict[str, str]]:
             if len(out) >= MAX_CSV_ROWS:
                 raise CsvError(f"A file holds at most {MAX_CSV_ROWS} rows.")
             row = {}
-            for key in COLUMNS:
+            for key in ("id", *COLUMNS):
                 value = (raw.get(key) or "").strip()
-                if value.startswith("'") and value[1:].startswith(_DANGEROUS):
+                if value.startswith("'") and value[1:].startswith((*_DANGEROUS, "'")):
                     value = value[1:]  # our own export added the quote
                 row[key] = value
             out.append(row)
@@ -200,8 +200,8 @@ def _money(text: str) -> int:
         value = Decimal(text)
     except InvalidOperation as exc:
         raise ValueError("not a number") from exc
-    if not value.is_finite() or value <= 0 or value > 10**8 or value != value.quantize(Decimal("0.01")):
-        raise ValueError("a positive amount with at most two decimals")
+    if not value.is_finite() or value < 0 or value > 10**8 or value != value.quantize(Decimal("0.01")):
+        raise ValueError("an amount of 0 or more with at most two decimals")
     return to_minor(value, "USD")
 
 
@@ -249,7 +249,8 @@ def _values(row: dict[str, str]) -> tuple[dict[str, Any], list[tuple[str, str]]]
 
 
 def import_csv(store_id: str, tenant_id: str, body: ImportIn) -> dict[str, Any]:
-    """Upsert by SKU within this store. Any bad row, and nothing is written."""
+    """Upsert by product id (our export carries it), else by SKU, within this store.
+    Any bad row, and nothing is written."""
     sf.get_store(store_id, tenant_id)
     parsed = _parse(body.csv)
     plan = plans.get_plan(tenant_id)
@@ -264,22 +265,34 @@ def import_csv(store_id: str, tenant_id: str, body: ImportIn) -> dict[str, Any]:
             "SELECT v.gtin FROM m2m_product_variants v JOIN m2m_products p ON p.id=v.parent_product_id"
             " WHERE v.tenant_id=? AND v.gtin<>'' AND COALESCE(json_extract(p.data_json,'$.deleted_at'),'')=''",
             (tenant_id,)).fetchall()}
+        by_id = {p.id: p for p in live if p.store_id == store_id}
         by_sku: dict[str, list[Product]] = {}
         for p in live:
             if p.sku and p.store_id == store_id:
                 by_sku.setdefault(p.sku, []).append(p)
         gtin_owner = {p.gtin: p.id for p in live if p.gtin}
-        seen_sku: set[str] = set()
+        seen_sku: set[str] = set()  # SKUs this file gives to a product
+        seen_id: set[str] = set()
         for number, row in enumerate(parsed, 2):  # line 1 is the header
             values, bad = _values(row)
             sku = row["sku"]
             found = by_sku.get(sku, []) if sku else []
-            if sku and sku in seen_sku:
-                bad.append(("sku", "this SKU is in the file twice"))
-            seen_sku.add(sku)
-            if len(found) > 1:
-                bad.append(("sku", "several products have this SKU; change them in the catalog first"))
-            old = found[0] if found else None
+            if row["id"]:
+                old = by_id.get(row["id"])
+                if old is None:
+                    bad.append(("id", "no product with this id in this store"))
+            else:
+                old = found[0] if found else None
+                if len(found) > 1:
+                    bad.append(("sku", "several products have this SKU; use the id column"))
+            if sku and (old is None or old.sku != sku):  # a SKU new to this product must be free
+                if sku in seen_sku or (row["id"] and found):
+                    bad.append(("sku", "another product already has this SKU"))
+                seen_sku.add(sku)
+            if old is not None:
+                if old.id in seen_id:
+                    bad.append(("id" if row["id"] else "sku", "this product is in the file twice"))
+                seen_id.add(old.id)
             if old is None and not row["name"]:
                 bad.append(("name", "a new product needs a name"))
             if old is None and not row["price_usd"]:

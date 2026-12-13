@@ -284,7 +284,7 @@ def build_comparison_matrix(
     } for it in selected]
     guides = list(dict.fromkeys(it.buying_guide for it in selected if it.buying_guide))
     return {"compared_count": len(rows), "attribute_keys": all_attr_keys, "products": rows,
-            "buying_guides": guides}
+            "buying_guides": [{"source": "seller", "text": g} for g in guides]}
 
 
 # ── Server-priced checkout ────────────────────────────────────────────────────
@@ -658,7 +658,7 @@ def respond(
         matrix = build_comparison_matrix(items, [h.product_id for h in hits[:3]])
         out["comparison"] = matrix
         reply.append(f"I compared the top {matrix['compared_count']} on the attributes the seller recorded.")
-        reply += [f"The seller's buying guide: {guide}" for guide in matrix["buying_guides"][:2]]
+        reply += [f"The seller's buying guide: {guide['text']}" for guide in matrix["buying_guides"][:2]]
     else:
         spec = _spec_answer(clean, by_id[hits[0].product_id])
         if spec:

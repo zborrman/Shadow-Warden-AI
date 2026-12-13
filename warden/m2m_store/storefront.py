@@ -65,7 +65,14 @@ _STOREFRONT_DDL = """
         name TEXT NOT NULL,
         position INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
-        deleted_at TEXT NOT NULL DEFAULT ''
+        deleted_at TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        ai_buying_guide TEXT NOT NULL DEFAULT '',
+        standard_taxonomy_path TEXT NOT NULL DEFAULT '',
+        collection_mode TEXT NOT NULL DEFAULT 'MANUAL',
+        smart_rules_json TEXT NOT NULL DEFAULT '',
+        is_visible INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL DEFAULT ''
     );
     CREATE UNIQUE INDEX IF NOT EXISTS uq_m2m_categories_slug
         ON m2m_categories(store_id, slug) WHERE deleted_at = '';
@@ -401,6 +408,13 @@ def delete_category(category_id: str, tenant_id: str) -> None:
         # Assigned and pinned products move up too. A link the parent already has wins (OR IGNORE);
         # exclusions stay behind: they were about this category only.
         if row["parent_id"]:
+            # A rules-only parent would ignore what moves up, so it becomes Hybrid.
+            con.execute(
+                "UPDATE m2m_categories SET collection_mode='HYBRID' WHERE id=? AND collection_mode='SMART' AND ("
+                " EXISTS(SELECT 1 FROM m2m_product_category_links WHERE category_id=? AND is_excluded=0)"
+                " OR EXISTS(SELECT 1 FROM m2m_products WHERE json_extract(data_json,'$.category_id')=?"
+                "           AND COALESCE(json_extract(data_json,'$.deleted_at'),'')=''))",
+                (row["parent_id"], category_id, category_id))
             con.execute(
                 "INSERT OR IGNORE INTO m2m_product_category_links"
                 "(store_id, product_id, category_id, pinned_rank, is_excluded)"
@@ -669,7 +683,7 @@ def store_ucp_catalog(slug: str) -> dict[str, Any]:
         "products": [
             {
                 "id": p.id, "name": p.name, "description": p.description,
-                "category_id": p.category_id if p.category_id in shown else "",
+                "category_id": p.category_id if p.category_id in placed.get(p.id, []) else "",
                 "category_ids": placed.get(p.id, []), "unit": p.unit, "gtin": p.gtin, "gpsr": p.gpsr,
                 "available": p.available,
                 "prices": get_prices(p.id), "translations": get_translations(p.id),
