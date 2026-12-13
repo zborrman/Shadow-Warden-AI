@@ -1726,6 +1726,10 @@ class Settings:
     portal_url: str = field(
         default_factory=lambda: _env("PORTAL_URL", "https://portal.shadow-warden-ai.com")
     )
+    # The gateway's own public address: the webhook URL a seller pastes at Stripe/PayPlus (Task 18).
+    public_api_url: str = field(
+        default_factory=lambda: _env("PUBLIC_API_URL", "https://api.shadow-warden-ai.com")
+    )
     # Random per-process default if unset — matches portal_router's prior behaviour.
     portal_jwt_secret: str = field(
         default_factory=lambda: _env("PORTAL_JWT_SECRET", "change-me-" + secrets.token_hex(16))

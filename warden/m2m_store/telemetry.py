@@ -60,9 +60,12 @@ FEED_KINDS = frozenset({"ucp_profile", "ucp_catalog", "openai_feed", "llms_txt",
 CACHE_RESULTS = frozenset({"hit", "miss", "304", "404"})
 CHANNELS = frozenset({"storefront_chat", "mcp_jsonrpc", "embed_widget"})
 ACTIONS = frozenset({"search_catalog", "compare_products", "chat_turn"})
-CHECKOUT_ACTIONS = frozenset({"QUOTE_ONLY", "CLIENT_CART_HANDOFF"})
+CHECKOUT_ACTIONS = frozenset({"QUOTE_ONLY", "CLIENT_CART_HANDOFF", "NATIVE_CHECKOUT"})
+ORDER_PROVIDERS = frozenset({"stripe", "payplus"})
+ORDER_STATUSES = frozenset({"created", "paid", "failed"})
 SECURITY_REASONS = frozenset({
     "prompt_injection", "quarantine_tripped", "widget_origin_mismatch", "rate_limit_429",
+    "checkout_bad_signature", "checkout_amount_mismatch",
 })
 TSDR_RESULTS = frozenset({
     "cache_hit", "live_200", "negative_cache", "redis_fallback", "rate_limited",
@@ -162,6 +165,8 @@ CONVERSIONS = _once(Counter, "sw_agent_attributed_conversions", "Signed handoff 
                     ["store_slug"])
 SECURITY_EVENTS = _once(Counter, "sw_security_events", "Refusals and trips on the shop surface.",
                         ["store_slug", "reason"])
+NATIVE_ORDERS = _once(Counter, "sw_native_checkout_orders", "Hosted checkout sessions and payments.",
+                      ["store_slug", "provider", "status"])
 TSDR_LOOKUPS = _once(Counter, "sw_tsdr_lookups", "TSDR status lookups by how they were answered.",
                      ["result"])
 REQUEST_SECONDS = _once(
@@ -221,6 +226,15 @@ def security_event(slug: str | None, reason: str) -> None:
         return
     SECURITY_EVENTS.labels(_slug(slug), rs).inc()
     _push("sw_shop_security", {"reason": rs})
+
+
+@_safe
+def native_order(slug: str | None, provider: str, status: str) -> None:
+    pv, st = _enum(provider, ORDER_PROVIDERS), _enum(status, ORDER_STATUSES)
+    if pv is None or st is None:
+        return
+    NATIVE_ORDERS.labels(_slug(slug), pv, st).inc()
+    _push("sw_shop_order", {"provider": pv, "status": st})
 
 
 @_safe

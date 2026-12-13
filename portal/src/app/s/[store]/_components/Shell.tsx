@@ -8,6 +8,7 @@ import { fmt, type UiLocale } from '@/lib/storefront/i18n'
 import { useCart } from '@/lib/storefront/cart'
 import type { PublicCategory } from '@/lib/storefront/types'
 import { cn } from '@/lib/utils'
+import { CheckoutReturn } from './CheckoutReturn'
 import { useStorefront } from './StorefrontProvider'
 
 const selectCls = 'h-9 rounded-lg border border-white/10 bg-dark-800 px-2 text-sm text-slate-200 ' +
@@ -179,7 +180,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </button>
         </aside>
 
-        <main className="min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-6">{children}</main>
+        <main className="min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-6"><CheckoutReturn />{children}</main>
       </div>
 
       {drawer && (

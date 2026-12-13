@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from warden.db.ddl_registry import register
 from warden.observability import Reason, record_failopen
 
-from . import ai_feeds, slack_connect, telemetry
+from . import ai_feeds, native_checkout, slack_connect, telemetry
 from . import connected_sites as csites
 from .inventory import _conn, _db_lock
 from .scoped_keys_and_billing import count_activity
@@ -49,7 +49,8 @@ from .store_quota import StoreQuotaError
 log = logging.getLogger("warden.m2m_store.sales_agent")
 
 SourceType = Literal["native", "connected_site"]
-CheckoutActionType = Literal["NATIVE_CHECKOUT_RESERVATION", "CLIENT_CART_HANDOFF", "QUOTE_ONLY"]
+CheckoutActionType = Literal["NATIVE_CHECKOUT", "NATIVE_CHECKOUT_RESERVATION", "CLIENT_CART_HANDOFF",
+                             "QUOTE_ONLY"]
 CheckoutHandoffMode = Literal["PRODUCT_LINK", "SHOPIFY_CART_PERMALINK", "WOOCOMMERCE_QUERY"]
 
 MAX_SEARCH_RESULTS = 8
@@ -325,6 +326,7 @@ def prepare_server_priced_checkout(
     requested_lines: list[CheckoutLineInput] | tuple[CheckoutLineInput, ...],
     store_id: str, session_id: str, hmac_secret: bytes,
     native_checkout_enabled: bool = False, now_unix: int | None = None,
+    hosted_checkout: bool = False,
 ) -> PreparedCheckoutPlan:
     if not requested_lines or len(requested_lines) > MAX_CART_LINES:
         raise ValueError("Checkout requires 1..20 line items")
@@ -384,6 +386,9 @@ def prepare_server_priced_checkout(
             action_type="CLIENT_CART_HANDOFF", currency=currency,
             subtotal_amount=float(subtotal) if all_priced else None,
             handoff_urls=handoffs, line_items=lines_out)
+    if hosted_checkout:  # the seller's own payment page (Task 18); no stock is held for it
+        return PreparedCheckoutPlan(action_type="NATIVE_CHECKOUT", currency=currency,
+                                    subtotal_amount=float(subtotal), line_items=lines_out)
     return PreparedCheckoutPlan(
         action_type="NATIVE_CHECKOUT_RESERVATION" if native_checkout_enabled else "QUOTE_ONLY",
         currency=currency, subtotal_amount=float(subtotal),
@@ -450,7 +455,8 @@ def clear_catalog_cache(store_id: str | None = None) -> None:
 
 
 def native_checkout_enabled() -> bool:
-    """No native checkout route exists yet (store orders are requests; no money moves)."""
+    """The 45 s reservation path stays off. Hosted checkout (Task 18) is per store: see
+    ``native_checkout.enabled``."""
     return False
 
 
@@ -653,13 +659,15 @@ def respond(
                 catalog_items=live,
                 requested_lines=buy_lines,
                 store_id=store["id"], session_id=session_id, hmac_secret=secret,
-                native_checkout_enabled=native_checkout_enabled())
+                native_checkout_enabled=native_checkout_enabled(),
+                hosted_checkout=native_checkout.enabled(store["id"]))
             if plan.action_type == "NATIVE_CHECKOUT_RESERVATION":
                 hold_stock(store["slug"], session_id, plan)
             out["checkout_plan"] = plan.model_dump()
             note_plan(store, plan, session_id)
             reply.append("I prepared this for the first match. The price comes from the seller's data; "
-                         "nothing is bought here.")
+                         + ("you can pay on the seller's secure checkout page."
+                            if plan.action_type == "NATIVE_CHECKOUT" else "nothing is bought here."))
         except csites.SiteUnavailableError:
             reply.append("Cart links are not available right now.")
         except ValueError as exc:
@@ -691,7 +699,8 @@ def checkout_plan(store: dict[str, Any], session_id: str, lines: list[CheckoutLi
     secret = _secret_for(items, lines)
     plan = prepare_server_priced_checkout(
         catalog_items=items, requested_lines=lines, store_id=store["id"], session_id=session_id,
-        hmac_secret=secret, native_checkout_enabled=native_checkout_enabled())
+        hmac_secret=secret, native_checkout_enabled=native_checkout_enabled(),
+        hosted_checkout=native_checkout.enabled(store["id"]))
     if plan.action_type == "NATIVE_CHECKOUT_RESERVATION":
         hold_stock(store["slug"], session_id, plan)
     note_plan(store, plan, session_id)
@@ -735,8 +744,31 @@ TOOLS: dict[str, tuple[str, type[BaseModel]]] = {
 }
 
 
-def tool_list() -> list[dict[str, Any]]:
-    return [{"name": n, "description": d, "inputSchema": m.model_json_schema()} for n, (d, m) in TOOLS.items()]
+class _McpPay(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(..., pattern=SESSION_ID_RE)
+    items: list[native_checkout.CartLine] = Field(..., min_length=1, max_length=native_checkout.MAX_LINES)
+    customer_country: str | None = Field(default=None, pattern=r"^[A-Za-z]{2}$")
+    shipping_zone_id: str | None = Field(default=None, max_length=64)
+
+
+# Listed only for a store that takes payments, and never to the embedded widget.
+HOSTED_TOOLS: dict[str, tuple[str, type[BaseModel]]] = {
+    "create_checkout_session": (
+        "Open the seller's secure payment page for these products. Returns the link and the total. "
+        "The buyer pays there; nothing is charged by this call.", _McpPay),
+}
+
+
+def _tools_for(store: dict[str, Any], channel: str) -> dict[str, tuple[str, type[BaseModel]]]:
+    if channel != "embed_widget" and native_checkout.enabled(store["id"]):
+        return TOOLS | HOSTED_TOOLS
+    return TOOLS
+
+
+def tool_list(tools: dict[str, tuple[str, type[BaseModel]]] | None = None) -> list[dict[str, Any]]:
+    return [{"name": n, "description": d, "inputSchema": m.model_json_schema()}
+            for n, (d, m) in (tools or TOOLS).items()]
 
 
 def _rpc_error(rid: Any, code: int, message: str) -> dict[str, Any]:
@@ -770,15 +802,16 @@ def handle_mcp(store: dict[str, Any], body: Any, *, channel: str = "mcp_jsonrpc"
     if method == "ping":
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": tool_list()}}
+        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": tool_list(_tools_for(store, channel))}}
     if method != "tools/call":
         return _rpc_error(rid, -32601, "Method not found")
     name = params.get("name")
-    if name not in TOOLS:
+    tools = _tools_for(store, channel)
+    if name not in tools:
         return _rpc_error(rid, -32602, "Unknown tool")
     args = params.get("arguments") or {}
     try:
-        parsed = TOOLS[name][1].model_validate(args)
+        parsed = tools[name][1].model_validate(args)
     except Exception:
         return _rpc_error(rid, -32602, "Invalid arguments")
     record_event(store, "mcp", getattr(parsed, "session_id", ""))
@@ -790,9 +823,16 @@ def handle_mcp(store: dict[str, Any], body: Any, *, channel: str = "mcp_jsonrpc"
         elif isinstance(parsed, _McpCompare):
             telemetry.agent_action(store.get("slug"), channel, "compare_products")
             result = _tool_result(build_comparison_matrix(load_catalog(store), parsed.product_ids))
+        elif isinstance(parsed, _McpPay):
+            order = native_checkout.create_session(store, native_checkout.SessionIn(
+                items=parsed.items, customer_country=parsed.customer_country,
+                shipping_zone_id=parsed.shipping_zone_id), source_channel="mcp")
+            result = _tool_result(order)
         else:
             assert isinstance(parsed, _McpCheckout)
             result = _tool_result(checkout_plan(store, parsed.session_id, parsed.items).model_dump())
+    except native_checkout.CheckoutError as exc:
+        result = _tool_result({"error": exc.message}, error=True)
     except csites.SiteUnavailableError:
         result = _tool_result({"error": "Cart links are not available right now."}, error=True)
     except ValueError as exc:
