@@ -10,7 +10,7 @@ are display values derived from the integers — never compute with them.
 from __future__ import annotations
 
 from decimal import ROUND_HALF_EVEN, Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -92,6 +92,12 @@ class Product(BaseModel):
     # consumers shows the manufacturer, the EU responsible person and the safety
     # information. Public on the storefront by law; keys limited to GPSR_KEYS.
     gpsr: dict[str, str] = Field(default_factory=dict)
+    # Task 19A: the seller's own catalog settings. None of them is in another tenant's view.
+    sku: str = Field(default="", max_length=64, pattern=r"^[A-Za-z0-9._\-/ ]*$")
+    compare_at_minor: int | None = Field(default=None, ge=0, le=10**10)
+    weight_grams: int | None = Field(default=None, ge=0, le=10_000_000)
+    low_stock_threshold: int = Field(default=3, ge=0, le=1_000_000)
+    feed_visibility: Literal["AUTO", "INCLUDED", "EXCLUDED"] = "AUTO"
     metadata: dict[str, Any] = Field(default_factory=dict)
     active: bool = True
 

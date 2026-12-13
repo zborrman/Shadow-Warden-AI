@@ -48,6 +48,16 @@ def kind(gtin: str) -> str:
     return {8: "EAN-8", 12: "UPC-A", 13: "EAN-13", 14: "ITF-14"}.get(len(gtin), "")
 
 
+def digital_link(storefront_url: str, gtin: str, sku: str = "") -> str:
+    """The GS1 Digital Link (AI 01, AI 240) under a storefront address."""
+    code = normalize(gtin)
+    if not code:
+        raise GtinError("a Digital Link needs a GTIN")
+    uri = f"{storefront_url.rstrip('/')}/01/{code.zfill(14)}"
+    safe = re.sub(r"[^A-Za-z0-9._-]", "", sku.strip())[:32]
+    return f"{uri}?240={safe}" if safe else uri
+
+
 def taken_by(tenant_id: str, gtin: str, product_id: str = "") -> str:
     """Another live product of the same seller with this GTIN, or ""."""
     if not gtin:
