@@ -1,7 +1,7 @@
 'use client'
 import { useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
-import { Activity, ArrowLeft, Bot, FileText, FolderTree, Globe, Inbox, Package, Radio, Settings2, Truck, Users } from 'lucide-react'
+import { Activity, CreditCard, ArrowLeft, Bot, FileText, FolderTree, Globe, Inbox, Package, Radio, Settings2, Truck, Users } from 'lucide-react'
 import type { Store } from '@/lib/storeApi'
 import { SectionNav } from '@/components/ui/settings'
 import { ProductsTab } from './ProductsTab'
@@ -15,8 +15,9 @@ import { AiFeedsTab } from './AiFeedsTab'
 import { SalesAgentTab } from './SalesAgentTab'
 import { LiveTab } from './LiveTab'
 import { ConnectedSitesTab } from './ConnectedSitesTab'
+import { PaymentsTab } from './PaymentsTab'
 
-type TabId = 'products' | 'sites' | 'feeds' | 'agent' | 'live' | 'categories' | 'orders' | 'customers' | 'shipping' | 'documents' | 'settings'
+type TabId = 'products' | 'sites' | 'feeds' | 'agent' | 'live' | 'categories' | 'orders' | 'customers' | 'payments' | 'shipping' | 'documents' | 'settings'
 
 const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.ElementType }[] }[] = [
   { group: 'Catalog', items: [
@@ -30,6 +31,7 @@ const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.El
     { id: 'live',      label: 'Live',      icon: Activity },
     { id: 'orders',    label: 'Orders',    icon: Inbox },
     { id: 'customers', label: 'Customers', icon: Users },
+    { id: 'payments', label: 'Payments & Checkout', icon: CreditCard },
   ] },
   { group: 'Store', items: [
     { id: 'shipping', label: 'Shipping', icon: Truck },
@@ -67,6 +69,7 @@ export function StoreEditor({ store, onBack }: { store: Store; onBack: () => voi
           {tab === 'products'   && <ProductsTab store={store} />}
           {tab === 'orders'     && <OrdersTab store={store} />}
           {tab === 'customers'  && <CustomersTab store={store} />}
+          {tab === 'payments'   && <PaymentsTab store={store} />}
           {tab === 'categories' && <CategoriesTab store={store} />}
           {tab === 'sites'      && <ConnectedSitesTab store={store} />}
           {tab === 'feeds'      && <AiFeedsTab store={store} />}

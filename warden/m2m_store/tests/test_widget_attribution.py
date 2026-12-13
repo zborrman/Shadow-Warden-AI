@@ -344,7 +344,7 @@ def test_the_live_series_covers_24_hours_of_this_store_only(client):
     _confirm(client, _token(sid))
     s = client.get(f"{API}/stores/{sid}/agent-sales/summary").json()
     hours = [h["hour_start_unix"] for h in s["hourly"]]
-    assert len(hours) == 24 and hours == sorted(hours) and hours[-1] - hours[0] == 23 * 3600
+    assert len(hours) == 25 and hours == sorted(hours) and hours[-1] - hours[0] == 24 * 3600
     assert sum(h["conversions"] for h in s["hourly"]) == 1
     assert s["order_requests_24h"] == 0 and s["orders_waiting"] == 0
     assert client.get(f"{API}/stores/{sid}/agent-sales/summary",

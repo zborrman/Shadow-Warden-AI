@@ -379,6 +379,11 @@ def _render_profile(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[
     }
     if len(returns) == 1:
         out["return_policy_url"] = returns[0]
+    from . import native_checkout  # imported late: sales_agent imports both modules
+
+    mode = native_checkout.checkout_mode(store["id"])
+    if mode in native_checkout.PAYING_MODES:  # the seller is the merchant of record
+        out["checkout"] = {"supported": True, "mode": mode, "merchant_of_record": True}
     return out
 
 

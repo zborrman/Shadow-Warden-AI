@@ -165,15 +165,17 @@ EVENTS: dict[str, tuple[str, str]] = {
     "doc_stale": ("notify_doc_stale_180d", "ops_alerts_channel_id"),
     "quota": ("notify_quota_80pct", "ops_alerts_channel_id"),
     "connect_optin": ("notify_quote_requests", "sales_channel_id"),
+    "paid_order": ("notify_quote_requests", "sales_channel_id"),
 }
 _TITLES = {
     "quote_request": "New quote request", "cart_handoff": "Signed cart handoff",
     "conversion": "Conversion confirmed", "site_quarantine": "Connected site quarantined",
     "doc_stale": "Supplier invoice older than 180 days", "quota": "Plan limit nearly reached",
     "connect_optin": "Buyer asked for a Slack Connect channel",
+    "paid_order": "Paid native order",
 }
 _PATHS = {
-    "quote_request": "/store/manage/", "cart_handoff": "/store/manage/", "conversion": "/store/manage/",
+    "paid_order": "/store/manage/", "quote_request": "/store/manage/", "cart_handoff": "/store/manage/", "conversion": "/store/manage/",
     "site_quarantine": "/store/manage/", "doc_stale": "/store/manage/", "quota": "/settings/",
 }
 

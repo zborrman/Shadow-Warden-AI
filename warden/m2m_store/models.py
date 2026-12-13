@@ -17,13 +17,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 # Currencies a seller may price in, with their ISO 4217 minor-unit exponent.
 # The seller sets each price; nothing converts between currencies.
 MINOR_DIGITS: dict[str, int] = {
-    "USD": 2, "EUR": 2, "GBP": 2, "CHF": 2, "CAD": 2, "AUD": 2, "JPY": 0,
+    "USD": 2, "EUR": 2, "GBP": 2, "CHF": 2, "CAD": 2, "AUD": 2, "JPY": 0, "ILS": 2,
 }
 
-# Currencies a connected client site may price in. A wider set than the native one on purpose: ILS
-# is read and quoted (a signed link to the client's own checkout) but a native product is never
-# priced in it and nothing here settles in it.
-EXTERNAL_MINOR_DIGITS: dict[str, int] = MINOR_DIGITS | {"ILS": 2}
+# Currencies a connected client site may price in. The same set as native products since Task 18
+# added ILS for hosted checkout; agent offers still settle in USD only.
+EXTERNAL_MINOR_DIGITS: dict[str, int] = dict(MINOR_DIGITS)
 
 # Currencies an agent order can settle in. The Budget Guardian and the AP2
 # mandate both count in USD, so every product carries a USD price and agent

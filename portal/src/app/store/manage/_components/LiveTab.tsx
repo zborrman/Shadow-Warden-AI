@@ -30,7 +30,7 @@ export function LiveTab({ store }: { store: Store }) {
     refetchInterval: 30_000,
   })
   const s = stats.data
-  const hours = (s?.hourly ?? []).map(h => ({ ...h, label: hourLabel(h.hour_start_unix) }))
+  const hours = s?.hourly ?? []
   const byStatus = (sites.data ?? []).reduce<Record<string, number>>(
     (acc, x) => ({ ...acc, [x.status]: (acc[x.status] ?? 0) + 1 }), {})
   const tiles = [
@@ -45,7 +45,11 @@ export function LiveTab({ store }: { store: Store }) {
       <p className="max-w-2xl text-sm text-slate-400">
         What happened in this store in the last 24 hours. The page refreshes every 30 seconds.
       </p>
-      {stats.isError && <p role="alert" className="text-sm text-amber-300">{errorMessage(stats.error)}</p>}
+      {(stats.isError || sites.isError) && (
+        <p role="alert" className="text-sm text-amber-300">
+          {errorMessage(stats.error ?? sites.error)} Figures shown may be out of date.
+        </p>
+      )}
 
       <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {tiles.map(c => (
@@ -66,9 +70,9 @@ export function LiveTab({ store }: { store: Store }) {
             <div className="mt-2 h-28" aria-hidden>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={hours} margin={{ top: 4, right: 0, bottom: 0, left: 0 }} barCategoryGap={2}>
-                  <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#8b93a1' }} tickLine={false} axisLine={false} interval={5} />
+                  <XAxis dataKey="hour_start_unix" tickFormatter={hourLabel} tick={{ fontSize: 10, fill: '#8b93a1' }} tickLine={false} axisLine={false} interval={5} />
                   <YAxis allowDecimals={false} width={28} tick={{ fontSize: 10, fill: '#8b93a1' }} tickLine={false} axisLine={false} />
-                  <Tooltip cursor={{ fill: 'rgba(127,127,127,0.15)' }} contentStyle={{ background: '#fff', color: '#111', fontSize: 12, borderRadius: 8 }} />
+                  <Tooltip labelFormatter={hourLabel} cursor={{ fill: 'rgba(127,127,127,0.15)' }} contentStyle={{ background: '#fff', color: '#111', fontSize: 12, borderRadius: 8 }} />
                   <Bar dataKey={c.key} name={c.label} fill={BAR} radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
@@ -87,7 +91,7 @@ export function LiveTab({ store }: { store: Store }) {
             <tbody>
               {hours.map(h => (
                 <tr key={h.hour_start_unix} className="border-t border-white/10">
-                  <td className="py-1 pr-3">{h.label}</td>
+                  <td className="py-1 pr-3">{hourLabel(h.hour_start_unix)}</td>
                   {CHARTS.map(c => <td key={c.key} className="py-1 pr-3">{h[c.key]}</td>)}
                 </tr>
               ))}
