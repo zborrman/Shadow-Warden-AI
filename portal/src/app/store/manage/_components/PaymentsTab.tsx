@@ -147,6 +147,11 @@ export function PaymentsTab({ store }: { store: Store }) {
               <option value="payplus">PayPlus Payment Pages (Israel &amp; Global)</option>
             </select>
           </label>
+          <p className="text-xs text-slate-400">
+            {provider === 'stripe'
+              ? 'Supports Cards, Apple Pay, Google Pay, Link, Klarna, and PayPal (EU/UK) via your Stripe Dashboard settings'
+              : 'Supports Cards, Bit, Apple Pay, Google Pay, and PayPal via your PayPlus terminal settings'}
+          </p>
           <label className="flex items-center gap-2 text-sm text-slate-200">
             <input type="checkbox" checked={sandbox} onChange={e => setSandbox(e.target.checked)} />
             Sandbox / Test mode

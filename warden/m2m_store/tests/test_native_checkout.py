@@ -160,6 +160,19 @@ def test_the_server_prices_the_order_and_guards_stock(portal, store_client, psp)
     assert row["state"] == "OPEN" and order["status_token"] not in json.dumps(row)
 
 
+def test_stripe_picks_the_methods_and_gets_one_currency(portal, store_client, psp):
+    """Wallets and PayPal come from the seller's Dashboard: naming methods would switch them off."""
+    sid, pid = _store(portal, store_client)
+    r = store_client.post(f"{API}/stores/{sid}/shipping-zones", json={
+        "name": "US", "countries": ["US"], "currency": "USD", "rate_minor": 550})
+    assert r.status_code == 201, r.text
+    assert _buy(store_client, pid).status_code == 201
+    form = psp.calls[-1]["data"]
+    assert not [k for k in form if "payment_method" in k]
+    currencies = [v for k, v in form.items() if k.endswith("[currency]")]
+    assert currencies == ["usd", "usd"]  # the line item and the shipping rate
+
+
 def test_payplus_gets_decimal_totals_and_shipping(portal, store_client, psp):
     sid, pid = _store(portal, store_client, "payplus")
     r = store_client.post(f"{API}/stores/{sid}/shipping-zones", json={
