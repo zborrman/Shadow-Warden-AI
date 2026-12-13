@@ -77,8 +77,8 @@ def test_deleting_a_category_lifts_children_and_leaves_no_pointer(portal, store_
     assert store_client.delete(f"{API}/categories/{mid}").status_code == 204
     node = _tree(portal, sid)[0]
     assert [c["id"] for c in node["children"]] == [leaf]
-    assert node["total_product_count"] == 0
-    assert categories.links(sid) == []
+    assert node["total_product_count"] == 1
+    assert [(x["product_id"], x["category_id"]) for x in categories.links(sid)] == [(pid, top)]
 
 
 def test_smart_hybrid_pins_exclusions_and_hidden_branches(portal, store_client):
@@ -239,3 +239,29 @@ def test_bulk_writes_pass_the_same_guards_as_single_ones(portal, store_client):
     moved = f"/portal/stores/{other.json()['id']}/catalog/bulk"
     assert portal.post(moved, headers=_as(), json={"action": "delete", "product_ids": [pid]}).status_code == 404
     assert _count(sid) == 1
+
+
+def test_delete_moves_links_up_even_when_the_parent_already_has_them(portal, store_client):
+    sid, pid = _open_store(store_client)
+    assert _import(portal, sid, "sku,name,price_usd\nB-2,Bracket,1.00\nC-3,Clamp,1.00\n").json()["created"] == 2
+    other, third = [p.id for p in categories.live_products(sid, "tenant-a") if p.id != pid]
+    top = _cat(store_client, sid, "top")
+    low = _cat(store_client, sid, "low", top)
+    assert _members(portal, sid, top, "pin", pid).status_code == 200
+    assert _members(portal, sid, low, "assign", pid, other).status_code == 200
+    assert _members(portal, sid, low, "exclude", third).status_code == 200
+    assert store_client.delete(f"{API}/categories/{low}").status_code == 204
+    left = {(x["product_id"], x["category_id"]): x["pinned_rank"] for x in categories.links(sid)}
+    assert set(left) == {(pid, top), (other, top)} and left[(pid, top)] is not None
+
+
+def test_the_public_feed_keeps_category_id_for_the_current_portal(portal, store_client):
+    sid, pid = _open_store(store_client)
+    cid = _cat(store_client, sid, "own")
+    assert portal.post(f"/portal/stores/{sid}/catalog/bulk", headers=_as(), json={
+        "action": "assign_category", "product_ids": [pid], "category_id": cid}).status_code == 200
+    product = get_inventory().get_product(pid)
+    product.category_id = cid
+    get_inventory().add_product(product, tenant_id="tenant-a")
+    feed = store_client.get(f"{API}/storefront/shop-a/catalog/ucp").json()
+    assert feed["products"][0]["category_id"] == cid and feed["categories"][0]["id"] == cid

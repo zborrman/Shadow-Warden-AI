@@ -398,6 +398,15 @@ def delete_category(category_id: str, tenant_id: str) -> None:
             raise StoreNotFoundError("category")
         con.execute("UPDATE m2m_categories SET parent_id=? WHERE parent_id=? AND store_id=?",
                     (row["parent_id"], category_id, row["store_id"]))
+        # Assigned and pinned products move up too. A link the parent already has wins (OR IGNORE);
+        # exclusions stay behind: they were about this category only.
+        if row["parent_id"]:
+            con.execute(
+                "INSERT OR IGNORE INTO m2m_product_category_links"
+                "(store_id, product_id, category_id, pinned_rank, is_excluded)"
+                " SELECT store_id, product_id, ?, pinned_rank, 0 FROM m2m_product_category_links"
+                " WHERE category_id=? AND store_id=? AND is_excluded=0",
+                (row["parent_id"], category_id, row["store_id"]))
         con.execute("DELETE FROM m2m_product_category_links WHERE category_id=? AND store_id=?",
                     (category_id, row["store_id"]))
         con.execute(
