@@ -39,7 +39,7 @@ from warden.observability import Reason, record_failopen
 
 from . import agentic_profile as agentic
 from . import connected_sites as csites
-from . import media
+from . import media, variants
 from .inventory import _conn, _db_lock, _now_iso, get_inventory
 from .models import MINOR_DIGITS
 from .storefront import StoreNotFoundError, get_prices, get_store, get_translations
@@ -252,17 +252,58 @@ def _money(amount_minor: int, currency: str) -> str:
     return f"{Decimal(amount_minor) / (10 ** digits):.{digits}f}"
 
 
+def _native_item(store: dict[str, Any], p: Any, prof: agentic.ProfileIn, images: list[dict[str, Any]],
+                 options: list[dict[str, Any]], score: int) -> dict[str, Any] | None:
+    """One product as a feed item, or None when it has no price to publish."""
+    prices = {x["currency"]: x["amount_minor"] for x in get_prices(p.id)}
+    cur = store["default_currency"] if store["default_currency"] in prices else "USD"
+    if cur not in prices:
+        return None
+    swapped = (not p.name.isascii()) and bool(prof.english_title.strip())
+    title = prof.english_title.strip() if swapped else p.name
+    summary = (prof.english_summary if swapped and prof.english_summary.strip()
+               else prof.plain_description or p.description)
+    localized = {loc: t["name"] for loc, t in get_translations(p.id).items() if t["name"]}
+    if swapped:
+        localized["original"] = p.name
+    gtin = p.gtin or (prof.identifier_value if prof.identifier_type == "GTIN" else "")
+    return {
+        "id": p.id, "source_type": "native", "seller_domain": urlsplit(origin()).hostname or "",
+        "title": plain(title, 200), "localized_titles": localized,
+        "description": plain(summary, 2000),
+        "url": f"{origin()}/s/{store['slug']}/p/{p.id}/",
+        "image_link": origin() + media.public_image_url(store["slug"], images[0]["id"]) if images else "",
+        "price": {"amount": _money(prices[cur], cur), "currency": cur},
+        "availability": "in_stock" if p.available > 0 else "out_of_stock", "brand": prof.brand_name,
+        "identifier_type": prof.identifier_type, "identifier_value": prof.identifier_value,
+        "gtin": gtin, "sku": p.sku, "technical_attributes": dict(prof.technical_attributes),
+        "use_cases": list(prof.use_cases), "not_suitable_for": list(prof.not_suitable_for),
+        "question_and_answer": [{"question": f.question, "answer": f.answer} for f in prof.faq_pairs],
+        "return_policy_url": prof.return_policy_url, "score": score,
+        "checkout": False, "stock_qty": p.available,
+        "variants": [v for v in options if v["is_active"]],
+    }
+
+
+def _in_stock(p: Any, options: list[dict[str, Any]]) -> bool:
+    active = [v for v in options if v["is_active"]]
+    return any(v["stock_qty"] > 0 for v in active) if active else p.available > 0
+
+
 def _native(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     """(eligible native items, count of live products that are not eligible)."""
     profiles = _profiles(store["id"], store["tenant_id"])
     live = [p for p in get_inventory().list_products(active_only=True)
             if p.store_id == store["id"] and not p.deleted_at]
+    options = variants.by_parent(store["id"], store["tenant_id"])
     items: list[dict[str, Any]] = []
     from .documents import registry as doc_registry  # late: it imports this module
     store_return_url = doc_registry.feed_return_policy_url(store["id"])  # once per store, not per product
     for p in live:
         prof = profiles.get(p.id)
-        if prof is None or p.available <= 0:
+        mine = options.get(p.id, [])
+        # "INCLUDED" never skips the readiness gate; only "EXCLUDED" changes the outcome.
+        if prof is None or p.feed_visibility == "EXCLUDED" or not _in_stock(p, mine):
             continue
         images = media.list_images(p.id)
         if not images:
@@ -271,35 +312,93 @@ def _native(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
         ev = agentic.evaluate(p.name, p.description, prof, len(images))
         if ev["tier"] != "READY" or ev["readiness_score"] < agentic.THRESHOLD:
             continue
-        prices = {x["currency"]: x["amount_minor"] for x in get_prices(p.id)}
-        cur = store["default_currency"] if store["default_currency"] in prices else "USD"
-        if cur not in prices:
-            continue
-        swapped = (not p.name.isascii()) and bool(prof.english_title.strip())
-        title = prof.english_title.strip() if swapped else p.name
-        summary = (prof.english_summary if swapped and prof.english_summary.strip()
-                   else prof.plain_description or p.description)
-        localized = {loc: t["name"] for loc, t in get_translations(p.id).items() if t["name"]}
-        if swapped:
-            localized["original"] = p.name
-        gtin = p.gtin or (prof.identifier_value if prof.identifier_type == "GTIN" else "")
-        items.append({
-            "id": p.id, "source_type": "native", "seller_domain": urlsplit(origin()).hostname or "",
-            "title": plain(title, 200), "localized_titles": localized,
-            "description": plain(summary, 2000),
-            "url": f"{origin()}/s/{store['slug']}/p/{p.id}/",
-            "image_link": origin() + media.public_image_url(store["slug"], images[0]["id"]),
-            "price": {"amount": _money(prices[cur], cur), "currency": cur},
-            "availability": "in_stock", "brand": prof.brand_name,
-            "identifier_type": prof.identifier_type, "identifier_value": prof.identifier_value,
-            "gtin": gtin, "technical_attributes": dict(prof.technical_attributes),
-            "use_cases": list(prof.use_cases), "not_suitable_for": list(prof.not_suitable_for),
-            "question_and_answer": [{"question": f.question, "answer": f.answer} for f in prof.faq_pairs],
-            "return_policy_url": prof.return_policy_url, "score": ev["readiness_score"],
-            "checkout": False, "stock_qty": p.available,
-        })
+        item = _native_item(store, p, prof, images, mine, ev["readiness_score"])
+        if item is not None:
+            items.append(item)
     items.sort(key=lambda i: (-i["score"], i["id"]))
     return items, len(live) - len(items)
+
+
+def expand_variants(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per active variant, grouped by the parent id. Only the published feeds use this:
+    the sales agent and checkout work on parent products."""
+    out: list[dict[str, Any]] = []
+    for i in items:
+        if not i.get("variants"):
+            out.append(i)
+            continue
+        for v in i["variants"]:
+            out.append(i | {
+                "id": v["id"], "item_group_id": i["id"], "localized_titles": {},
+                "title": plain(f"{i['title']} - {v['option_summary']}", 200),
+                "price": {"amount": _money(v["price_minor"], v["currency"]), "currency": v["currency"]},
+                "availability": "in_stock" if v["stock_qty"] > 0 else "out_of_stock",
+                "gtin": v["gtin"], "sku": v["sku"], "stock_qty": v["stock_qty"],
+                "identifier_type": "GTIN" if v["gtin"] else "SKU" if v["sku"] else "NONE",
+                "identifier_value": v["gtin"] or v["sku"],
+                "technical_attributes": i["technical_attributes"] | {
+                    plain(k, 40): plain(val, 80) for k, val in v["attributes"].items()},
+            })
+    return out[:MAX_ITEMS]
+
+
+def studio_rows(store_id: str, tenant_id: str, products: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The extra columns of the seller's product list, keyed by product id."""
+    profiles = _profiles(store_id, tenant_id)
+    options = variants.by_parent(store_id, tenant_id)
+    from .documents import registry as doc_registry
+    store_return_url = doc_registry.feed_return_policy_url(store_id)
+    slug = get_store(store_id, tenant_id)["slug"]
+    out: dict[str, dict[str, Any]] = {}
+    for row in products:
+        p = get_inventory().get_product(row["id"])
+        prof = profiles.get(row["id"]) or agentic.ProfileIn()
+        images = media.list_images(row["id"])
+        mine = options.get(row["id"], [])
+        ev = agentic.evaluate(p.name, p.description,
+                              agentic.with_store_return_policy(prof, store_id, store_return_url), len(images))
+        out[row["id"]] = {
+            "ai_score": ev["readiness_score"],
+            "ai_eligible": (row["id"] in profiles and p.active and p.feed_visibility != "EXCLUDED"
+                            and bool(images) and _in_stock(p, mine) and ev["tier"] == "READY"
+                            and ev["readiness_score"] >= agentic.THRESHOLD),
+            "identifier_type": "GTIN" if p.gtin else prof.identifier_type,
+            "identifier_value": p.gtin or prof.identifier_value,
+            "variants_count": len(mine),
+            "primary_image_url": media.public_image_url(slug, images[0]["id"]) if images else "",
+        }
+    return out
+
+
+def preview(store_id: str, product_id: str, tenant_id: str) -> dict[str, Any]:
+    """What this product looks like in the feeds, built by the feed renderers, with what keeps it out."""
+    p = variants.owned(store_id, product_id, tenant_id)
+    store = get_store(store_id, tenant_id)
+    from .documents import registry as doc_registry
+    store_return_url = doc_registry.feed_return_policy_url(store_id)
+    saved = _profiles(store_id, tenant_id).get(product_id)
+    prof = agentic.with_store_return_policy(saved or agentic.ProfileIn(), store_id, store_return_url)
+    images = media.list_images(product_id)
+    mine = variants.by_parent(store_id, tenant_id).get(product_id, [])
+    ev = agentic.evaluate(p.name, p.description, prof, len(images))
+    item = _native_item(store, p, prof, images, mine, ev["readiness_score"])
+    rows = expand_variants([item]) if item else []
+    warnings = list(ev["missing_requirements"])
+    checks = (
+        (saved is None, "Save the product profile: a product without one is not published."),
+        (item is None, "Set a price in the store currency or in USD."),
+        (not p.active, "The product is hidden."),
+        (p.feed_visibility == "EXCLUDED", "Feed visibility is set to Excluded."),
+        (not _in_stock(p, mine), "Out of stock."),
+        (ev["readiness_score"] < agentic.THRESHOLD, f"The readiness score is below {agentic.THRESHOLD}."),
+        (not (store["active"] and is_enabled(store_id)), "The store's AI feeds are not public."),
+    )
+    warnings += [text for failed, text in checks if failed]
+    published = not any(failed for failed, _ in checks) and ev["tier"] == "READY"
+    return {"published": published, "score": ev["readiness_score"], "tier": ev["tier"], "warnings": warnings,
+            "openai_items": _render_openai(store, rows)["items"],
+            "ucp_items": _render_catalog(store, rows)["items"],
+            "store_hosted_return_policy_url": store_return_url or ""}
 
 
 def _external(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
@@ -390,7 +489,8 @@ def _render_profile(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[
 def _catalog_item(i: dict[str, Any]) -> dict[str, Any]:
     keep = ("id", "source_type", "seller_domain", "title", "localized_titles", "description", "url",
             "image_link", "price", "availability", "brand", "identifier_type", "identifier_value",
-            "technical_attributes", "use_cases", "not_suitable_for", "question_and_answer")
+            "technical_attributes", "use_cases", "not_suitable_for", "question_and_answer",
+            "item_group_id", "sku")
     return {k: i[k] for k in keep if k in i}
 
 
@@ -407,12 +507,13 @@ def _render_openai(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[s
         row: dict[str, Any] = {
             "item_id": i["id"], "id": i["id"], "title": i["title"],
             "description": plain(i["description"], 2000), "url": i["url"], "image_link": i["image_link"],
-            "price": f"{i['price']['amount']} {i['price']['currency']}", "availability": "in_stock",
+            "price": f"{i['price']['amount']} {i['price']['currency']}", "availability": i["availability"],
             "brand": i["brand"], "is_eligible_search": True, "enable_search": True,
             "is_eligible_checkout": i["checkout"], "enable_checkout": i["checkout"],
         }
-        if i["gtin"]:
-            row["gtin"] = i["gtin"]
+        for key in ("gtin", "sku", "item_group_id"):
+            if i.get(key):
+                row[key] = i[key]
         if i["return_policy_url"]:
             row["return_policy_url"] = i["return_policy_url"]
         out.append(row)
@@ -469,7 +570,8 @@ def render(slug: str, kind: str) -> dict[str, Any]:
         body, ctype = payload, "text/plain; charset=utf-8"
     else:
         payload = {"ucp-profile": _render_profile, "ucp-catalog": _render_catalog,
-                   "openai-products": _render_openai}[kind](store, items)
+                   "openai-products": _render_openai}[kind](
+            store, items if kind == "ucp-profile" else expand_variants(items))
         body, ctype = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=1), "application/json"
     entry = {"body": body, "content_type": ctype, "etag": _etag(payload), "built_at": _now_iso()}
     _cache_put(slug, kind, entry)

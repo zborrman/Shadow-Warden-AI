@@ -81,6 +81,7 @@ from warden.m2m_store import (
     store_quota,
     telemetry,
     tm_search,
+    variants,
 )
 from warden.m2m_store import connected_sites as csites
 from warden.m2m_store import customers as cust
@@ -192,7 +193,9 @@ AdminDep = Depends(_require_admin)
 
 # Fields only the owner may see. The catalog is shared across sellers; the
 # seller's tenant id is not part of what a buyer is shown.
-_PRIVATE = {"tenant_id"}
+# Task 19A settings are the seller's: kept from other tenants' views.
+_STUDIO_FIELDS = ("sku", "compare_at_minor", "weight_grams", "low_stock_threshold", "feed_visibility")
+_PRIVATE = {"tenant_id", *_STUDIO_FIELDS}
 # A seller can read an order for its product; the buyer's payment token is
 # not part of that.
 _ORDER_PRIVATE = {"payment_token"}
@@ -308,13 +311,18 @@ async def add_product(product: Product, auth: AuthResult = OwnerDep):
     """
     # `metadata` is returned to other tenants' buying agents by /catalog just like
     # the named fields, so an unscreened dict was a way around this screen.
-    _screen(product.name, product.description, product.category, product.unit,
+    _screen(product.name, product.description, product.category, product.unit, product.sku,
             *_strings_in(product.metadata), *product.gpsr.values())
     product.deleted_at = ""
     if product.id:
         existing = get_inventory().get_product(product.id)
         if existing is not None and existing.deleted_at:
             raise HTTPException(status_code=409, detail="Product was deleted")
+        if existing is not None and existing.tenant_id == auth.tenant_id:
+            # A form that does not know a newer setting must not reset it.
+            for name in _STUDIO_FIELDS:
+                if name not in product.model_fields_set:
+                    setattr(product, name, getattr(existing, name))
     with _store_errors():
         sf.check_placement(auth.tenant_id, product.store_id, product.category_id)
     # One GTIN names one product: a second live product with it is a typing slip.
@@ -556,6 +564,7 @@ async def delete_store(store_id: str, auth: AuthResult = OwnerDep):
         with _store_errors():
             sf.delete_store(store_id, auth.tenant_id)
             native_checkout.wipe_store(store_id)  # a deleted store keeps no payment keys
+            variants.wipe_store(store_id)
     finally:
         await asyncio.to_thread(ai_feeds.invalidate_store, store_id)
 
@@ -613,7 +622,9 @@ async def list_store_products(store_id: str, auth: AuthResult = OwnerDep):
     with _store_errors():
         products = sf.list_store_products(store_id, auth.tenant_id)
     scores = agentic.summaries(store_id, auth.tenant_id)
-    return [p | {"images": media.list_images(p["id"]), "agentic": scores.get(p["id"])} for p in products]
+    extra = ai_feeds.studio_rows(store_id, auth.tenant_id, products)
+    return [p | {"images": media.list_images(p["id"]), "agentic": scores.get(p["id"])} | extra[p["id"]]
+            for p in products]
 
 
 async def _read_capped(request: Request, limit: int) -> bytes:

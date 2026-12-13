@@ -19,6 +19,7 @@ from .test_sales_agent import SESSION
 
 TASK14_TABLES = ("m2m_store_settings", "m2m_store_policy_documents", "m2m_store_private_documents")
 TASK18_TABLES = ("store_payment_configs", "checkout_sessions", "checkout_webhook_events")
+TASK19_TABLES = ("m2m_product_variants",)
 TASK13_COLUMNS = (("m2m_connected_items", ("price_amount", "currency", "in_stock")),
                   ("m2m_connected_sites", ("default_currency", "currency_confirmed")))
 
@@ -37,12 +38,12 @@ def _make_cold() -> None:
     close_cached_connections()
     # open_persistent_db applies the schema on open; the tables are dropped after, so the file ends cold.
     con = open_persistent_db("m2m_store", _get_db_path())
-    for table in TASK14_TABLES + TASK18_TABLES:
+    for table in TASK14_TABLES + TASK18_TABLES + TASK19_TABLES:
         con.execute(f"DROP TABLE IF EXISTS {table}")
     for table, cols in TASK13_COLUMNS:
         for col in cols:
             con.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
-    con.execute("DELETE FROM _warden_ddl_applied WHERE module IN ('store_documents','native_checkout')")
+    con.execute("DELETE FROM _warden_ddl_applied WHERE module IN ('store_documents','native_checkout','product_variants')")
     con.commit()
     con.close()
     ddl_registry.reset_memo()
@@ -65,7 +66,7 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     _item(site, sid)
     _make_cold()
     assert "default_currency" not in _columns("m2m_connected_sites")
-    assert not set(TASK14_TABLES + TASK18_TABLES) & set(_tables())
+    assert not set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES) & set(_tables())
 
     for kind in ("ucp-profile", "ucp-catalog", "openai-products", "llms-txt"):
         assert _get(client, "shop-a", kind).status_code == 200, kind
@@ -77,7 +78,7 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     assert client.get(f"{API}/stores/{sid}/connected-sites").status_code == 200
 
     # The first connection recreated what was missing; nothing is left half-migrated.
-    assert set(TASK14_TABLES + TASK18_TABLES) <= set(_tables())
+    assert set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES) <= set(_tables())
     for table, cols in TASK13_COLUMNS:
         assert set(cols) <= _columns(table)
 

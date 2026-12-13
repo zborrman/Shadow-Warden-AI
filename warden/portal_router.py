@@ -54,12 +54,12 @@ from warden.config import settings
 from warden.db.connection import get_db
 from warden.db.sql_safety import safe_set_clause
 from warden.limiter import limiter as _limiter
-from warden.m2m_store import ai_feeds, native_checkout, slack_optin, store_quota
+from warden.m2m_store import ai_feeds, native_checkout, plans, slack_optin, store_quota, variants
 from warden.m2m_store import order_requests as orq
 from warden.m2m_store import scoped_keys_and_billing as scoped
 from warden.m2m_store import slack_connect as slack
 from warden.m2m_store.closure import export_tenant, purge_tenant
-from warden.m2m_store.storefront import StoreNotFoundError
+from warden.m2m_store.storefront import StoreInvalidError, StoreNotFoundError
 from warden.observability import Reason, record_failopen
 from warden.secret_keys import InsecureKeyError
 
@@ -1754,3 +1754,74 @@ async def delete_payment_config(store_id: str, request: Request,
 @router.get("/stores/{store_id}/paid-orders")
 async def list_paid_orders(store_id: str, me: _PortalUser = Depends(require_portal_user)):
     return {"orders": await _checkout(me, native_checkout.paid_orders, store_id, me.tenant_id)}
+
+
+# ── Product studio: variants, identifier, duplicate, feed preview (Task 19A) ──
+
+async def _studio(me: _PortalUser, store_id: str, fn, *args, changes: bool = False):
+    if me.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Store changes need an owner or admin.")
+    try:
+        store_quota.enforce("product-studio", me.tenant_id, "-", ((60, 120),))
+    except store_quota.StoreQuotaError as exc:
+        raise HTTPException(status_code=429, detail="Too many requests. Try again shortly.",
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
+    try:
+        result = await asyncio.to_thread(fn, *args)
+    except StoreNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Not found.") from exc
+    except variants.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StoreInvalidError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except plans.PlanLimitError as exc:
+        raise HTTPException(status_code=403, detail="Your plan's product limit is reached.") from exc
+    if changes:
+        await asyncio.to_thread(ai_feeds.invalidate_store, store_id)
+    return result
+
+
+_VARIANTS = "/stores/{store_id}/products/{product_id}/variants"
+
+
+@router.get(_VARIANTS)
+async def list_product_variants(store_id: str, product_id: str, me: _PortalUser = Depends(require_portal_user)):
+    return {"variants": await _studio(me, store_id, variants.list_variants, store_id, product_id, me.tenant_id)}
+
+
+@router.post(_VARIANTS, status_code=201)
+async def create_product_variant(store_id: str, product_id: str, body: variants.VariantIn,
+                                 me: _PortalUser = Depends(require_portal_user)):
+    return await _studio(me, store_id, variants.create_variant, store_id, product_id, me.tenant_id, body,
+                         changes=True)
+
+
+@router.patch(_VARIANTS + "/{variant_id}")
+async def update_product_variant(store_id: str, product_id: str, variant_id: str, body: variants.VariantPatch,
+                                 me: _PortalUser = Depends(require_portal_user)):
+    return await _studio(me, store_id, variants.update_variant, store_id, product_id, me.tenant_id, variant_id,
+                         body, changes=True)
+
+
+@router.delete(_VARIANTS + "/{variant_id}", status_code=204)
+async def delete_product_variant(store_id: str, product_id: str, variant_id: str,
+                                 me: _PortalUser = Depends(require_portal_user)):
+    await _studio(me, store_id, variants.delete_variant, store_id, product_id, me.tenant_id, variant_id,
+                  changes=True)
+
+
+@router.post("/stores/{store_id}/products/{product_id}/duplicate", status_code=201)
+async def duplicate_product(store_id: str, product_id: str, me: _PortalUser = Depends(require_portal_user)):
+    return await _studio(me, store_id, variants.duplicate, store_id, product_id, me.tenant_id)
+
+
+@router.patch("/stores/{store_id}/products/{product_id}/identifier")
+async def set_product_identifier(store_id: str, product_id: str, body: variants.IdentifierIn,
+                                 me: _PortalUser = Depends(require_portal_user)):
+    return await _studio(me, store_id, variants.set_identifier, store_id, product_id, me.tenant_id, body,
+                         changes=True)
+
+
+@router.get("/stores/{store_id}/products/{product_id}/ai-preview")
+async def product_ai_preview(store_id: str, product_id: str, me: _PortalUser = Depends(require_portal_user)):
+    return await _studio(me, store_id, ai_feeds.preview, store_id, product_id, me.tenant_id)

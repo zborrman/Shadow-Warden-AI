@@ -91,6 +91,14 @@ PayPlus; the PayPlus callback field names are unverified (the parser fails close
 for 3 days with the keys they were opened with (sealed copy on the session row). No stock hold
 at session creation: a sale of stock already gone is flagged `oversold`.
 
+**Task 19A product studio exemption (owner, 2026-12-13).** Product variants, inline identifier
+edit, duplicate, AI feed preview and a GS1 Digital Link label, inside `warden/m2m_store/`, the
+existing portal and store routers and the existing screens; no new router prefix, frontend or
+outside integration. Variants are feed rows of their parent (`item_group_id`): checkout, order
+requests and stock reservation still work on the parent product, so a variant cannot be ordered
+on its own and no copy may say it can. A check digit that matches does not mean the number was
+licensed to the seller. Categories 2.0 (19B) is not covered.
+
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
 "Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
 It brings one new outside integration, the USPTO **TSDR** status API, read-only,
