@@ -337,3 +337,12 @@ def test_revoking_has_its_own_budget(client):
     assert client.delete(f"/portal/keys/{ids[0]}", headers=head).status_code == 204
     codes = [client.delete(f"/portal/keys/{i}", headers=head).status_code for i in ids[1:]]
     assert codes == [204] * 19                                  # 20 revokes in all, under 30
+
+
+def test_a_catalog_key_gets_no_order_counts_from_the_summary(client):
+    tenant = _tenant()
+    url = f"/m2m-store/stores/{_store(client, tenant)}/agent-sales/summary"
+    read = client.get(url, headers=_key(tenant, scopes=["catalog:read"]))
+    assert read.status_code == 200, read.text
+    assert not {"order_requests_24h", "orders_waiting"} & set(read.json())
+    assert client.get(url, headers=_session(tenant)).json()["orders_waiting"] == 0
