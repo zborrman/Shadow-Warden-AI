@@ -72,6 +72,12 @@ opted-in requests, exported with it, and named in the Slack alert with its corpo
 class; the local part and the order note never go to Slack. The invite is the seller's one
 click, `external_limited`.
 
+**Seller Live screen exemption (owner, 2026-12-13).** One screen, "Live", in the existing
+portal store editor: the seller's own store over the last 24 hours, from rows already kept
+(agent events, attribution, order requests, connected sites). It extends the existing
+`GET /m2m-store/stores/{id}/agent-sales/summary`; no new route, table or integration, and the
+gateway never queries Prometheus or Grafana for a seller. Nothing else is exempted by it.
+
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
 "Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
 It brings one new outside integration, the USPTO **TSDR** status API, read-only,

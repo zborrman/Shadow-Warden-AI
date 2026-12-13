@@ -559,6 +559,19 @@ def summary(store_id: str, tenant_id: str) -> dict[str, int]:
             "mcp_calls_24h": by.get("mcp", 0)}
 
 
+def hourly(store_id: str, tenant_id: str, since: int) -> dict[int, dict[str, int]]:
+    """Event counts per epoch hour and kind, from ``since`` (seconds) on."""
+    with _db_lock, _conn() as con:
+        rows = con.execute(
+            "SELECT ts / 3600 AS hour, kind, COUNT(*) AS n FROM m2m_agent_events"
+            " WHERE tenant_id=? AND store_id=? AND ts>=? GROUP BY hour, kind",
+            (tenant_id, store_id, since)).fetchall()
+    out: dict[int, dict[str, int]] = {}
+    for r in rows:
+        out.setdefault(int(r["hour"]), {})[r["kind"]] = int(r["n"])
+    return out
+
+
 def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
     return {"agent_sales_24h": summary(store_id, tenant_id)}
 

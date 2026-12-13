@@ -473,7 +473,19 @@ export interface AiFeedsStatus {
 }
 
 /** Task 12: the public sales agent. Counters only; no buyer text is kept. */
+export interface AgentSalesHour {
+  hour_start_unix: number
+  search: number
+  handoff: number
+  native_quote: number
+  mcp: number
+  conversions: number
+}
+
 export interface AgentSalesSummary {
+  order_requests_24h: number
+  orders_waiting: number
+  hourly: AgentSalesHour[]
   active_sessions_24h: number
   searches_24h: number
   handoffs_generated_24h: number

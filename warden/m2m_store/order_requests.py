@@ -27,7 +27,7 @@ import hmac
 import json
 import secrets
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -381,6 +381,18 @@ def _row_for_buyer(slug: str, request_id: str, token: str) -> tuple[Any, dict[st
 def get_for_buyer(slug: str, request_id: str, token: str) -> dict[str, Any]:
     r, store = _row_for_buyer(slug, request_id, token)
     return _buyer_view(r, store["slug"])
+
+
+def live_counts(store_id: str, tenant_id: str) -> dict[str, int]:
+    """Counts only, so a polling screen never opens buyer contacts."""
+    since = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+    with _db_lock, _conn() as con:
+        r = con.execute(
+            "SELECT COUNT(CASE WHEN created_at >= ? THEN 1 END) AS recent,"
+            " COUNT(CASE WHEN status = 'PENDING_MERCHANT' THEN 1 END) AS waiting"
+            " FROM m2m_order_requests WHERE store_id=? AND seller_tenant_id=?",
+            (since, store_id, tenant_id)).fetchone()
+    return {"order_requests_24h": int(r["recent"]), "orders_waiting": int(r["waiting"])}
 
 
 def list_for_seller(store_id: str, tenant_id: str, status: str = "") -> list[dict[str, Any]]:

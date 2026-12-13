@@ -280,6 +280,18 @@ def test_contact_details_are_sealed_and_never_shown_to_the_link_holder(client, t
     assert "contact" not in seen.json() and "ada@example.org" not in seen.text
 
 
+def test_the_live_counts_see_only_the_sellers_own_requests(client):
+    from warden.m2m_store import order_requests as orq
+
+    sid, pids, h = _shop(client)
+    assert _request(client, pids).status_code == 201
+    tenant = client.get(f"{API}/stores/{sid}/order-requests", headers=h)
+    assert tenant.status_code == 200
+    s = client.get(f"{API}/stores/{sid}/agent-sales/summary", headers=h).json()
+    assert s["order_requests_24h"] == 1 and s["orders_waiting"] == 1
+    assert orq.live_counts(sid, "someone-else") == {"order_requests_24h": 0, "orders_waiting": 0}
+
+
 def test_a_wrong_or_missing_token_reads_as_no_request(client):
     _, pids, _ = _shop(client)
     v = _request(client, pids).json()

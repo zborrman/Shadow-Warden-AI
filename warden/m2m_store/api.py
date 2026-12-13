@@ -1913,7 +1913,16 @@ async def _attribution_confirm(request: Request, slug: str, store: dict[str, Any
 async def agent_sales_summary(store_id: str, auth: AuthResult = OwnerDep):
     def _go() -> dict[str, Any]:
         sf.get_store(store_id, auth.tenant_id)  # 404 for another tenant's store
-        return sales_agent.summary(store_id, auth.tenant_id) | attribution.summary(store_id, auth.tenant_id)
+        tenant = auth.tenant_id
+        last = int(time.time()) // 3600
+        since = (last - 23) * 3600
+        events = sales_agent.hourly(store_id, tenant, since)
+        conversions = attribution.hourly(store_id, tenant, since)
+        series = [{"hour_start_unix": h * 3600,
+                   **{k: events.get(h, {}).get(k, 0) for k in ("search", "handoff", "native_quote", "mcp")},
+                   "conversions": conversions.get(h, 0)} for h in range(last - 23, last + 1)]
+        return (sales_agent.summary(store_id, tenant) | attribution.summary(store_id, tenant)
+                | orq.live_counts(store_id, tenant) | {"hourly": series})
     with _store_errors():
         return await asyncio.to_thread(_go)
 
