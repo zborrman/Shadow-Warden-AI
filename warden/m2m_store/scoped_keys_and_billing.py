@@ -473,7 +473,8 @@ def authorize_store_request(request: Request, raw_key: str) -> str:
 
     route = f"{request.method} {_subpath(request)}"
     needed = ROUTE_SCOPES.get(route)
-    if needed is None or needed not in json.loads(row["scopes_json"]):
+    request.state.key_scopes = json.loads(row["scopes_json"])
+    if needed is None or needed not in request.state.key_scopes:
         raise HTTPException(status_code=403, detail="INSUFFICIENT_SCOPE")
     only = row["restricted_store_id"]
     if only and route not in _PREFLIGHT and request.path_params.get("store_id") != only:

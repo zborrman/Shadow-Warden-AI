@@ -1913,10 +1913,22 @@ async def _attribution_confirm(request: Request, slug: str, store: dict[str, Any
 
 
 @router.get("/stores/{store_id}/agent-sales/summary", response_model=dict)
-async def agent_sales_summary(store_id: str, auth: AuthResult = OwnerDep):
+async def agent_sales_summary(store_id: str, request: Request, auth: AuthResult = OwnerDep):
+    # Order counts follow the order list's scope: a read-only catalog key does not get them.
+    scopes = getattr(request.state, "key_scopes", None)  # None: a portal session or gateway key
+    orders = scopes is None or "store:write" in scopes
     def _go() -> dict[str, Any]:
         sf.get_store(store_id, auth.tenant_id)  # 404 for another tenant's store
-        return sales_agent.summary(store_id, auth.tenant_id) | attribution.summary(store_id, auth.tenant_id)
+        tenant = auth.tenant_id
+        last = int(time.time()) // 3600
+        since = (last - 24) * 3600  # the oldest, partial hour is inside the 24 h
+        events = sales_agent.hourly(store_id, tenant, since)
+        conversions = attribution.hourly(store_id, tenant, since)
+        series = [{"hour_start_unix": h * 3600,
+                   **{k: events.get(h, {}).get(k, 0) for k in ("search", "handoff", "native_quote", "mcp")},
+                   "conversions": conversions.get(h, 0)} for h in range(last - 24, last + 1)]
+        return (sales_agent.summary(store_id, tenant) | attribution.summary(store_id, tenant)
+                | (orq.live_counts(store_id, tenant) if orders else {}) | {"hourly": series})
     with _store_errors():
         return await asyncio.to_thread(_go)
 

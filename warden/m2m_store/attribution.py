@@ -198,6 +198,16 @@ def summary(store_id: str, tenant_id: str, source_id: str | None = None) -> dict
             "attributed_revenue_by_currency": revenue, "reported_by_client": True}
 
 
+def hourly(store_id: str, tenant_id: str, since: int) -> dict[int, int]:
+    """Confirmed conversions per epoch hour, from ``since`` (seconds) on."""
+    with _db_lock, _conn() as con:
+        rows = con.execute(
+            "SELECT hour, SUM(conversions) AS n FROM m2m_attribution"
+            " WHERE tenant_id=? AND store_id=? AND hour>=? GROUP BY hour",
+            (tenant_id, store_id, since // 3600)).fetchall()
+    return {int(r["hour"]): int(r["n"]) for r in rows}
+
+
 def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
     """The 24 h figures and every retained hourly bucket (the purge deletes them all)."""
     with _db_lock, _conn() as con:

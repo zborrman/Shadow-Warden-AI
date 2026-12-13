@@ -1,7 +1,7 @@
 'use client'
 import { useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
-import { CreditCard, ArrowLeft, Bot, FileText, FolderTree, Globe, Inbox, Package, Radio, Settings2, Truck, Users } from 'lucide-react'
+import { Activity, CreditCard, ArrowLeft, Bot, FileText, FolderTree, Globe, Inbox, Package, Radio, Settings2, Truck, Users } from 'lucide-react'
 import type { Store } from '@/lib/storeApi'
 import { SectionNav } from '@/components/ui/settings'
 import { ProductsTab } from './ProductsTab'
@@ -13,10 +13,11 @@ import { OrdersTab } from './OrdersTab'
 import { CustomersTab } from './CustomersTab'
 import { AiFeedsTab } from './AiFeedsTab'
 import { SalesAgentTab } from './SalesAgentTab'
+import { LiveTab } from './LiveTab'
 import { ConnectedSitesTab } from './ConnectedSitesTab'
 import { PaymentsTab } from './PaymentsTab'
 
-type TabId = 'products' | 'sites' | 'feeds' | 'agent' | 'categories' | 'orders' | 'customers' | 'payments' | 'shipping' | 'documents' | 'settings'
+type TabId = 'products' | 'sites' | 'feeds' | 'agent' | 'live' | 'categories' | 'orders' | 'customers' | 'payments' | 'shipping' | 'documents' | 'settings'
 
 const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.ElementType }[] }[] = [
   { group: 'Catalog', items: [
@@ -27,6 +28,7 @@ const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.El
     { id: 'agent', label: 'Sales Agent', icon: Bot },
   ] },
   { group: 'Sales', items: [
+    { id: 'live',      label: 'Live',      icon: Activity },
     { id: 'orders',    label: 'Orders',    icon: Inbox },
     { id: 'customers', label: 'Customers', icon: Users },
     { id: 'payments', label: 'Payments & Checkout', icon: CreditCard },
@@ -72,6 +74,7 @@ export function StoreEditor({ store, onBack }: { store: Store; onBack: () => voi
           {tab === 'sites'      && <ConnectedSitesTab store={store} />}
           {tab === 'feeds'      && <AiFeedsTab store={store} />}
           {tab === 'agent'      && <SalesAgentTab store={store} />}
+          {tab === 'live'       && <LiveTab store={store} />}
           {tab === 'shipping'   && <ShippingTab store={store} />}
           {tab === 'documents'  && <DocumentsTab store={store} />}
           {tab === 'settings'   && <SettingsTab store={store} onDeleted={onBack} />}
