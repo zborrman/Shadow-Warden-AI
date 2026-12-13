@@ -35,6 +35,7 @@ def test_gtin_lengths_leading_zeros_and_digital_link():
     assert gtin.digital_link("https://p.example/s/shop", code).endswith(f"/01/{code.zfill(14)}")
     with pytest.raises(gtin.GtinError):
         gtin.digital_link("https://p.example", "123")
+    assert gtin.digital_link("https://p.example", code, "a" * 40).endswith("?240=" + "a" * 32)
 
 
 def test_variants_appear_in_both_feeds_under_one_group(portal, store_client):
@@ -137,3 +138,18 @@ def test_the_cap_the_export_and_the_purge(portal, store_client, monkeypatch):
     assert '"option_summary"' in closure.dumps(closure.export_tenant("tenant-a"))
     closure.purge_tenant("tenant-a")
     assert variants.by_parent(sid, "tenant-a") == {}
+
+
+def test_a_variant_inherits_the_store_return_policy(portal, store_client, monkeypatch):
+    from warden.m2m_store.documents import registry
+
+    hosted = "https://portal.example.com/s/shop-a/policies/returns/"
+    monkeypatch.setattr(registry, "feed_return_policy_url", lambda _sid: hosted)
+    sid, pid = _open_store(store_client)
+    url = f"{API}/products/{pid}/agentic-profile"
+    profile = store_client.get(url).json()["profile"] | {"return_policy_url": ""}
+    assert store_client.put(url, json=profile).status_code == 200
+    _variant(portal, sid, pid)
+    view = portal.get(f"/portal/stores/{sid}/products/{pid}/ai-preview", headers=_as()).json()
+    assert view["store_hosted_return_policy_url"] == hosted
+    assert view["openai_items"][0]["return_policy_url"] == hosted
