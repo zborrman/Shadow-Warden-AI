@@ -17,9 +17,9 @@ import json
 import re
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from warden.db.ddl_registry import register
 
@@ -67,7 +67,7 @@ class ConflictError(ValueError):
 class VariantIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    option_summary: str = Field(min_length=1, max_length=120)
+    option_summary: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
     attributes: dict[str, str] = Field(default_factory=dict, max_length=10)
     sku: str = Field(default="", pattern=_SKU)
     gtin: str = Field(default="", max_length=20)
@@ -141,7 +141,7 @@ def _screen(*texts: str) -> None:
             raise sf.StoreInvalidError(str(exc)) from exc
 
 
-def _gtin_in_use(tenant_id: str, code: str, *, product_id: str = "", variant_id: str = "") -> bool:
+def gtin_in_use(tenant_id: str, code: str, *, product_id: str = "", variant_id: str = "") -> bool:
     """A live product, or a variant of one, already carries this GTIN."""
     if not code:
         return False
@@ -156,6 +156,18 @@ def _gtin_in_use(tenant_id: str, code: str, *, product_id: str = "", variant_id:
     return row is not None
 
 
+# "No live product and no live variant of this seller has the GTIN", inside the write itself.
+_GTIN_FREE = (
+    "(?='' OR (NOT EXISTS (SELECT 1 FROM m2m_products WHERE json_extract(data_json,'$.tenant_id')=?"
+    " AND json_extract(data_json,'$.gtin')=? AND COALESCE(json_extract(data_json,'$.deleted_at'),'')='')"
+    " AND NOT EXISTS (SELECT 1 FROM m2m_product_variants o JOIN m2m_products op ON op.id=o.parent_product_id"
+    " WHERE o.tenant_id=? AND o.gtin=? AND o.id<>? AND COALESCE(json_extract(op.data_json,'$.deleted_at'),'')='')))")
+
+
+def _gtin_args(tenant_id: str, code: str, variant_id: str = "") -> tuple[str, ...]:
+    return (code, tenant_id, code, tenant_id, code, variant_id)
+
+
 def _checked(body: VariantIn, tenant_id: str, variant_id: str = "") -> VariantIn:
     _screen(body.option_summary, body.sku, *body.attributes.keys(), *body.attributes.values())
     if any(len(k) > 40 or len(v) > 80 for k, v in body.attributes.items()):
@@ -164,7 +176,7 @@ def _checked(body: VariantIn, tenant_id: str, variant_id: str = "") -> VariantIn
         code = gtin_mod.normalize(body.gtin)
     except gtin_mod.GtinError as exc:
         raise sf.StoreInvalidError(str(exc)) from exc
-    if _gtin_in_use(tenant_id, code, variant_id=variant_id):
+    if gtin_in_use(tenant_id, code, variant_id=variant_id):
         raise ConflictError("Another of your products already has this GTIN.")
     return body.model_copy(update={"gtin": code})
 
@@ -175,17 +187,24 @@ def create_variant(store_id: str, product_id: str, tenant_id: str, body: Variant
     currency = sf.get_store(store_id, tenant_id)["default_currency"]
     vid = uuid.uuid4().hex
     with _db_lock, _conn() as con:
-        # One statement: four workers cannot all see room for the last slot.
+        # One statement: the cap, the GTIN and a parent that still exists (not deleted or purged).
         cur = con.execute(
             "INSERT INTO m2m_product_variants(id, tenant_id, store_id, parent_product_id, option_summary,"
             " attributes_json, sku, gtin, price_minor, currency, stock_qty, is_active, sort_order, created_at)"
             " SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM m2m_product_variants"
-            " WHERE tenant_id=? AND parent_product_id=?) < ?",
-            (vid, tenant_id, store_id, product_id, body.option_summary.strip(), json.dumps(body.attributes),
+            " WHERE tenant_id=? AND parent_product_id=?) < ?"
+            " AND EXISTS (SELECT 1 FROM m2m_products WHERE id=? AND json_extract(data_json,'$.tenant_id')=?"
+            " AND COALESCE(json_extract(data_json,'$.deleted_at'),'')='')"
+            " AND " + _GTIN_FREE,
+            (vid, tenant_id, store_id, product_id, body.option_summary, json.dumps(body.attributes),
              body.sku, body.gtin, body.price_minor, currency, body.stock_qty, int(body.is_active),
-             body.sort_order, datetime.now(UTC).isoformat(), tenant_id, product_id, MAX_VARIANTS))
-        if cur.rowcount != 1:
-            raise ConflictError(f"A product has at most {MAX_VARIANTS} variants.")
+             body.sort_order, datetime.now(UTC).isoformat(), tenant_id, product_id, MAX_VARIANTS,
+             product_id, tenant_id, *_gtin_args(tenant_id, body.gtin)))
+    if cur.rowcount != 1:
+        owned(store_id, product_id, tenant_id)  # 404 when the product went away
+        if gtin_in_use(tenant_id, body.gtin):
+            raise ConflictError("Another of your products already has this GTIN.")
+        raise ConflictError(f"A product has at most {MAX_VARIANTS} variants.")
     return get_variant(store_id, product_id, tenant_id, vid)
 
 
@@ -208,12 +227,21 @@ def update_variant(store_id: str, product_id: str, tenant_id: str, variant_id: s
     except ValueError as exc:
         raise sf.StoreInvalidError("Check the variant fields.") from exc
     body = _checked(body, tenant_id, variant_id)
-    with _db_lock, _conn() as con:
-        con.execute(
-            "UPDATE m2m_product_variants SET option_summary=?, attributes_json=?, sku=?, gtin=?, price_minor=?,"
-            " stock_qty=?, is_active=?, sort_order=? WHERE id=? AND tenant_id=?",
-            (body.option_summary.strip(), json.dumps(body.attributes), body.sku, body.gtin, body.price_minor,
-             body.stock_qty, int(body.is_active), body.sort_order, variant_id, tenant_id))
+    # Write only what the patch supplies: a price edit must not put back an older stock count.
+    values = body.model_dump()
+    values["is_active"], values["attributes"] = int(body.is_active), json.dumps(body.attributes)
+    names = list(patch.model_dump(exclude_none=True))
+    if names:
+        sets = ", ".join(f"{'attributes_json' if n == 'attributes' else n}=?" for n in names)
+        sql = f"UPDATE m2m_product_variants SET {sets} WHERE id=? AND tenant_id=?"
+        args = [values[n] for n in names] + [variant_id, tenant_id]
+        if "gtin" in names:
+            sql += " AND " + _GTIN_FREE
+            args += _gtin_args(tenant_id, body.gtin, variant_id)
+        with _db_lock, _conn() as con:
+            changed = con.execute(sql, args).rowcount
+        if not changed and "gtin" in names and gtin_in_use(tenant_id, body.gtin, variant_id=variant_id):
+            raise ConflictError("Another of your products already has this GTIN.")
     return get_variant(store_id, product_id, tenant_id, variant_id)
 
 
@@ -258,7 +286,7 @@ def set_identifier(store_id: str, product_id: str, tenant_id: str, body: Identif
             raise sf.StoreInvalidError("UPC-A has exactly 12 digits (keep leading zeros).")
         if kind == "EAN" and len(code) not in (8, 13):
             raise sf.StoreInvalidError("EAN has 8 or 13 digits.")
-        if _gtin_in_use(tenant_id, code, product_id=product_id):
+        if gtin_in_use(tenant_id, code, product_id=product_id):
             raise ConflictError("Another of your products already has this GTIN.")
         fields, profile = {"gtin": code}, ("GTIN", code)
     elif kind == "FNSKU":

@@ -339,7 +339,7 @@ def expand_variants(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "technical_attributes": i["technical_attributes"] | {
                     plain(k, 40): plain(val, 80) for k, val in v["attributes"].items()},
             })
-    return out[:MAX_ITEMS]
+    return out
 
 
 def studio_rows(store_id: str, tenant_id: str, products: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -390,11 +390,17 @@ def preview(store_id: str, product_id: str, tenant_id: str) -> dict[str, Any]:
         (not p.active, "The product is hidden."),
         (p.feed_visibility == "EXCLUDED", "Feed visibility is set to Excluded."),
         (not _in_stock(p, mine), "Out of stock."),
+        (not images, "Add a photo: a product without one is not published."),
         (ev["readiness_score"] < agentic.THRESHOLD, f"The readiness score is below {agentic.THRESHOLD}."),
         (not (store["active"] and is_enabled(store_id)), "The store's AI feeds are not public."),
     )
     warnings += [text for failed, text in checks if failed]
     published = not any(failed for failed, _ in checks) and ev["tier"] == "READY"
+    if published:  # the store's feed holds MAX_ITEMS rows; this product's may fall beyond them
+        listed = {r["id"] for r in expand_variants(_eligible(store | {"tenant_id": tenant_id})[0])[:MAX_ITEMS]}
+        if not all(r["id"] in listed for r in rows):
+            published = False
+            warnings.append(f"The feed is full ({MAX_ITEMS} rows): some of this product's rows are left out.")
     return {"published": published, "score": ev["readiness_score"], "tier": ev["tier"], "warnings": warnings,
             "openai_items": _render_openai(store, rows)["items"],
             "ucp_items": _render_catalog(store, rows)["items"],
@@ -571,7 +577,7 @@ def render(slug: str, kind: str) -> dict[str, Any]:
     else:
         payload = {"ucp-profile": _render_profile, "ucp-catalog": _render_catalog,
                    "openai-products": _render_openai}[kind](
-            store, items if kind == "ucp-profile" else expand_variants(items))
+            store, items if kind == "ucp-profile" else expand_variants(items)[:MAX_ITEMS])
         body, ctype = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=1), "application/json"
     entry = {"body": body, "content_type": ctype, "etag": _etag(payload), "built_at": _now_iso()}
     _cache_put(slug, kind, entry)

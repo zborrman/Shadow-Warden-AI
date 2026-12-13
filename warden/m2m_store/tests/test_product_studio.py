@@ -153,3 +153,47 @@ def test_a_variant_inherits_the_store_return_policy(portal, store_client, monkey
     view = portal.get(f"/portal/stores/{sid}/products/{pid}/ai-preview", headers=_as()).json()
     assert view["store_hosted_return_policy_url"] == hosted
     assert view["openai_items"][0]["return_policy_url"] == hosted
+
+
+def test_one_gtin_one_item_across_products_and_variants(portal, store_client):
+    sid, pid = _open_store(store_client)
+    code = _body("400638133393")
+    assert _variant(portal, sid, pid, gtin=code).status_code == 201
+    body = get_inventory().get_product(pid).model_dump(exclude={"tenant_id"}) | {"id": "", "gtin": code}
+    assert store_client.post(f"{API}/products", json=body).status_code == 409
+    assert _variant(portal, sid, pid, option_summary="   ").status_code == 422
+
+
+def test_a_patch_writes_only_its_fields_and_a_create_needs_a_live_parent(portal, store_client, monkeypatch):
+    sid, pid = _open_store(store_client)
+    vid = _variant(portal, sid, pid).json()["id"]
+    url = f"/portal/stores/{sid}/products/{pid}/variants/{vid}"
+    checked = variants._checked
+
+    def sold_meanwhile(body, *args):
+        with variants._db_lock, variants._conn() as con:
+            con.execute("UPDATE m2m_product_variants SET stock_qty=1 WHERE id=?", (vid,))
+        return checked(body, *args)
+
+    monkeypatch.setattr(variants, "_checked", sold_meanwhile)
+    r = portal.patch(url, headers=_as(), json={"price_minor": 2500})
+    assert (r.json()["price_minor"], r.json()["stock_qty"]) == (2500, 1), r.text
+
+    def purged_meanwhile(body, *args):
+        closure.purge_tenant("tenant-a")
+        return checked(body, *args)
+
+    monkeypatch.setattr(variants, "_checked", purged_meanwhile)
+    assert _variant(portal, sid, pid, option_summary="2 L").status_code == 404
+    assert variants.by_parent(sid, "tenant-a") == {}
+
+
+def test_the_preview_does_not_claim_a_row_the_feed_leaves_out(portal, store_client, monkeypatch):
+    from warden.m2m_store import ai_feeds
+
+    sid, pid = _open_store(store_client)
+    _variant(portal, sid, pid)
+    _variant(portal, sid, pid, option_summary="2 L")
+    monkeypatch.setattr(ai_feeds, "MAX_ITEMS", 1)
+    view = portal.get(f"/portal/stores/{sid}/products/{pid}/ai-preview", headers=_as()).json()
+    assert view["published"] is False and any("feed is full" in w for w in view["warnings"])
