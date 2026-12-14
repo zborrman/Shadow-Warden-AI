@@ -5,7 +5,8 @@ Task 20: a paid native order goes to one of the seller's own 3PL warehouses.
 
 * The buyer's address arrives only in the payment provider's signed webhook. It
   is sealed (AES-256-GCM, bound to tenant and order), never returned, exported or
-  logged, and wiped 14 days after delivery (90 days at the latest).
+  logged; wiped at once on cancel or completed return, 14 days after delivery,
+  30 days at the latest.
 * Only a store with an active warehouse stores an address at all.
 * The duty regime is an estimate from the warehouse's region and the buyer's
   country. It is not a customs determination.
@@ -610,8 +611,10 @@ def submit(shipment_id: str) -> None:
         # The order id first and whatever the state: a webhook may have moved it while we waited.
         mine = con.execute(
             "UPDATE fulfillment_shipments SET external_order_id=CASE WHEN ?='' THEN external_order_id"
-            " ELSE ? END, create_uncertain=?, submit_lock_until=0 WHERE id=? AND dispatch_token=?",
-            (external, external, uncertain, shipment_id, token)).rowcount
+            " ELSE ? END, create_uncertain=?, submit_lock_until=0,"
+            " late_external_order_id=CASE WHEN late_external_order_id=? THEN '' ELSE late_external_order_id END"
+            " WHERE id=? AND dispatch_token=?",
+            (external, external, uncertain, external, shipment_id, token)).rowcount
         if mine:
             current = con.execute(
                 "UPDATE fulfillment_shipments SET state=?, hold_or_exception_reason=?, updated_at=?"
@@ -918,12 +921,16 @@ def _upsert(con: Any, wh: dict[str, Any], sku: str, on_hand: int, at: int = 0, s
             if at // 1_000_000 < was_at // 1_000_000:
                 return
             if at // 1_000_000 == was_at // 1_000_000:
-                ordered = (seq >= 0 and was_seq >= 0) or bool(at % 1_000_000 and was_at % 1_000_000)
-                if not ordered or (at, seq) == (was_at, was_seq):
-                    # Which came first is unknown: the smaller figure cannot oversell.
-                    on_hand, at, seq = min(on_hand, old["on_hand"]), max(at, was_at), max(seq, was_seq)
-                elif (at, seq) < (was_at, was_seq):
+                if seq >= 0 and was_seq >= 0:
+                    new_key, old_key = seq, was_seq
+                elif at % 1_000_000 and was_at % 1_000_000:
+                    new_key, old_key = at, was_at
+                else:
+                    new_key = old_key = 0
+                if new_key < old_key:
                     return
+                if new_key == old_key:  # which came first is unknown: the smaller figure cannot oversell
+                    on_hand, at, seq = min(on_hand, old["on_hand"]), max(at, was_at), max(seq, was_seq)
     con.execute(
         "INSERT INTO warehouse_inventory(warehouse_id, store_id, tenant_id, sku, on_hand, updated_at, level_at,"
         " level_seq) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(warehouse_id, sku) DO UPDATE SET"
@@ -1145,9 +1152,17 @@ def _claim(shipment_id: str, store_id: str, tenant_id: str) -> tuple[Any, dict[s
         return _load(con, shipment_id)
 
 
-def _unclaim(shipment_id: str) -> None:
+def _unclaim(shipment_id: str, token: str) -> None:
     with _db_lock, _conn() as con:
-        con.execute("UPDATE fulfillment_shipments SET submit_lock_until=0 WHERE id=?", (shipment_id,))
+        con.execute("UPDATE fulfillment_shipments SET submit_lock_until=0 WHERE id=? AND dispatch_token=?",
+                    (shipment_id, token))
+
+
+def _still_mine(con: Any, s: Any) -> None:
+    """First write of a transaction: a claim taken over since must not change the row."""
+    if not con.execute("UPDATE fulfillment_shipments SET updated_at=? WHERE id=? AND dispatch_token=?",
+                       (_now(), s["id"], s["dispatch_token"])).rowcount:
+        raise FulfillmentError(409, "busy", "Another action took this order over. Reload and try again.")
 
 
 def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
@@ -1158,13 +1173,14 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str) -> dict[str
             raise FulfillmentError(409, "closed", "This order has left the warehouse or is already closed.")
         _cancel_at_provider(s, wh)
         with _db_lock, _conn() as con:
+            _still_mine(con, s)
             _close_reservation(con, s, shipped=False)
             con.execute("UPDATE fulfillment_shipments SET state='CANCELED', hold_or_exception_reason=NULL,"
                         " terminal_at=COALESCE(terminal_at, ?), updated_at=?, encrypted_shipping_pii=NULL,"
                         " pii_scrubbed_at=? WHERE id=?", (_now(), _now(), _now(), shipment_id))
             r = _owned_shipment(con, shipment_id, store_id, tenant_id)
     finally:
-        _unclaim(shipment_id)
+        _unclaim(shipment_id, s["dispatch_token"])
     return _shipment_view(r) | {"payment_refunded": False}
 
 
@@ -1176,7 +1192,7 @@ def retry_or_reroute(shipment_id: str, store_id: str, tenant_id: str, warehouse_
     try:
         _reroute(s, wh, store_id, warehouse_id)
     finally:
-        _unclaim(shipment_id)
+        _unclaim(shipment_id, s["dispatch_token"])
     submit(shipment_id)
     with _db_lock, _conn() as con:
         r = _owned_shipment(con, shipment_id, store_id, tenant_id)
@@ -1193,6 +1209,7 @@ def _reroute(s: Any, wh: dict[str, Any] | None, store_id: str, warehouse_id: str
         return  # the same request again, under the same reference
     _cancel_at_provider(s, wh)  # never two live orders for one payment
     with _db_lock, _conn() as con:
+        _still_mine(con, s)
         _close_reservation(con, s, shipped=False)
         nw, regime, lines, reason = _plan(con, store_id, json.loads(s["items_json"]),
                                           s["destination_country"], only=warehouse_id)
@@ -1352,7 +1369,7 @@ def handle_webhook(slug: str, warehouse_id: str, raw: bytes, headers: Any) -> di
                             (wh["id"], event["external"])).fetchone()
         if s is None:
             # ShipBob and Quiqup echo our reference; only the seller's own system may know just its order id.
-            if wh["provider"] == "custom_3pl" and not event["ref"] and event["external"] and event["state"]:
+            if wh["provider"] == "custom_3pl" and not event["ref"] and event["external"]:
                 _hold_event(con, wh, event)
             return {"received": True, "applied": False}
         applied, moved = _apply_event(con, s, event)

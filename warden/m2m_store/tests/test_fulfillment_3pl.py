@@ -732,6 +732,24 @@ def test_a_late_answer_does_not_overwrite_a_newer_claim(psp, portal, store_clien
     assert any("CHECK_WAREHOUSE_ORDER" in str(a) for a in alerts)
 
 
+def test_a_cancel_overtaken_by_another_claim_changes_nothing(psp, portal, store_client, shipbob, alerts,
+                                                           monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    _pay(store_client, _order(store_client, pid))
+
+    def slow(self, *a):
+        with f3._conn() as other:  # our lease ran out and another action claimed the row
+            other.execute("UPDATE fulfillment_shipments SET dispatch_token='newer', submit_lock_until=?",
+                          (int(time.time()) + 60,))
+
+    monkeypatch.setattr(providers.ShipBob, "cancel", slow)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{_raw_shipment()['id']}/cancel")
+    assert r.status_code == 409 and "busy" in r.text
+    row = _raw_shipment()
+    assert row["state"] == "SUBMITTED" and row["encrypted_shipping_pii"]
+    assert row["submit_lock_until"] > int(time.time())  # the newer claim still holds
+
+
 def test_a_slow_answer_is_cut_off(monkeypatch):
     assert 10 <= providers.TIMEOUT_S <= 15 and providers.DEADLINE_S <= 15
     monkeypatch.setattr(providers, "DEADLINE_S", -1.0)
@@ -759,6 +777,7 @@ def _push(store_client, url, ts, n, **extra):
     ([(9, {"sequence": 2}), (3, {"sequence": 1})], 9),
     ([(3, {"occurred_at": 0.1}), (9, {"occurred_at": 0.5})], 9),
     ([(9, {"occurred_at": 0.5}), (3, {"occurred_at": 0.1})], 9),
+    ([(9, {"sequence": 2, "occurred_at": 0.1}), (3, {"sequence": 1, "occurred_at": 0.5})], 9),
 ])
 def test_two_levels_in_one_second(psp, portal, store_client, monkeypatch, alerts, events, expected):
     monkeypatch.setattr(providers, "clean_endpoint", lambda url: url)
@@ -767,7 +786,7 @@ def test_two_levels_in_one_second(psp, portal, store_client, monkeypatch, alerts
     url, ts = urlsplit(wh["webhook_url"]).path, int(time.time()) - 5
     for n, extra in events:
         if "occurred_at" in extra:
-            extra = {"occurred_at": datetime.fromtimestamp(ts + extra["occurred_at"], UTC).isoformat()}
+            extra = extra | {"occurred_at": datetime.fromtimestamp(ts + extra["occurred_at"], UTC).isoformat()}
         _push(store_client, url, ts, n, **extra)
     assert _cell(store_client, sid)["on_hand"] == expected
 
