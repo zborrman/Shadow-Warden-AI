@@ -22,6 +22,7 @@ TASK18_TABLES = ("store_payment_configs", "checkout_sessions", "checkout_webhook
 TASK19_TABLES = ("m2m_product_variants", "m2m_product_category_links")
 TASK20_TABLES = ("warehouse_locations", "warehouse_inventory", "fulfillment_shipments",
                  "warehouse_inbounds", "fulfillment_webhook_events")
+TASK21_TABLES = ("m2m_product_unit_economics",)
 TASK13_COLUMNS = (("m2m_connected_items", ("price_amount", "currency", "in_stock")),
                   ("m2m_connected_sites", ("default_currency", "currency_confirmed")))
 
@@ -40,7 +41,7 @@ def _make_cold() -> None:
     close_cached_connections()
     # open_persistent_db applies the schema on open; the tables are dropped after, so the file ends cold.
     con = open_persistent_db("m2m_store", _get_db_path())
-    for table in TASK14_TABLES + TASK18_TABLES + TASK19_TABLES + TASK20_TABLES:
+    for table in TASK14_TABLES + TASK18_TABLES + TASK19_TABLES + TASK20_TABLES + TASK21_TABLES:
         con.execute(f"DROP TABLE IF EXISTS {table}")
     for table, cols in TASK13_COLUMNS:
         for col in cols:
@@ -68,7 +69,7 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     _item(site, sid)
     _make_cold()
     assert "default_currency" not in _columns("m2m_connected_sites")
-    assert not set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES + TASK20_TABLES) & set(_tables())
+    assert not set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES + TASK20_TABLES + TASK21_TABLES) & set(_tables())
 
     for kind in ("ucp-profile", "ucp-catalog", "openai-products", "llms-txt"):
         assert _get(client, "shop-a", kind).status_code == 200, kind

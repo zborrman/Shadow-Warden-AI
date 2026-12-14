@@ -120,6 +120,13 @@ warehouse. The duty regime is an estimate, never a customs determination; delive
 seller's. FEFO/lot tracking is the warehouse's, we only route to nodes marked capable. **Not run
 against a real ShipBob, Quiqup or WMS account; ShipBob webhook payload fields are unverified.**
 
+**Task 21 exemption (owner, 2026-12-14).** Shop productivity: sales, reorder, dead stock and
+5-level category figures from rows the store already keeps (`warden/m2m_store/shop_productivity.py`,
+routes on the existing portal router, later one portal screen). No outside integration; the Slack
+digest adds one seller-clicked message of counts and amounts under the Slack exemption. Every figure
+is an estimate from the seller's own data; what has no source is shown as unknown, never zero
+(per-product agent funnel and returns are not recorded). `cogs_minor` is seller-private.
+
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
 "Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
 It brings one new outside integration, the USPTO **TSDR** status API, read-only,
