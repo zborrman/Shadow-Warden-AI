@@ -1,0 +1,1270 @@
+"""
+warden/m2m_store/fulfillment_3pl.py
+───────────────────────────────────
+Task 20: a paid native order goes to one of the seller's own 3PL warehouses.
+
+* The buyer's address arrives only in the payment provider's signed webhook. It
+  is sealed (AES-256-GCM, bound to tenant and order), never returned, exported or
+  logged, and wiped 14 days after delivery (90 days at the latest).
+* Only a store with an active warehouse stores an address at all.
+* The duty regime is an estimate from the warehouse's region and the buyer's
+  country. It is not a customs determination.
+* ``safety_stock_buffer`` is held back from every sellable figure.
+* "Requires lot / expiry" only limits routing to warehouses the seller marked as
+  able to do it; lots and dates are kept by the warehouse, not by us.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from pydantic import BaseModel, ConfigDict, Field
+
+from warden.db.ddl_registry import register
+
+from . import providers_3pl as providers
+from . import slack_connect, telemetry
+from . import storefront as sf
+from .inventory import _conn, _db_lock
+
+log = logging.getLogger("warden.m2m_store.3pl")
+
+Region = Literal["US", "EU", "UK", "AE_MAINLAND", "AE_FREEZONE"]
+ProviderName = Literal["shipbob", "quiqup", "custom_3pl"]
+
+EU27 = frozenset({
+    "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV", "LT",
+    "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE"})
+GCC_NON_UAE = frozenset({"SA", "KW", "QA", "BH", "OM"})
+
+MAX_WAREHOUSES = 10
+MAX_WEBHOOK_BYTES = 64 * 1024
+MAX_MATRIX_ROWS = 500
+MAX_SYNC_PRODUCTS = 200
+TOLERANCE_S = 300
+SCRUB_DELIVERED_DAYS = 14
+SCRUB_MAX_DAYS = 90
+SUBMIT_LOCK_S = 60
+STOCK_CAP = 10
+
+FINAL_STATES = ("DELIVERED", "CANCELED", "RETURN_COMPLETED")
+_RANK = {"UNROUTED": 0, "QUEUED": 0, "SUBMITTED": 1, "PICKING": 2, "ON_HOLD": 2, "EXCEPTION": 2,
+         "SHIPPED": 3, "OUT_FOR_DELIVERY": 4, "DELIVERED": 5, "CANCELED": 6,
+         "RETURN_INITIATED": 6, "RETURN_COMPLETED": 7}
+ALERT_STATES = ("ON_HOLD", "EXCEPTION", "UNROUTED")
+RETRYABLE = ("UNROUTED", "QUEUED", "ON_HOLD", "EXCEPTION")
+
+register("m2m_store", "fulfillment_3pl", """
+    CREATE TABLE IF NOT EXISTS warehouse_locations (
+        id                          TEXT PRIMARY KEY,
+        store_id                    TEXT NOT NULL,
+        tenant_id                   TEXT NOT NULL,
+        name                        TEXT NOT NULL,
+        region                      TEXT NOT NULL,
+        provider                    TEXT NOT NULL,
+        sandbox_mode                INTEGER NOT NULL DEFAULT 0,
+        encrypted_credentials       TEXT NOT NULL,
+        credentials_hint            TEXT NOT NULL DEFAULT '',
+        supports_dg_hazmat          INTEGER NOT NULL DEFAULT 0,
+        supports_lot_fefo           INTEGER NOT NULL DEFAULT 0,
+        safety_stock_buffer         INTEGER NOT NULL DEFAULT 2,
+        priority                    INTEGER NOT NULL DEFAULT 10,
+        allows_cross_border_fallback INTEGER NOT NULL DEFAULT 0,
+        default_service_level       TEXT NOT NULL DEFAULT '',
+        sla_summary                 TEXT NOT NULL DEFAULT '',
+        is_active                   INTEGER NOT NULL DEFAULT 1,
+        created_at                  TEXT NOT NULL,
+        updated_at                  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_3pl_wh_store ON warehouse_locations(store_id);
+    CREATE TABLE IF NOT EXISTS warehouse_inventory (
+        warehouse_id      TEXT NOT NULL,
+        store_id          TEXT NOT NULL,
+        tenant_id         TEXT NOT NULL,
+        sku               TEXT NOT NULL,
+        on_hand           INTEGER NOT NULL DEFAULT 0,
+        reserved          INTEGER NOT NULL DEFAULT 0,
+        inbound_receiving INTEGER NOT NULL DEFAULT 0,
+        updated_at        TEXT NOT NULL,
+        PRIMARY KEY (warehouse_id, sku)
+    );
+    CREATE TABLE IF NOT EXISTS fulfillment_shipments (
+        id                       TEXT PRIMARY KEY,
+        store_id                 TEXT NOT NULL,
+        tenant_id                TEXT NOT NULL,
+        checkout_session_id      TEXT NOT NULL UNIQUE,
+        warehouse_id             TEXT NOT NULL DEFAULT '',
+        provider                 TEXT NOT NULL DEFAULT '',
+        idempotency_uuid         TEXT NOT NULL,
+        attempt                  INTEGER NOT NULL DEFAULT 1,
+        external_order_id        TEXT NOT NULL DEFAULT '',
+        duty_regime              TEXT NOT NULL DEFAULT '',
+        service_level            TEXT NOT NULL DEFAULT '',
+        state                    TEXT NOT NULL,
+        provider_state_at        TEXT NOT NULL DEFAULT '',
+        hold_or_exception_reason TEXT,
+        items_json               TEXT NOT NULL,
+        reservation_open         INTEGER NOT NULL DEFAULT 0,
+        submit_lock_until        INTEGER NOT NULL DEFAULT 0,
+        carrier                  TEXT NOT NULL DEFAULT '',
+        tracking_number          TEXT NOT NULL DEFAULT '',
+        tracking_url             TEXT NOT NULL DEFAULT '',
+        destination_country      TEXT NOT NULL DEFAULT '',
+        encrypted_shipping_pii   TEXT,
+        pii_scrubbed_at          TEXT,
+        shipped_at               TEXT,
+        delivered_at             TEXT,
+        created_at               TEXT NOT NULL,
+        updated_at               TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_3pl_shp_store ON fulfillment_shipments(store_id, created_at);
+    CREATE TABLE IF NOT EXISTS warehouse_inbounds (
+        id              TEXT PRIMARY KEY,
+        store_id        TEXT NOT NULL,
+        tenant_id       TEXT NOT NULL,
+        warehouse_id    TEXT NOT NULL,
+        external_wro_id TEXT NOT NULL DEFAULT '',
+        status          TEXT NOT NULL DEFAULT 'DRAFT',
+        items_json      TEXT NOT NULL,
+        eta_date        TEXT NOT NULL DEFAULT '',
+        created_at      TEXT NOT NULL,
+        updated_at      TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS fulfillment_webhook_events (
+        warehouse_id      TEXT NOT NULL,
+        external_event_id TEXT NOT NULL,
+        topic             TEXT NOT NULL,
+        processed_at      TEXT NOT NULL,
+        PRIMARY KEY (warehouse_id, external_event_id)
+    );
+""")
+
+
+class FulfillmentError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+def _not_found() -> FulfillmentError:
+    return FulfillmentError(404, "not_found", "Not found")
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+# ── Vault ─────────────────────────────────────────────────────────────────────
+
+def _key(purpose: bytes) -> bytes:
+    master = os.getenv("VAULT_MASTER_KEY", "").encode()
+    if len(master) < 16:
+        raise FulfillmentError(503, "vault_unavailable", "Fulfillment is not available right now.")
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=b"shadow-warden-3pl-vault-v1",
+                info=purpose).derive(master)
+
+
+def _seal(data: dict[str, str], purpose: bytes, aad: str) -> str:
+    nonce = os.urandom(12)
+    raw = json.dumps(data, separators=(",", ":"), sort_keys=True).encode()
+    return "v1:" + base64.urlsafe_b64encode(
+        nonce + AESGCM(_key(purpose)).encrypt(nonce, raw, aad.encode())).decode("ascii")
+
+
+def _unseal(blob: str, purpose: bytes, aad: str) -> dict[str, str]:
+    try:
+        if not blob.startswith("v1:"):
+            raise ValueError("version")
+        raw = base64.urlsafe_b64decode(blob[3:].encode("ascii"))
+        data = json.loads(AESGCM(_key(purpose)).decrypt(raw[:12], raw[12:], aad.encode()))
+        if not isinstance(data, dict):
+            raise ValueError("shape")
+    except (ValueError, InvalidTag) as exc:
+        raise FulfillmentError(503, "vault_unavailable", "Stored data could not be opened.") from exc
+    return {str(k): str(v) for k, v in data.items()}
+
+
+_CREDS = b"3pl-credentials-aes256gcm"
+_PII = b"3pl-ephemeral-shipping-pii-aes256gcm"
+
+
+def _creds_aad(tenant_id: str, store_id: str, warehouse_id: str) -> str:
+    return f"tenant:{tenant_id}:store:{store_id}:wh:{warehouse_id}"
+
+
+def seal_credentials(creds: dict[str, str], *, tenant_id: str, store_id: str, warehouse_id: str) -> str:
+    return _seal(creds, _CREDS, _creds_aad(tenant_id, store_id, warehouse_id))
+
+
+def open_credentials(blob: str, *, tenant_id: str, store_id: str, warehouse_id: str) -> dict[str, str]:
+    return _unseal(blob, _CREDS, _creds_aad(tenant_id, store_id, warehouse_id))
+
+
+def seal_pii(address: dict[str, str], *, tenant_id: str, order_id: str) -> str:
+    return _seal(address, _PII, f"tenant:{tenant_id}:order:{order_id}")
+
+
+def open_pii(blob: str, *, tenant_id: str, order_id: str) -> dict[str, str]:
+    return _unseal(blob, _PII, f"tenant:{tenant_id}:order:{order_id}")
+
+
+# ── Webhook signatures ────────────────────────────────────────────────────────
+
+def _fresh(timestamp: str, now: int | None) -> bool:
+    ts = timestamp.strip()
+    if not ts.isascii() or not ts.isdigit() or len(ts) > 12:
+        return False
+    return abs((int(time.time()) if now is None else now) - int(ts)) <= TOLERANCE_S
+
+
+def verify_shipbob(raw: bytes, event_id: str, timestamp: str, signature: str, secret: str,
+                   now: int | None = None) -> bool:
+    """Standard Webhooks: base64 HMAC-SHA256 over ``id.timestamp.body``."""
+    if not (event_id and signature and secret and _fresh(timestamp, now)):
+        return False
+    try:
+        key = base64.b64decode(secret.strip().removeprefix("wh" + "sec_"), validate=True)
+    except ValueError:
+        return False
+    if not key:
+        return False
+    want = base64.b64encode(hmac.new(key, f"{event_id}.{timestamp}.".encode() + raw, hashlib.sha256).digest())
+    matched = False
+    for part in signature.split():
+        version, _, value = part.partition(",")
+        if version == "v1" and hmac.compare_digest(want, value.encode()):
+            matched = True
+    return matched
+
+
+def verify_hex(raw: bytes, timestamp: str, signature: str, secret: str, now: int | None = None) -> bool:
+    """Quiqup and custom 3PL: lowercase hex HMAC-SHA256 over ``timestamp.body``."""
+    if not (signature and secret and _fresh(timestamp, now)):
+        return False
+    want = hmac.new(secret.encode(), f"{timestamp}.".encode() + raw, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want.encode(), signature.strip().lower().encode())
+
+
+# ── Routing ───────────────────────────────────────────────────────────────────
+
+def available_to_promise(on_hand: int, reserved: int, safety_buffer: int) -> int:
+    return max(0, on_hand - reserved - safety_buffer)
+
+
+def order_uuid(store_id: str, order_id: str, attempt: int = 1) -> str:
+    name = f"shadow-warden-3pl/{store_id}/{order_id}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, name if attempt == 1 else f"{name}/{attempt}"))
+
+
+def route_order(*, country: str, cart: dict[str, int], meta: dict[str, dict[str, Any]],
+                warehouses: list[dict[str, Any]],
+                stock: dict[str, dict[str, tuple[int, int]]]) -> tuple[dict[str, Any] | None, str]:
+    """One warehouse that can ship the whole cart, and the duty regime that follows from it.
+
+    ``cart`` is SKU -> quantity, ``meta`` SKU -> product customs fields, ``stock``
+    warehouse id -> SKU -> (on_hand, reserved).
+    """
+    cc = country.strip().upper()
+    preferred: list[str] = (
+        ["US"] if cc == "US" else ["EU"] if cc in EU27 else ["UK"] if cc == "GB"
+        else ["AE_MAINLAND", "AE_FREEZONE"] if cc == "AE"
+        else ["AE_FREEZONE", "AE_MAINLAND"] if cc in GCC_NON_UAE else [])
+    needs_dg = any(meta.get(s, {}).get("dg_hazmat_class", "NONE") != "NONE" for s in cart)
+    needs_fefo = any(meta.get(s, {}).get("requires_lot_expiry_fefo") for s in cart)
+
+    def eligible(wh: dict[str, Any]) -> bool:
+        if not wh["is_active"] or (needs_dg and not wh["supports_dg_hazmat"]) \
+                or (needs_fefo and not wh["supports_lot_fefo"]):
+            return False
+        have = stock.get(wh["id"], {})
+        return all(available_to_promise(*have.get(sku, (0, 0)), wh["safety_stock_buffer"]) >= qty
+                   for sku, qty in cart.items())
+
+    def order(wh: dict[str, Any]) -> tuple[int, str]:
+        return wh["priority"], wh["id"]
+
+    for region in preferred:
+        fit = sorted((w for w in warehouses if w["region"] == region and eligible(w)), key=order)
+        if fit:
+            regime = "DOMESTIC_DUTY_CLEARED"
+            if cc == "AE" and region == "AE_FREEZONE":
+                regime = "UAE_FZ_TO_MAINLAND_MIRSAL2_5PCT_DUTY_5PCT_VAT"
+            elif cc in GCC_NON_UAE and region == "AE_FREEZONE":
+                regime = "DUBAI_FZ_REEXPORT_0PCT_UAE_DUTY"
+            elif cc in GCC_NON_UAE:
+                regime = "CROSS_BORDER_EXPORT"
+            return fit[0], regime
+    fallback = sorted((w for w in warehouses if w["allows_cross_border_fallback"] and eligible(w)),
+                      key=lambda w: (w["region"] != "AE_FREEZONE", *order(w)))
+    if fallback:
+        return fallback[0], "CROSS_BORDER_EXPORT"
+    return None, "NO_ELIGIBLE_SINGLE_WAREHOUSE"
+
+
+# ── Reading ───────────────────────────────────────────────────────────────────
+
+def _products(con: Any, store_id: str, ids: list[str] | None = None) -> dict[str, dict[str, Any]]:
+    rows = con.execute(
+        "SELECT id, data_json FROM m2m_products WHERE json_extract(data_json,'$.store_id')=?"
+        " AND COALESCE(json_extract(data_json,'$.deleted_at'),'')=''", (store_id,)).fetchall()
+    out = {r["id"]: json.loads(r["data_json"]) for r in rows}
+    return out if ids is None else {i: out[i] for i in ids if i in out}
+
+
+def _warehouses(con: Any, store_id: str) -> list[dict[str, Any]]:
+    return [dict(r) for r in con.execute(
+        "SELECT * FROM warehouse_locations WHERE store_id=? ORDER BY priority, id", (store_id,)).fetchall()]
+
+
+def _stock(con: Any, store_id: str) -> dict[str, dict[str, tuple[int, int]]]:
+    out: dict[str, dict[str, tuple[int, int]]] = {}
+    for r in con.execute("SELECT warehouse_id, sku, on_hand, reserved FROM warehouse_inventory"
+                         " WHERE store_id=?", (store_id,)).fetchall():
+        out.setdefault(r["warehouse_id"], {})[r["sku"]] = (r["on_hand"], r["reserved"])
+    return out
+
+
+def _count_metric(region: str, provider: str, state: str) -> None:
+    telemetry.shipment(region, provider, state)
+
+
+def _alert(shipment: dict[str, Any], warehouse_name: str) -> None:
+    slack_connect.notify(
+        shipment["tenant_id"], shipment["store_id"], "fulfillment_exception",
+        {"Warehouse": warehouse_name or "None", "Order ID": shipment["checkout_session_id"],
+         "Duty Regime": shipment["duty_regime"] or "Unknown",
+         "Reason Code": shipment["hold_or_exception_reason"] or shipment["state"]},
+        once_key=f"3pl:{shipment['id']}:{shipment['state']}:{shipment['attempt']}")
+
+
+def _alert_by_id(shipment_id: str) -> None:
+    with _db_lock, _conn() as con:
+        r = con.execute("SELECT s.*, w.name AS wh_name, w.region AS region FROM fulfillment_shipments s"
+                        " LEFT JOIN warehouse_locations w ON w.id=s.warehouse_id WHERE s.id=?",
+                        (shipment_id,)).fetchone()
+    if r is None:
+        return
+    _count_metric(r["region"] or "NONE", r["provider"] or "none", r["state"])
+    if r["state"] in ALERT_STATES:
+        _alert(dict(r), r["wh_name"] or "")
+
+
+# ── Retention ─────────────────────────────────────────────────────────────────
+
+def scrub_pii(now: datetime | None = None) -> int:
+    """Wipe sealed addresses: 14 days after delivery, cancel or return; 90 days regardless."""
+    now = now or datetime.now(UTC)
+    short = (now - timedelta(days=SCRUB_DELIVERED_DAYS)).isoformat()
+    hard = (now - timedelta(days=SCRUB_MAX_DAYS)).isoformat()
+    with _db_lock, _conn() as con:
+        return con.execute(
+            "UPDATE fulfillment_shipments SET encrypted_shipping_pii=NULL, pii_scrubbed_at=?"
+            " WHERE encrypted_shipping_pii IS NOT NULL AND (created_at<=?"
+            " OR (state='DELIVERED' AND delivered_at<=?)"
+            " OR (state IN ('CANCELED','RETURN_INITIATED','RETURN_COMPLETED') AND updated_at<=?))",
+            (now.isoformat(), hard, short, short)).rowcount
+
+
+# ── Reservations ──────────────────────────────────────────────────────────────
+
+def _reserve(con: Any, warehouse: dict[str, Any], cart: dict[str, int]) -> None:
+    for sku, qty in cart.items():
+        if con.execute(
+            "UPDATE warehouse_inventory SET reserved=reserved+?, updated_at=? WHERE warehouse_id=? AND sku=?"
+            " AND on_hand-reserved-? >= ?",
+                (qty, _now(), warehouse["id"], sku, warehouse["safety_stock_buffer"], qty)).rowcount != 1:
+            raise FulfillmentError(409, "out_of_stock", "The warehouse no longer has the stock.")
+
+
+def _close_reservation(con: Any, shipment: Any, *, shipped: bool) -> None:
+    """``shipped`` - the provider has taken the stock over, so on_hand drops with it."""
+    if not con.execute("UPDATE fulfillment_shipments SET reservation_open=0 WHERE id=? AND reservation_open=1",
+                       (shipment["id"],)).rowcount:
+        return
+    for line in json.loads(shipment["items_json"]):
+        con.execute(
+            "UPDATE warehouse_inventory SET reserved=MAX(0, reserved-?), on_hand=MAX(0, on_hand-?), updated_at=?"
+            " WHERE warehouse_id=? AND sku=?",
+            (line["qty"], line["qty"] if shipped else 0, _now(), shipment["warehouse_id"], line["sku"]))
+
+
+# ── From a paid order to a shipment ───────────────────────────────────────────
+
+def address_from_stripe(payload: dict[str, Any]) -> dict[str, str]:
+    """The shipping address in a verified ``checkout.session.completed``; {} when there is none."""
+    obj = (payload.get("data") or {}).get("object") or {}
+    ship = (obj.get("collected_information") or {}).get("shipping_details") or obj.get("shipping_details") or {}
+    addr = ship.get("address") or {}
+    out = {
+        "name": ship.get("name"), "address1": addr.get("line1"), "address2": addr.get("line2"),
+        "city": addr.get("city"), "state": addr.get("state"), "postal_code": addr.get("postal_code"),
+        "country": addr.get("country"), "phone": (obj.get("customer_details") or {}).get("phone"),
+    }
+    clean = {k: str(v).strip()[:200] for k, v in out.items() if v}
+    return clean if {"name", "address1", "city", "country"} <= clean.keys() else {}
+
+
+def has_active_warehouse(store_id: str) -> bool:
+    with _db_lock, _conn() as con:
+        return con.execute("SELECT 1 FROM warehouse_locations WHERE store_id=? AND is_active=1 LIMIT 1",
+                           (store_id,)).fetchone() is not None
+
+
+def _plan(con: Any, store_id: str, items: list[dict[str, Any]], country: str,
+          only: str = "") -> tuple[dict[str, Any] | None, str, list[dict[str, Any]], str]:
+    """(warehouse, duty regime, shipment lines, reason when no warehouse)."""
+    products = _products(con, store_id, [x["product_id"] for x in items])
+    lines: list[dict[str, Any]] = []
+    cart: dict[str, int] = {}
+    meta: dict[str, dict[str, Any]] = {}
+    for x in items:
+        p = products.get(x["product_id"]) or {}
+        sku = str(p.get("sku") or "")
+        lines.append({"product_id": x["product_id"], "sku": sku, "title": str(x.get("title", ""))[:120],
+                      "qty": int(x["qty"])})
+        cart[sku] = cart.get(sku, 0) + int(x["qty"])
+        meta[sku] = p
+    if "" in cart:
+        return None, "", lines, "SKU_MISSING"
+    nodes = [w for w in _warehouses(con, store_id) if not only or w["id"] == only]
+    wh, regime = route_order(country=country, cart=cart, meta=meta, warehouses=nodes,
+                             stock=_stock(con, store_id))
+    return (wh, regime, lines, "") if wh else (None, "", lines, regime)
+
+
+def _cart(lines: list[dict[str, Any]]) -> dict[str, int]:
+    cart: dict[str, int] = {}
+    for x in lines:
+        cart[x["sku"]] = cart.get(x["sku"], 0) + x["qty"]
+    return cart
+
+
+def create_shipment(con: Any, *, store_id: str, tenant_id: str, session_id: str,
+                    items: list[dict[str, Any]], address: dict[str, str]) -> str | None:
+    """Inside the payment transaction: route, reserve, record. None for a store with no warehouse."""
+    if not con.execute("SELECT 1 FROM warehouse_locations WHERE store_id=? AND is_active=1 LIMIT 1",
+                       (store_id,)).fetchone():
+        return None
+    wh, regime, lines, reason = _plan(con, store_id, items, address.get("country", ""))
+    if not address:
+        wh, regime, reason = None, "", "ADDRESS_UNAVAILABLE"
+    sealed = None
+    if address:
+        try:
+            sealed = seal_pii(address, tenant_id=tenant_id, order_id=session_id)
+        except FulfillmentError:
+            wh, regime, reason = None, "", "VAULT_UNAVAILABLE"  # no address kept, nothing reserved
+    if wh:
+        _reserve(con, wh, _cart(lines))
+    sid, now = "shp_" + uuid.uuid4().hex, _now()
+    con.execute(
+        "INSERT OR IGNORE INTO fulfillment_shipments(id, store_id, tenant_id, checkout_session_id, warehouse_id,"
+        " provider, idempotency_uuid, duty_regime, service_level, state, hold_or_exception_reason, items_json,"
+        " reservation_open, destination_country, encrypted_shipping_pii, created_at, updated_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (sid, store_id, tenant_id, session_id, wh["id"] if wh else "", wh["provider"] if wh else "",
+         order_uuid(store_id, session_id), regime, wh["default_service_level"] if wh else "",
+         "QUEUED" if wh else "UNROUTED", reason or None, json.dumps(lines),
+         1 if wh else 0, address.get("country", ""), sealed, now, now))
+    return sid
+
+
+_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="3pl")
+
+
+def _run(fn: Any) -> None:
+    _pool.submit(fn)
+
+
+def dispatch_later(shipment_id: str) -> None:
+    """After the payment transaction committed. Never raises: the webhook must answer."""
+    def work() -> None:
+        try:
+            submit(shipment_id)
+            scrub_pii()
+        except Exception as exc:  # a failed submit is left QUEUED for the seller's retry
+            log.warning("3pl dispatch failed: %s", type(exc).__name__)
+    try:
+        _run(work)
+    except Exception as exc:
+        log.warning("3pl dispatch not queued: %s", type(exc).__name__)
+
+
+def _adapter(wh: dict[str, Any]) -> Any:
+    creds = open_credentials(wh["encrypted_credentials"], tenant_id=wh["tenant_id"],
+                             store_id=wh["store_id"], warehouse_id=wh["id"])
+    return providers.adapter(wh["provider"], creds, sandbox=bool(wh["sandbox_mode"]))
+
+
+def _load(con: Any, shipment_id: str) -> tuple[Any, dict[str, Any] | None]:
+    s = con.execute("SELECT * FROM fulfillment_shipments WHERE id=?", (shipment_id,)).fetchone()
+    if s is None:
+        return None, None
+    w = con.execute("SELECT * FROM warehouse_locations WHERE id=?", (s["warehouse_id"],)).fetchone()
+    return s, dict(w) if w else None
+
+
+def submit(shipment_id: str) -> None:
+    """Send a QUEUED shipment to its warehouse, once at a time."""
+    now = int(time.time())
+    with _db_lock, _conn() as con:
+        claimed = con.execute(
+            "UPDATE fulfillment_shipments SET submit_lock_until=? WHERE id=? AND state='QUEUED'"
+            " AND submit_lock_until<?", (now + SUBMIT_LOCK_S, shipment_id, now)).rowcount
+        s, wh = _load(con, shipment_id)
+    if not claimed or s is None:
+        _alert_by_id(shipment_id)  # an UNROUTED shipment still tells the seller
+        return
+    state, reason, external = "QUEUED", "", ""
+    try:
+        if wh is None or not s["encrypted_shipping_pii"]:
+            raise providers.ProviderError("address_unavailable" if wh else "warehouse_removed")
+        address = open_pii(s["encrypted_shipping_pii"], tenant_id=s["tenant_id"],
+                           order_id=s["checkout_session_id"])
+        external = _adapter(wh).create_order(
+            s["idempotency_uuid"], json.loads(s["items_json"]), address,
+            service_level=s["service_level"], duty_regime=s["duty_regime"])
+        state = "SUBMITTED"
+    except providers.ProviderError as exc:
+        state, reason = ("QUEUED" if exc.transient else "EXCEPTION"), exc.code.upper()
+    except FulfillmentError as exc:
+        state, reason = "QUEUED", exc.code.upper()
+    with _db_lock, _conn() as con:
+        # The order id first and whatever the state: a webhook may have moved it while we waited.
+        con.execute("UPDATE fulfillment_shipments SET external_order_id=?, submit_lock_until=0 WHERE id=?",
+                    (external, shipment_id))
+        con.execute(
+            "UPDATE fulfillment_shipments SET state=?, hold_or_exception_reason=?, updated_at=?"
+            " WHERE id=? AND state='QUEUED'", (state, reason or None, _now(), shipment_id))
+        if state == "SUBMITTED":
+            _close_reservation(con, s, shipped=True)
+    _alert_by_id(shipment_id)
+
+
+# ── Seller: warehouses ────────────────────────────────────────────────────────
+
+class CredentialsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    access_token: str = Field(default="", max_length=2000, pattern=r"^[\x21-\x7e]*$")
+    channel_id: str = Field(default="", max_length=20, pattern=r"^[0-9]*$")
+    webhook_secret: str = Field(default="", max_length=200, pattern=r"^[\x21-\x7e]*$")
+    endpoint: str = Field(default="", max_length=300)
+
+
+class WarehouseIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=1, max_length=80)
+    region: Region
+    provider: ProviderName
+    sandbox_mode: bool = False
+    supports_dg_hazmat: bool = False
+    supports_lot_fefo: bool = False
+    safety_stock_buffer: int = Field(default=2, ge=0, le=500)
+    priority: int = Field(default=10, ge=1, le=100)
+    allows_cross_border_fallback: bool = False
+    default_service_level: str = Field(default="", max_length=40, pattern=r"^[A-Za-z0-9 ._\-]*$")
+    sla_summary: str = Field(default="", max_length=120)
+    is_active: bool = True
+    credentials: CredentialsIn | None = None
+
+
+class WarehousePatch(BaseModel):
+    """Only what the seller sent changes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    region: Region | None = None
+    provider: ProviderName | None = None
+    sandbox_mode: bool | None = None
+    supports_dg_hazmat: bool | None = None
+    supports_lot_fefo: bool | None = None
+    safety_stock_buffer: int | None = Field(default=None, ge=0, le=500)
+    priority: int | None = Field(default=None, ge=1, le=100)
+    allows_cross_border_fallback: bool | None = None
+    default_service_level: str | None = Field(default=None, max_length=40, pattern=r"^[A-Za-z0-9 ._\-]*$")
+    sla_summary: str | None = Field(default=None, max_length=120)
+    is_active: bool | None = None
+    credentials: CredentialsIn | None = None
+
+
+_NEEDS = {"shipbob": ("access_token", "channel_id", "webhook_secret"),
+          "quiqup": ("access_token", "webhook_secret"),
+          "custom_3pl": ("endpoint", "webhook_secret")}
+
+
+def _checked_credentials(provider: str, given: CredentialsIn | None) -> tuple[dict[str, str], str, str]:
+    """(credentials to seal, the hint to show, a secret to show once)."""
+    values = given.model_dump() if given else {}
+    creds = {k: v for k, v in values.items() if v and k in _NEEDS[provider]}
+    once = ""
+    if provider == "custom_3pl":
+        try:
+            creds["endpoint"] = providers.clean_endpoint(creds.get("endpoint", ""))
+        except providers.ProviderError as exc:
+            raise FulfillmentError(422, exc.code, "Use an https address on the public internet.") from exc
+        if "webhook_secret" not in creds:
+            creds["webhook_secret"] = once = secrets.token_urlsafe(32)
+        creds["signing_secret"] = creds["webhook_secret"]
+    missing = [k for k in _NEEDS[provider] if not creds.get(k)]
+    if missing:
+        raise FulfillmentError(422, "credentials", "Missing: " + ", ".join(missing))
+    hint = creds.get("endpoint") or f"…{creds['access_token'][-4:]}"
+    return creds, hint, once
+
+
+def webhook_url(slug: str, warehouse_id: str) -> str:
+    from warden.config import settings
+    return f"{settings.portal_url.rstrip('/')}/s/{slug}/webhooks/3pl/{warehouse_id}"
+
+
+def _wh_view(row: dict[str, Any], slug: str) -> dict[str, Any]:
+    flags = ("sandbox_mode", "supports_dg_hazmat", "supports_lot_fefo", "allows_cross_border_fallback",
+             "is_active")
+    out = {k: v for k, v in row.items() if k not in ("encrypted_credentials", "tenant_id")}
+    out.update({k: bool(out[k]) for k in flags})
+    out["webhook_url"] = webhook_url(slug, row["id"])
+    return out
+
+
+def _owned_warehouse(con: Any, warehouse_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
+    r = con.execute("SELECT * FROM warehouse_locations WHERE id=? AND store_id=? AND tenant_id=?",
+                    (warehouse_id, store_id, tenant_id)).fetchone()
+    if r is None:
+        raise _not_found()
+    return dict(r)
+
+
+def list_warehouses(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    store = sf.get_store(store_id, tenant_id)
+    with _db_lock, _conn() as con:
+        return [_wh_view(w, store["slug"]) for w in _warehouses(con, store_id)]
+
+
+_COLUMNS = ("name", "region", "provider", "sandbox_mode", "supports_dg_hazmat", "supports_lot_fefo",
+            "safety_stock_buffer", "priority", "allows_cross_border_fallback", "default_service_level",
+            "sla_summary", "is_active")
+
+
+def _text_ok(*texts: str) -> None:
+    from .connected_sites import _injected
+    if any(_injected(t) for t in texts if t):
+        raise FulfillmentError(422, "text_refused", "That text was refused. Use plain descriptive words.")
+
+
+def create_warehouse(store_id: str, tenant_id: str, body: WarehouseIn) -> dict[str, Any]:
+    store = sf.get_store(store_id, tenant_id)
+    _text_ok(body.name, body.sla_summary)
+    creds, hint, once = _checked_credentials(body.provider, body.credentials)
+    wid, now = "wh_" + uuid.uuid4().hex, _now()
+    sealed = seal_credentials(creds, tenant_id=tenant_id, store_id=store_id, warehouse_id=wid)
+    values = body.model_dump(include=set(_COLUMNS))
+    with _db_lock, _conn() as con:
+        if len(_warehouses(con, store_id)) >= MAX_WAREHOUSES:
+            raise FulfillmentError(409, "limit", f"A store can connect {MAX_WAREHOUSES} warehouses.")
+        con.execute(
+            "INSERT INTO warehouse_locations(id, store_id, tenant_id, encrypted_credentials, credentials_hint,"
+            " created_at, updated_at, name, region, provider, sandbox_mode, supports_dg_hazmat,"
+            " supports_lot_fefo, safety_stock_buffer, priority, allows_cross_border_fallback,"
+            " default_service_level, sla_summary, is_active) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (wid, store_id, tenant_id, sealed, hint, now, now, *(values[c] for c in _COLUMNS)))
+        view = _wh_view(_owned_warehouse(con, wid, store_id, tenant_id), store["slug"])
+    if once:
+        view["webhook_secret_once"] = once
+    return view
+
+
+def update_warehouse(warehouse_id: str, store_id: str, tenant_id: str, body: WarehousePatch) -> dict[str, Any]:
+    store = sf.get_store(store_id, tenant_id)
+    with _db_lock, _conn() as con:
+        row = _owned_warehouse(con, warehouse_id, store_id, tenant_id)
+    if body.provider and body.provider != row["provider"]:
+        raise FulfillmentError(409, "provider_fixed", "Remove this warehouse and add the new provider.")
+    given = body.model_dump(include=set(_COLUMNS), exclude_unset=True, exclude_none=True)
+    _text_ok(given.get("name", ""), given.get("sla_summary", ""))
+    values = {c: given.get(c, row[c]) for c in _COLUMNS}
+    sealed, hint, once = row["encrypted_credentials"], row["credentials_hint"], ""
+    if body.credentials is not None:
+        creds, hint, once = _checked_credentials(row["provider"], body.credentials)
+        sealed = seal_credentials(creds, tenant_id=tenant_id, store_id=store_id, warehouse_id=warehouse_id)
+    with _db_lock, _conn() as con:
+        con.execute(
+            "UPDATE warehouse_locations SET encrypted_credentials=?, credentials_hint=?, updated_at=?, name=?,"
+            " region=?, provider=?, sandbox_mode=?, supports_dg_hazmat=?, supports_lot_fefo=?,"
+            " safety_stock_buffer=?, priority=?, allows_cross_border_fallback=?, default_service_level=?,"
+            " sla_summary=?, is_active=? WHERE id=? AND tenant_id=?",
+            (sealed, hint, _now(), *(values[c] for c in _COLUMNS), warehouse_id, tenant_id))
+        view = _wh_view(_owned_warehouse(con, warehouse_id, store_id, tenant_id), store["slug"])
+    if once:
+        view["webhook_secret_once"] = once
+    return view
+
+
+def delete_warehouse(warehouse_id: str, store_id: str, tenant_id: str) -> None:
+    marks = ",".join("?" * len(FINAL_STATES))
+    with _db_lock, _conn() as con:
+        _owned_warehouse(con, warehouse_id, store_id, tenant_id)
+        if con.execute(f"SELECT 1 FROM fulfillment_shipments WHERE warehouse_id=? AND state NOT IN ({marks})",
+                       (warehouse_id, *FINAL_STATES)).fetchone():
+            raise FulfillmentError(409, "shipments_open", "Finish or cancel its open shipments first.")
+        con.execute("DELETE FROM warehouse_inventory WHERE warehouse_id=?", (warehouse_id,))
+        con.execute("DELETE FROM fulfillment_webhook_events WHERE warehouse_id=?", (warehouse_id,))
+        con.execute("DELETE FROM warehouse_inbounds WHERE warehouse_id=?", (warehouse_id,))
+        con.execute("DELETE FROM warehouse_locations WHERE id=?", (warehouse_id,))
+
+
+# ── Seller: catalog, stock, inbounds ──────────────────────────────────────────
+
+def _sku_products(con: Any, store_id: str) -> list[dict[str, Any]]:
+    return [p for p in _products(con, store_id).values() if p.get("sku")]
+
+
+def sync_catalog(warehouse_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
+    sf.get_store(store_id, tenant_id)
+    with _db_lock, _conn() as con:
+        wh = _owned_warehouse(con, warehouse_id, store_id, tenant_id)
+        products = _sku_products(con, store_id)[:MAX_SYNC_PRODUCTS]
+    client = _adapter(wh)
+    pushed = skipped = 0
+    error = ""
+    for p in products:
+        price = next((x for x in sf.get_prices(p["id"]) if x["currency"] in ("AED", "SAR")), None)
+        item = {"sku": p["sku"], "title": p["name"][:120], "gtin": p.get("gtin") or "",
+                "hs_code": p.get("hs_code") or "", "country_of_origin": p.get("country_of_origin") or "",
+                "weight_grams": p.get("weight_grams"), "length_mm": p.get("length_mm"),
+                "width_mm": p.get("width_mm"), "height_mm": p.get("height_mm"),
+                "price": price["amount_minor"] / 100 if price else None,
+                "currency": price["currency"] if price else None}
+        try:
+            if client.push_product(item):
+                pushed += 1
+            else:
+                skipped += 1
+        except providers.ProviderError as exc:
+            skipped += 1
+            error = exc.code
+            if exc.transient or exc.code == "provider_auth":
+                break
+    return {"pushed": pushed, "skipped": skipped, "error": error}
+
+
+def sync_inventory(warehouse_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
+    sf.get_store(store_id, tenant_id)
+    with _db_lock, _conn() as con:
+        wh = _owned_warehouse(con, warehouse_id, store_id, tenant_id)
+    try:
+        levels = _adapter(wh).pull_inventory()
+    except providers.ProviderError as exc:
+        raise FulfillmentError(502, exc.code, "The warehouse system did not return its stock.") from exc
+    with _db_lock, _conn() as con:
+        updated = _set_levels(con, wh, levels)
+    return {"updated": updated, "unknown_skus": len(levels) - updated}
+
+
+def _set_levels(con: Any, wh: dict[str, Any], levels: dict[str, int]) -> int:
+    known = {p["sku"] for p in _sku_products(con, wh["store_id"])}
+    n = 0
+    for sku, qty in levels.items():
+        if sku not in known:
+            continue
+        _upsert(con, wh, sku, max(0, min(int(qty), 10_000_000)))
+        n += 1
+    return n
+
+
+def _upsert(con: Any, wh: dict[str, Any], sku: str, on_hand: int) -> None:
+    con.execute(
+        "INSERT INTO warehouse_inventory(warehouse_id, store_id, tenant_id, sku, on_hand, updated_at)"
+        " VALUES(?,?,?,?,?,?) ON CONFLICT(warehouse_id, sku) DO UPDATE SET on_hand=excluded.on_hand,"
+        " updated_at=excluded.updated_at",
+        (wh["id"], wh["store_id"], wh["tenant_id"], sku, on_hand, _now()))
+
+
+class MatrixCell(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    warehouse_id: str = Field(..., max_length=64)
+    sku: str = Field(..., min_length=1, max_length=64)
+    on_hand: int = Field(..., ge=0, le=10_000_000)
+
+
+class MatrixIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cells: list[MatrixCell] = Field(default_factory=list, max_length=MAX_MATRIX_ROWS)
+    buffers: dict[str, int] = Field(default_factory=dict, max_length=MAX_WAREHOUSES)
+    sync_store_stock: bool = False
+
+
+def inventory_matrix(store_id: str, tenant_id: str) -> dict[str, Any]:
+    sf.get_store(store_id, tenant_id)
+    with _db_lock, _conn() as con:
+        nodes = _warehouses(con, store_id)
+        stock = _stock(con, store_id)
+        products = _sku_products(con, store_id)[:MAX_MATRIX_ROWS]
+    rows = []
+    for p in sorted(products, key=lambda x: x["sku"]):
+        cells = []
+        for w in nodes:
+            on_hand, reserved = stock.get(w["id"], {}).get(p["sku"], (0, 0))
+            cells.append({"warehouse_id": w["id"], "on_hand": on_hand, "reserved": reserved,
+                          "safety_buffer": w["safety_stock_buffer"],
+                          "sellable": available_to_promise(on_hand, reserved, w["safety_stock_buffer"])})
+        rows.append({"sku": p["sku"], "product_id": p["id"], "title": p["name"], "cells": cells})
+    return {"warehouses": [{"id": w["id"], "name": w["name"], "region": w["region"],
+                            "safety_stock_buffer": w["safety_stock_buffer"]} for w in nodes], "rows": rows}
+
+
+def put_matrix(store_id: str, tenant_id: str, body: MatrixIn) -> dict[str, Any]:
+    sf.get_store(store_id, tenant_id)
+    with _db_lock, _conn() as con:
+        nodes = {w["id"]: w for w in _warehouses(con, store_id)}
+        products = {p["sku"]: p for p in _sku_products(con, store_id)}
+        if any(c.warehouse_id not in nodes for c in body.cells) or any(w not in nodes for w in body.buffers):
+            raise _not_found()
+        if any(c.sku not in products for c in body.cells):
+            raise FulfillmentError(422, "unknown_sku", "A SKU is not in this store.")
+        if any(not 0 <= v <= 500 for v in body.buffers.values()):
+            raise FulfillmentError(422, "buffer", "A safety buffer is 0 to 500 units.")
+        for c in body.cells:
+            _upsert(con, nodes[c.warehouse_id], c.sku, c.on_hand)
+        for wid, buffer in body.buffers.items():
+            con.execute("UPDATE warehouse_locations SET safety_stock_buffer=?, updated_at=? WHERE id=?",
+                        (buffer, _now(), wid))
+        if body.sync_store_stock:
+            # Only the SKUs the seller just edited; never below what is already reserved.
+            for sku in {c.sku for c in body.cells}:
+                total = con.execute("SELECT COALESCE(SUM(on_hand),0) FROM warehouse_inventory"
+                                    " WHERE store_id=? AND sku=?", (store_id, sku)).fetchone()[0]
+                con.execute(
+                    "UPDATE m2m_products SET data_json=json_set(data_json,'$.stock',"
+                    " MAX(?, COALESCE(json_extract(data_json,'$.reserved'),0))) WHERE id=?",
+                    (int(total), products[sku]["id"]))
+    return inventory_matrix(store_id, tenant_id)
+
+
+class InboundLine(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sku: str = Field(..., min_length=1, max_length=64)
+    expected_qty: int = Field(..., ge=1, le=1_000_000)
+    received_qty: int = Field(default=0, ge=0, le=1_000_000)
+
+
+class InboundIn(BaseModel):
+    """The seller's own record of a shipment to a warehouse; nothing is sent to the provider."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(default="", max_length=64)
+    warehouse_id: str = Field(..., max_length=64)
+    external_wro_id: str = Field(default="", max_length=64, pattern=r"^[A-Za-z0-9._\-]*$")
+    status: Literal["DRAFT", "IN_TRANSIT", "ARRIVED", "STOWED"] = "DRAFT"
+    items: list[InboundLine] = Field(..., min_length=1, max_length=100)
+    eta_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+
+
+def list_inbounds(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    sf.get_store(store_id, tenant_id)
+    with _db_lock, _conn() as con:
+        rows = con.execute("SELECT * FROM warehouse_inbounds WHERE store_id=? AND tenant_id=?"
+                           " ORDER BY created_at DESC LIMIT 100", (store_id, tenant_id)).fetchall()
+    return [_inbound_view(r) for r in rows]
+
+
+def _inbound_view(r: Any) -> dict[str, Any]:
+    out = {k: r[k] for k in ("id", "warehouse_id", "external_wro_id", "status", "eta_date", "created_at",
+                             "updated_at")}
+    return out | {"items": json.loads(r["items_json"])}
+
+
+def save_inbound(store_id: str, tenant_id: str, body: InboundIn) -> dict[str, Any]:
+    sf.get_store(store_id, tenant_id)
+    items = json.dumps([x.model_dump() for x in body.items])
+    now = _now()
+    with _db_lock, _conn() as con:
+        _owned_warehouse(con, body.warehouse_id, store_id, tenant_id)
+        if body.id:
+            if not con.execute(
+                "UPDATE warehouse_inbounds SET external_wro_id=?, status=?, items_json=?, eta_date=?,"
+                " updated_at=? WHERE id=? AND store_id=? AND tenant_id=? AND warehouse_id=?",
+                    (body.external_wro_id, body.status, items, body.eta_date, now, body.id, store_id,
+                     tenant_id, body.warehouse_id)).rowcount:
+                raise _not_found()
+            iid = body.id
+        else:
+            iid = "asn_" + uuid.uuid4().hex
+            con.execute(
+                "INSERT INTO warehouse_inbounds(id, store_id, tenant_id, warehouse_id, external_wro_id, status,"
+                " items_json, eta_date, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (iid, store_id, tenant_id, body.warehouse_id, body.external_wro_id, body.status, items,
+                 body.eta_date, now, now))
+        r = con.execute("SELECT * FROM warehouse_inbounds WHERE id=?", (iid,)).fetchone()
+    return _inbound_view(r)
+
+
+# ── Seller: shipments ─────────────────────────────────────────────────────────
+
+_SHOWN = ("id", "checkout_session_id", "warehouse_id", "provider", "external_order_id", "duty_regime",
+          "service_level", "state", "hold_or_exception_reason", "carrier", "tracking_number", "tracking_url",
+          "destination_country", "pii_scrubbed_at", "shipped_at", "delivered_at", "created_at", "updated_at")
+
+
+def _shipment_view(r: Any) -> dict[str, Any]:
+    return {k: r[k] for k in _SHOWN} | {"items": json.loads(r["items_json"])}
+
+
+def list_shipments(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
+    sf.get_store(store_id, tenant_id)
+    scrub_pii()
+    with _db_lock, _conn() as con:
+        rows = con.execute("SELECT * FROM fulfillment_shipments WHERE store_id=? AND tenant_id=?"
+                           " ORDER BY created_at DESC LIMIT 200", (store_id, tenant_id)).fetchall()
+    return [_shipment_view(r) for r in rows]
+
+
+def _owned_shipment(con: Any, shipment_id: str, store_id: str, tenant_id: str) -> Any:
+    r = con.execute("SELECT * FROM fulfillment_shipments WHERE id=? AND store_id=? AND tenant_id=?",
+                    (shipment_id, store_id, tenant_id)).fetchone()
+    if r is None:
+        raise _not_found()
+    return r
+
+
+def _cancel_at_provider(s: Any, wh: dict[str, Any] | None) -> None:
+    if not s["external_order_id"]:
+        return
+    if wh is None:
+        raise FulfillmentError(409, "warehouse_removed", "Cancel it in the warehouse system.")
+    address = open_pii(s["encrypted_shipping_pii"], tenant_id=s["tenant_id"],
+                       order_id=s["checkout_session_id"]) if s["encrypted_shipping_pii"] else None
+    try:
+        _adapter(wh).cancel(s["external_order_id"], address)
+    except providers.ProviderError as exc:
+        message = ("The warehouse already started picking, so it can no longer be cancelled here."
+                   if exc.code == "cancel_locked" else "The warehouse system did not cancel the order.")
+        raise FulfillmentError(409 if not exc.transient else 502, exc.code, message) from exc
+
+
+def _claim(shipment_id: str, store_id: str, tenant_id: str) -> tuple[Any, dict[str, Any] | None]:
+    """One cancel, retry or submit at a time; the row is read after the lock is ours."""
+    now = int(time.time())
+    with _db_lock, _conn() as con:
+        _owned_shipment(con, shipment_id, store_id, tenant_id)
+        if not con.execute("UPDATE fulfillment_shipments SET submit_lock_until=? WHERE id=?"
+                           " AND submit_lock_until<?", (now + SUBMIT_LOCK_S, shipment_id, now)).rowcount:
+            raise FulfillmentError(409, "busy", "The order is being sent right now. Try again in a minute.")
+        return _load(con, shipment_id)
+
+
+def _unclaim(shipment_id: str) -> None:
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE fulfillment_shipments SET submit_lock_until=0 WHERE id=?", (shipment_id,))
+
+
+def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
+    """Stops the shipment only. The buyer's payment is not refunded by this."""
+    s, wh = _claim(shipment_id, store_id, tenant_id)
+    try:
+        if _RANK[s["state"]] >= _RANK["SHIPPED"]:
+            raise FulfillmentError(409, "closed", "This order has left the warehouse or is already closed.")
+        _cancel_at_provider(s, wh)
+        with _db_lock, _conn() as con:
+            _close_reservation(con, s, shipped=False)
+            con.execute("UPDATE fulfillment_shipments SET state='CANCELED', hold_or_exception_reason=NULL,"
+                        " updated_at=? WHERE id=?", (_now(), shipment_id))
+            r = _owned_shipment(con, shipment_id, store_id, tenant_id)
+    finally:
+        _unclaim(shipment_id)
+    return _shipment_view(r) | {"payment_refunded": False}
+
+
+def retry_or_reroute(shipment_id: str, store_id: str, tenant_id: str, warehouse_id: str = "") -> dict[str, Any]:
+    if warehouse_id:
+        with _db_lock, _conn() as con:
+            _owned_warehouse(con, warehouse_id, store_id, tenant_id)
+    s, wh = _claim(shipment_id, store_id, tenant_id)
+    try:
+        _reroute(s, wh, store_id, warehouse_id)
+    finally:
+        _unclaim(shipment_id)
+    submit(shipment_id)
+    with _db_lock, _conn() as con:
+        r = _owned_shipment(con, shipment_id, store_id, tenant_id)
+    return _shipment_view(r)
+
+
+def _reroute(s: Any, wh: dict[str, Any] | None, store_id: str, warehouse_id: str) -> None:
+    if s["state"] not in RETRYABLE:
+        raise FulfillmentError(409, "state", "Only a queued, held or failed order can be sent again.")
+    if not s["encrypted_shipping_pii"]:
+        raise FulfillmentError(409, "address_unavailable",
+                               "There is no address for this order. Ship it from your payment provider's record.")
+    if s["state"] == "QUEUED" and (not warehouse_id or warehouse_id == s["warehouse_id"]):
+        return  # the same request again, under the same reference
+    _cancel_at_provider(s, wh)  # never two live orders for one payment
+    with _db_lock, _conn() as con:
+        _close_reservation(con, s, shipped=False)
+        nw, regime, lines, reason = _plan(con, store_id, json.loads(s["items_json"]),
+                                          s["destination_country"], only=warehouse_id)
+        attempt = s["attempt"] + 1
+        if nw:
+            _reserve(con, nw, _cart(lines))
+        con.execute(
+            "UPDATE fulfillment_shipments SET warehouse_id=?, provider=?, idempotency_uuid=?, attempt=?,"
+            " external_order_id='', duty_regime=?, service_level=?, state=?, hold_or_exception_reason=?,"
+            " items_json=?, reservation_open=?, provider_state_at='', updated_at=? WHERE id=?",
+            (nw["id"] if nw else "", nw["provider"] if nw else "",
+             order_uuid(store_id, s["checkout_session_id"], attempt), attempt, regime,
+             nw["default_service_level"] if nw else "", "QUEUED" if nw else "UNROUTED", reason or None,
+             json.dumps(lines), 1 if nw else 0, _now(), s["id"]))
+
+
+# ── Provider webhooks ─────────────────────────────────────────────────────────
+
+_SHIPBOB_STATES = {"order.shipped": "SHIPPED", "order.shipment.delivered": "DELIVERED",
+                   "order.shipment.tracking.updated": "", "order.shipment.on_hold": "ON_HOLD",
+                   "order.shipment.exception": "EXCEPTION", "order.shipment.cancelled": "CANCELED",
+                   "return.created": "RETURN_INITIATED"}
+_QUIQUP_STATES = {"pending": "SUBMITTED", "picking_started": "PICKING", "ready_for_collection": "PICKING",
+                  "collected": "SHIPPED", "at_depot": "SHIPPED", "in_transit": "SHIPPED",
+                  "out_for_delivery": "OUT_FOR_DELIVERY", "delivery_complete": "DELIVERED",
+                  "on_hold": "ON_HOLD", "delivery_failed": "EXCEPTION", "cancelled": "CANCELED",
+                  "return_to_origin": "RETURN_INITIATED", "returned_to_origin": "RETURN_COMPLETED"}
+_CUSTOM_STATES = {"picking": "PICKING", "on_hold": "ON_HOLD", "exception": "EXCEPTION", "shipped": "SHIPPED",
+                  "out_for_delivery": "OUT_FOR_DELIVERY", "delivered": "DELIVERED", "cancelled": "CANCELED",
+                  "return_initiated": "RETURN_INITIATED", "return_completed": "RETURN_COMPLETED"}
+
+
+def _may_move(current: str, new: str) -> bool:
+    if current == new or current in ("CANCELED", "RETURN_COMPLETED"):
+        return False
+    if current == "DELIVERED":
+        return new.startswith("RETURN_")
+    if new in ("ON_HOLD", "EXCEPTION", "CANCELED"):
+        return _RANK[current] < _RANK["SHIPPED"] or new == "EXCEPTION"
+    if current in ("ON_HOLD", "EXCEPTION"):
+        return new not in ("QUEUED", "UNROUTED")
+    return _RANK[new] > _RANK[current]
+
+
+def _https(url: Any) -> str:
+    u = str(url or "")
+    return u if u.startswith("https://") and len(u) <= 500 and u.isascii() and " " not in u else ""
+
+
+def _plain(v: Any, limit: int = 64) -> str:
+    return "".join(c for c in str(v or "") if c.isprintable())[:limit]
+
+
+def _parse_event(provider: str, payload: dict[str, Any], topic: str) -> dict[str, Any]:
+    """Which of our orders, what state, what tracking. Refs are our uuid or the provider's order id."""
+    out: dict[str, Any] = {"ref": "", "external": "", "state": "", "at": "", "carrier": "",
+                           "number": "", "url": "", "topic": topic}
+    if provider == "quiqup":
+        p = payload.get("payload") or {}
+        raw_state = str(p.get("state") or "")
+        out |= {"ref": str(p.get("uuid") or p.get("partner_order_id") or ""), "external": str(p.get("id") or ""),
+                "state": _QUIQUP_STATES.get(raw_state, ""), "at": str(p.get("state_updated_at") or ""),
+                "url": p.get("tracking_url"), "topic": f"order.{_plain(raw_state, 40)}"}
+        return out
+    if provider == "shipbob":
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        shipments = data.get("shipments")
+        first = shipments[0] if isinstance(shipments, list) and shipments and isinstance(shipments[0], dict) else {}
+        tracking = data.get("tracking") or first.get("tracking") or {}
+        out |= {"ref": str(data.get("reference_id") or ""),
+                "external": str(data.get("order_id") or (data.get("id") if "shipments" in data else "") or ""),
+                "state": _SHIPBOB_STATES.get(topic, ""), "carrier": tracking.get("carrier"),
+                "number": tracking.get("tracking_number"), "url": tracking.get("tracking_url")}
+        return out
+    out |= {"ref": str(payload.get("order_reference") or ""), "external": str(payload.get("order_id") or ""),
+            "state": _CUSTOM_STATES.get(str(payload.get("status") or ""), ""),
+            "at": str(payload.get("occurred_at") or ""), "carrier": payload.get("carrier"),
+            "number": payload.get("tracking_number"), "url": payload.get("tracking_url"),
+            "topic": _plain(payload.get("event") or payload.get("status"), 40)}
+    return out
+
+
+def handle_webhook(slug: str, warehouse_id: str, raw: bytes, headers: Any) -> dict[str, Any]:
+    """Verify, deduplicate, apply - one transaction. No provider is called from here."""
+    with _db_lock, _conn() as con:
+        # Also a store switched off since: its parcels still move.
+        store = con.execute("SELECT id, slug FROM m2m_stores WHERE slug=?", (slug,)).fetchone()
+        row = con.execute("SELECT * FROM warehouse_locations WHERE id=?", (warehouse_id,)).fetchone()
+    if store is None or row is None or row["store_id"] != store["id"]:
+        raise _not_found()
+    wh = dict(row)
+    creds = open_credentials(wh["encrypted_credentials"], tenant_id=wh["tenant_id"],
+                             store_id=wh["store_id"], warehouse_id=wh["id"])
+    secret = creds.get("webhook_secret", "")
+    topic, event_id = "", ""
+    if wh["provider"] == "shipbob":
+        event_id = headers.get("webhook-id", "")
+        topic = _plain(headers.get("x-webhook-topic", ""), 64)
+        ok = verify_shipbob(raw, event_id, headers.get("webhook-timestamp", ""),
+                            headers.get("webhook-signature", ""), secret)
+    elif wh["provider"] == "quiqup":
+        ok = verify_hex(raw, headers.get("x-quiqup-timestamp", ""), headers.get("x-quiqup-signature", ""), secret)
+    else:
+        event_id = headers.get("x-3pl-event-id", "")
+        ok = verify_hex(raw, headers.get("x-3pl-timestamp", ""), headers.get("x-3pl-signature", ""), secret)
+    if not ok:
+        telemetry.security_event(store["slug"], "3pl_bad_signature")
+        raise FulfillmentError(401, "bad_signature", "Signature check failed.")
+    try:
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError("shape")
+        event = _parse_event(wh["provider"], payload, topic)
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise FulfillmentError(400, "bad_payload", "Unreadable event.") from exc
+    if wh["provider"] == "quiqup":
+        # Quiqup sends no event id: the order, its state and when it changed identify one.
+        event_id = hashlib.sha256(f"{event['external']}|{event['topic']}|{event['at']}".encode()).hexdigest()
+    elif wh["provider"] == "custom_3pl" and event_id:
+        # The header is outside the signature; a replay with a new id must not count twice.
+        event_id = hashlib.sha256(raw).hexdigest()
+    if not event_id:
+        raise FulfillmentError(400, "bad_payload", "The event has no id.")
+
+    changed = ""
+    levels = payload.get("items") if wh["provider"] == "custom_3pl" and \
+        payload.get("event") == "inventory.updated" else None
+    with _db_lock, _conn() as con:
+        if con.execute("INSERT OR IGNORE INTO fulfillment_webhook_events(warehouse_id, external_event_id,"
+                       " topic, processed_at) VALUES(?,?,?,?)",
+                       (wh["id"], event_id[:200], event["topic"], _now())).rowcount != 1:
+            return {"received": True, "applied": False}
+        if isinstance(levels, list):
+            _set_levels(con, wh, {str(r["sku"]): r["available"] for r in levels
+                                  if isinstance(r, dict) and r.get("sku") and type(r.get("available")) is int})
+            return {"received": True, "applied": True}
+        s = None
+        if event["ref"]:
+            s = con.execute("SELECT * FROM fulfillment_shipments WHERE warehouse_id=? AND idempotency_uuid=?",
+                            (wh["id"], event["ref"])).fetchone()
+        if s is None and event["external"]:
+            s = con.execute("SELECT * FROM fulfillment_shipments WHERE warehouse_id=? AND external_order_id=?",
+                            (wh["id"], event["external"])).fetchone()
+        if s is None or (event["at"] and event["at"] < s["provider_state_at"]):
+            return {"received": True, "applied": False}
+        new = event["state"] if event["state"] and _may_move(s["state"], event["state"]) else s["state"]
+        now = _now()
+        con.execute(
+            "UPDATE fulfillment_shipments SET state=?, provider_state_at=?, carrier=?, tracking_number=?,"
+            " tracking_url=?, hold_or_exception_reason=?, shipped_at=?, delivered_at=?, updated_at=? WHERE id=?",
+            (new, event["at"] or s["provider_state_at"], _plain(event["carrier"]) or s["carrier"],
+             _plain(event["number"]) or s["tracking_number"], _https(event["url"]) or s["tracking_url"],
+             event["topic"].upper().replace(".", "_")[:200] if new in ("ON_HOLD", "EXCEPTION")
+             else None,
+             s["shipped_at"] or (now if new in ("SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED") else None),
+             s["delivered_at"] or (now if new == "DELIVERED" else None), now, s["id"]))
+        if new != s["state"]:
+            changed = s["id"]
+            _close_reservation(con, s, shipped=new != "CANCELED")
+    if changed:
+        _alert_by_id(changed)
+    scrub_pii()
+    return {"received": True, "applied": True}
+
+
+# ── Buyers and agents ─────────────────────────────────────────────────────────
+
+def tracking(session_id: str) -> dict[str, Any] | None:
+    """Non-personal state for a buyer who proved they own the order (checked by the caller)."""
+    with _db_lock, _conn() as con:
+        r = con.execute("SELECT state, carrier, tracking_number, tracking_url FROM fulfillment_shipments"
+                        " WHERE checkout_session_id=?", (session_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def regional_check(store_id: str, country: str, items: list[tuple[str, int]]) -> dict[str, Any]:
+    """Can one warehouse ship this cart there? Public: no warehouse id, no raw stock."""
+    with _db_lock, _conn() as con:
+        products = _products(con, store_id, [i for i, _ in items])
+        if len(products) != len({i for i, _ in items}):
+            return {"fulfillable": False, "reason": "unknown_product"}
+        wh, regime, _lines, _reason = _plan(
+            con, store_id, [{"product_id": i, "qty": q} for i, q in items], country)
+        stock = _stock(con, store_id)
+    if wh is None:
+        return {"fulfillable": False, "reason": "not_available_for_this_destination"}
+    shown = []
+    for pid, _qty in items:
+        have = stock.get(wh["id"], {}).get(str(products[pid].get("sku")), (0, 0))
+        free = available_to_promise(*have, wh["safety_stock_buffer"])
+        shown.append({"product_id": pid,
+                      "availability": f"{STOCK_CAP}+ available" if free >= STOCK_CAP else f"{free} available"})
+    return {"fulfillable": True, "origin_region": wh["region"], "sla_summary": wh["sla_summary"],
+            "sla_is_seller_stated": True, "customs_regime": regime, "customs_is_estimate": True,
+            "items": shown}
+
+
+def public_hubs(store_id: str) -> list[dict[str, str]]:
+    with _db_lock, _conn() as con:
+        rows = con.execute("SELECT region, sla_summary FROM warehouse_locations WHERE store_id=?"
+                           " AND is_active=1 ORDER BY priority, id", (store_id,)).fetchall()
+    out: list[dict[str, str]] = []
+    for r in rows:
+        hub = {"region": r["region"], "sla_summary": r["sla_summary"]}
+        if hub not in out:
+            out.append(hub)
+    return out
+
+
+# ── Export and closure ────────────────────────────────────────────────────────
+
+def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
+    """No credentials and no address: the hint and the country only."""
+    with _db_lock, _conn() as con:
+        wh = con.execute("SELECT * FROM warehouse_locations WHERE store_id=? AND tenant_id=?",
+                         (store_id, tenant_id)).fetchall()
+        inv = con.execute("SELECT warehouse_id, sku, on_hand, reserved FROM warehouse_inventory"
+                          " WHERE store_id=? AND tenant_id=?", (store_id, tenant_id)).fetchall()
+        shp = con.execute("SELECT * FROM fulfillment_shipments WHERE store_id=? AND tenant_id=?",
+                          (store_id, tenant_id)).fetchall()
+        asn = con.execute("SELECT * FROM warehouse_inbounds WHERE store_id=? AND tenant_id=?",
+                          (store_id, tenant_id)).fetchall()
+    return {"warehouses": [{k: w[k] for k in ("id", *_COLUMNS, "credentials_hint")} for w in wh],
+            "warehouse_inventory": [dict(r) for r in inv],
+            "shipments": [_shipment_view(r) for r in shp],
+            "inbounds": [_inbound_view(r) for r in asn]}
+
+
+def wipe_store(store_id: str) -> None:
+    """A deleted store keeps no 3PL keys and no addresses."""
+    with _db_lock, _conn() as con:
+        con.execute("DELETE FROM fulfillment_webhook_events WHERE warehouse_id IN"
+                    " (SELECT id FROM warehouse_locations WHERE store_id=?)", (store_id,))
+        con.execute("DELETE FROM warehouse_locations WHERE store_id=?", (store_id,))
+        con.execute("DELETE FROM warehouse_inventory WHERE store_id=?", (store_id,))
+        con.execute("UPDATE fulfillment_shipments SET encrypted_shipping_pii=NULL, pii_scrubbed_at=?"
+                    " WHERE store_id=? AND encrypted_shipping_pii IS NOT NULL", (_now(), store_id))
+
+
+PURGE_SQL = {
+    # events first: they are found through the warehouses
+    "fulfillment_webhook_events": "DELETE FROM fulfillment_webhook_events WHERE warehouse_id IN"
+                                  " (SELECT id FROM warehouse_locations WHERE tenant_id=?)",
+    "fulfillment_shipments": "DELETE FROM fulfillment_shipments WHERE tenant_id=?",
+    "warehouse_inbounds": "DELETE FROM warehouse_inbounds WHERE tenant_id=?",
+    "warehouse_inventory": "DELETE FROM warehouse_inventory WHERE tenant_id=?",
+    "warehouse_locations": "DELETE FROM warehouse_locations WHERE tenant_id=?",
+}

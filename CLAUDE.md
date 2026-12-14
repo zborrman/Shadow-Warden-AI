@@ -106,6 +106,19 @@ router prefix, frontend or outside integration. The taxonomy list is our own, ve
 repo and never fetched. A product's own `category_id` counts as a manual assignment; links hold
 extra assignments, pins and exclusions. The buying guide is the seller's text shown as such.
 
+**Task 20 3PL exemption (owner, 2026-12-14).** Three outside providers for the store, each on the
+seller's **own** account: ShipBob (`api.shipbob.com/2026-07`), Quiqup Fulfilment
+(`platform-api.quiqup.com`) and the seller's own warehouse endpoint (public https only,
+address-pinned). Code: `warden/m2m_store/fulfillment_3pl.py` and `providers_3pl.py`; routes on the
+existing store router. **This changes a Task 18 rule, on the owner's instruction:** for a store with
+an active warehouse, the buyer's shipping address is read from the signed Stripe webhook, sealed
+(AES-256-GCM, tenant and order), never returned, exported or logged, and wiped 14 days after
+delivery, cancel or return (90 days at the latest). Stores without a warehouse keep no address.
+PayPlus sends no verified address, so its orders are `UNROUTED`. Credentials are sealed per
+warehouse. The duty regime is an estimate, never a customs determination; delivery wording is the
+seller's. FEFO/lot tracking is the warehouse's, we only route to nodes marked capable. **Not run
+against a real ShipBob, Quiqup or WMS account; ShipBob webhook payload fields are unverified.**
+
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
 "Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
 It brings one new outside integration, the USPTO **TSDR** status API, read-only,

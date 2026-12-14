@@ -1,0 +1,417 @@
+"""Task 20: regional 3PL fulfillment - routing, vault, webhooks, dispatch and public tools."""
+# ruff: noqa: F811, F401
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+
+from warden.m2m_store import closure
+from warden.m2m_store import fulfillment_3pl as f3
+from warden.m2m_store import providers_3pl as providers
+from warden.m2m_store.inventory import _db_lock, get_inventory
+
+from .test_ai_feeds import API, fresh
+from .test_ai_feeds import client as store_client
+from .test_native_checkout import _buy, _row, _store, psp
+from .test_slack_connect import portal, slack_env
+
+# Assembled at run time: no literal here may look like a real secret.
+SB_SECRET = "wh" + "sec_" + base64.b64encode(secrets.token_bytes(32)).decode()
+HOOK = secrets.token_urlsafe(32)
+TOKEN = secrets.token_hex(20)
+ADDRESS = {"line1": "1 Private Lane", "city": "Austin", "state": "TX", "postal_code": "73301", "country": "US"}
+
+
+@pytest.fixture(autouse=True)
+def vault(monkeypatch):
+    monkeypatch.setenv("VAULT_MASTER_KEY", base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
+    monkeypatch.setattr(f3, "_run", lambda fn: fn())  # dispatch in the same thread
+
+
+@pytest.fixture
+def shipbob(monkeypatch):
+    calls: list[httpx.Request] = []
+    state = {"status": 201, "existing": []}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        if req.method == "GET" and req.url.path.endswith("/order"):
+            return httpx.Response(200, json=state["existing"])
+        return httpx.Response(state["status"], json={"id": 9001})
+
+    monkeypatch.setattr(providers, "_TRANSPORT", httpx.MockTransport(handler))
+    return type("ShipBobFake", (), {"calls": calls, "state": state})()
+
+
+@pytest.fixture
+def alerts(monkeypatch):
+    sent: list[tuple] = []
+    monkeypatch.setattr(f3.slack_connect, "notify", lambda *a, **kw: sent.append((a, kw)))
+    return sent
+
+
+# ── Routing ───────────────────────────────────────────────────────────────────
+
+def _wh(wid, region, **over):
+    return {"id": wid, "region": region, "is_active": 1, "supports_dg_hazmat": 0, "supports_lot_fefo": 0,
+            "safety_stock_buffer": 2, "priority": 10, "allows_cross_border_fallback": 0} | over
+
+
+NODES = [_wh("us", "US"), _wh("eu", "EU"), _wh("uk", "UK"), _wh("ae", "AE_MAINLAND"), _wh("fz", "AE_FREEZONE")]
+STOCK = {w["id"]: {"A": (20, 0)} for w in NODES}
+
+
+@pytest.mark.parametrize(("country", "node", "regime"), [
+    ("US", "us", "DOMESTIC_DUTY_CLEARED"),
+    ("DE", "eu", "DOMESTIC_DUTY_CLEARED"),
+    ("GB", "uk", "DOMESTIC_DUTY_CLEARED"),
+    ("AE", "ae", "DOMESTIC_DUTY_CLEARED"),
+    ("SA", "fz", "DUBAI_FZ_REEXPORT_0PCT_UAE_DUTY"),
+])
+def test_routes_by_region(country, node, regime):
+    wh, got = f3.route_order(country=country, cart={"A": 1}, meta={}, warehouses=NODES, stock=STOCK)
+    assert (wh["id"], got) == (node, regime)
+
+
+def test_mainland_short_of_stock_spills_to_the_free_zone():
+    stock = STOCK | {"ae": {"A": (3, 0)}}  # 3 on hand, 2 held back
+    wh, regime = f3.route_order(country="AE", cart={"A": 2}, meta={}, warehouses=NODES, stock=stock)
+    assert (wh["id"], regime) == ("fz", "UAE_FZ_TO_MAINLAND_MIRSAL2_5PCT_DUTY_5PCT_VAT")
+
+
+@pytest.mark.parametrize("meta", [{"dg_hazmat_class": "AEROSOL"}, {"requires_lot_expiry_fefo": True}])
+def test_uncertified_warehouses_are_skipped_even_with_more_stock(meta):
+    nodes = [_wh("big", "US", priority=1),
+             _wh("cert", "US", priority=50, supports_dg_hazmat=1, supports_lot_fefo=1)]
+    wh, _ = f3.route_order(country="US", cart={"A": 1}, meta={"A": meta}, warehouses=nodes,
+                           stock={"big": {"A": (999, 0)}, "cert": {"A": (10, 0)}})
+    assert wh["id"] == "cert"
+
+
+def test_no_warehouse_and_explicit_cross_border_fallback():
+    assert f3.route_order(country="JP", cart={"A": 1}, meta={}, warehouses=NODES, stock=STOCK)[0] is None
+    nodes = [_wh("us", "US", allows_cross_border_fallback=1)]
+    wh, regime = f3.route_order(country="JP", cart={"A": 1}, meta={}, warehouses=nodes, stock=STOCK)
+    assert (wh["id"], regime) == ("us", "CROSS_BORDER_EXPORT")
+
+
+def test_order_uuid_is_stable_and_changes_per_attempt():
+    assert f3.order_uuid("s", "o") == f3.order_uuid("s", "o") != f3.order_uuid("s", "o", 2)
+
+
+# ── Vault and signatures ──────────────────────────────────────────────────────
+
+def test_sealed_values_are_bound_to_their_owner():
+    blob = f3.seal_pii({"name": "Buyer"}, tenant_id="t", order_id="o1")
+    assert "Buyer" not in blob
+    assert f3.open_pii(blob, tenant_id="t", order_id="o1")["name"] == "Buyer"
+    with pytest.raises(f3.FulfillmentError):
+        f3.open_pii(blob, tenant_id="t", order_id="o2")
+    creds = f3.seal_credentials({"access_token": TOKEN}, tenant_id="t", store_id="s", warehouse_id="w1")
+    with pytest.raises(f3.FulfillmentError):
+        f3.open_credentials(creds, tenant_id="t", store_id="s", warehouse_id="w2")
+
+
+def test_no_vault_key_fails_closed(monkeypatch):
+    monkeypatch.delenv("VAULT_MASTER_KEY")
+    with pytest.raises(f3.FulfillmentError) as err:
+        f3.seal_pii({"name": "x"}, tenant_id="t", order_id="o")
+    assert err.value.status == 503
+
+
+def _sb_headers(raw, *, event_id="msg_1", topic="order.shipped", age=0, secret=SB_SECRET):
+    ts = str(int(time.time()) - age)
+    key = base64.b64decode(secret.removeprefix("wh" + "sec_"))
+    sig = base64.b64encode(hmac.new(key, f"{event_id}.{ts}.".encode() + raw, hashlib.sha256).digest()).decode()
+    return {"webhook-id": event_id, "webhook-timestamp": ts, "webhook-signature": f"v1,{sig}",
+            "x-webhook-topic": topic}
+
+
+def _hex_headers(raw, prefix, *, age=0, secret=HOOK):
+    ts = str(int(time.time()) - age)
+    sig = hmac.new(secret.encode(), f"{ts}.".encode() + raw, hashlib.sha256).hexdigest()
+    return {f"x-{prefix}-timestamp": ts, f"x-{prefix}-signature": sig}
+
+
+def test_signature_checks():
+    raw = b'{"a":1}'
+    h = _sb_headers(raw)
+    args = (h["webhook-id"], h["webhook-timestamp"], h["webhook-signature"], SB_SECRET)
+    assert f3.verify_shipbob(raw, *args)
+    assert not f3.verify_shipbob(raw + b" ", *args)
+    old = _sb_headers(raw, age=301)
+    assert not f3.verify_shipbob(raw, "msg_1", old["webhook-timestamp"], old["webhook-signature"], SB_SECRET)
+    q = _hex_headers(raw, "quiqup")
+    assert f3.verify_hex(raw, q["x-quiqup-timestamp"], q["x-quiqup-signature"], HOOK)
+    assert not f3.verify_hex(raw, q["x-quiqup-timestamp"], "é" * 64, HOOK)
+    stale = _hex_headers(raw, "quiqup", age=301)
+    assert not f3.verify_hex(raw, stale["x-quiqup-timestamp"], stale["x-quiqup-signature"], HOOK)
+
+
+# ── Order to shipment ─────────────────────────────────────────────────────────
+
+def _set_product(pid, **fields):
+    product = get_inventory().get_product(pid)
+    get_inventory().add_product(product.model_copy(update=fields), tenant_id=product.tenant_id)
+
+
+def _warehouse(store_client, sid, **over):
+    body = {"name": "USA ShipBob", "region": "US", "provider": "shipbob", "sla_summary": "2-day ground",
+            "credentials": {"access_token": TOKEN, "channel_id": "55", "webhook_secret": SB_SECRET}} | over
+    r = store_client.post(f"{API}/stores/{sid}/warehouses", json=body)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _setup(portal, store_client, *, on_hand=10, **warehouse):
+    sid, pid = _store(portal, store_client)
+    _set_product(pid, sku="PAINT-1", stock=50)
+    wh = _warehouse(store_client, sid, **warehouse)
+    r = store_client.put(f"{API}/stores/{sid}/inventory-matrix",
+                         json={"cells": [{"warehouse_id": wh["id"], "sku": "PAINT-1", "on_hand": on_hand}]})
+    assert r.status_code == 200, r.text
+    return sid, pid, wh
+
+
+def _pay(store_client, order, address=ADDRESS):
+    raw = json.dumps({"id": "evt_" + secrets.token_hex(6), "type": "checkout.session.completed", "data": {"object": {
+        "id": _row(order["checkout_session_id"])["provider_session_id"],
+        "client_reference_id": order["checkout_session_id"], "payment_status": "paid",
+        "amount_total": order["total_minor"], "currency": "usd",
+        "customer_details": {"email": "buyer@example.com", "phone": "+15550100"},
+        "collected_information": {"shipping_details": {"name": "Private Buyer", "address": address}}}}}).encode()
+    from .test_native_checkout import HOOK as STRIPE_HOOK
+    ts = str(int(time.time()))
+    sig = hmac.new(STRIPE_HOOK.encode(), ts.encode() + b"." + raw, hashlib.sha256).hexdigest()
+    r = store_client.post(f"{API}/storefront/shop-a/webhooks/stripe", content=raw,
+                          headers={"stripe-signature": f"t={ts},v1={sig}"})
+    assert r.status_code == 200, r.text
+
+
+def _shipments(store_client, sid):
+    return store_client.get(f"{API}/stores/{sid}/shipments").json()
+
+
+def _raw_shipment():
+    with _db_lock, f3._conn() as con:
+        return dict(con.execute("SELECT * FROM fulfillment_shipments").fetchone())
+
+
+def _order(store_client, pid, qty=2):
+    r = _buy(store_client, pid, qty=qty)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _cell(store_client, sid):
+    return store_client.get(f"{API}/stores/{sid}/inventory-matrix").json()["rows"][0]["cells"][0]
+
+
+def test_paid_order_is_routed_reserved_and_sent(psp, portal, store_client, shipbob, alerts):
+    sid, pid, wh = _setup(portal, store_client)
+    order = _order(store_client, pid)
+    assert "phone_number_collection[enabled]" in psp.calls[-1]["data"]
+    _pay(store_client, order)
+    ship = _shipments(store_client, sid)[0]
+    assert (ship["state"], ship["warehouse_id"], ship["external_order_id"]) == ("SUBMITTED", wh["id"], "9001")
+    sent = shipbob.calls[-1]
+    assert sent.headers["shipbob_channel_id"] == "55" and sent.url.host == "api.shipbob.com"
+    body = json.loads(sent.content)
+    assert body["type"] == "DTC" and body["recipient"]["address"]["city"] == "Austin"
+    cell = _cell(store_client, sid)
+    assert (cell["on_hand"], cell["reserved"]) == (8, 0)
+    assert "Private Buyer" not in json.dumps(ship)
+    assert "Private" not in _raw_shipment()["encrypted_shipping_pii"]
+    status = store_client.post(f"{API}/storefront/shop-a/checkout/status", json={
+        "checkout_session_id": order["checkout_session_id"], "status_token": order["status_token"]}).json()
+    assert status["fulfillment"]["state"] == "SUBMITTED"
+
+
+def test_provider_outage_stays_queued_and_retry_does_not_duplicate(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    shipbob.state["status"] = 503
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    ship = _shipments(store_client, sid)[0]
+    assert ship["state"] == "QUEUED" and _cell(store_client, sid)["reserved"] == 2
+    ref = json.loads(shipbob.calls[-1].content)["reference_id"]
+    shipbob.state["existing"] = [{"id": 777, "reference_id": ref}]  # it did arrive the first time
+    posts = sum(c.method == "POST" for c in shipbob.calls)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/retry-or-reroute", json={})
+    assert r.json()["state"] == "SUBMITTED" and r.json()["external_order_id"] == "777"
+    assert sum(c.method == "POST" for c in shipbob.calls) == posts
+
+
+def test_no_address_or_no_stock_is_unrouted_and_alerted(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    order = _order(store_client, pid)
+    _pay(store_client, order, address={})
+    ship = _shipments(store_client, sid)[0]
+    assert (ship["state"], ship["hold_or_exception_reason"]) == ("UNROUTED", "ADDRESS_UNAVAILABLE")
+    assert _cell(store_client, sid)["reserved"] == 0 and not shipbob.calls
+    facts = alerts[-1][0][3]
+    assert set(facts) == {"Warehouse", "Order ID", "Duty Regime", "Reason Code"}
+
+
+def test_store_without_a_warehouse_keeps_no_address(psp, portal, store_client):
+    sid, pid = _store(portal, store_client)
+    order = _order(store_client, pid)
+    assert "phone_number_collection[enabled]" not in psp.calls[-1]["data"]
+    _pay(store_client, order)
+    assert _shipments(store_client, sid) == []
+
+
+def test_shipbob_webhooks_verify_deduplicate_and_alert_once(psp, portal, store_client, shipbob, alerts):
+    sid, pid, wh = _setup(portal, store_client)
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    url = f"{API}/storefront/shop-a/webhooks/3pl/{wh['id']}"
+    ref = _raw_shipment()["idempotency_uuid"]
+    raw = json.dumps({"reference_id": ref}).encode()
+    assert store_client.post(url, content=raw, headers=_sb_headers(raw, age=400)).status_code == 401
+    assert store_client.post(url, content=raw + b" ", headers=_sb_headers(raw)).status_code == 401
+    assert store_client.post(url, content=b"x" * (64 * 1024 + 1)).status_code == 413
+    assert store_client.post(url.replace(wh["id"], "wh_nope"), content=raw).status_code == 404
+
+    hold = _sb_headers(raw, event_id="msg_hold", topic="order.shipment.on_hold")
+    assert store_client.post(url, content=raw, headers=hold).json()["applied"] is True
+    n = len(alerts)
+    assert store_client.post(url, content=raw, headers=hold).json()["applied"] is False
+    assert len(alerts) == n and alerts[-1][0][2] == "fulfillment_exception"
+    assert "Private" not in json.dumps(alerts[-1][0][3])
+
+    done = json.dumps({"reference_id": ref, "tracking": {"carrier": "UPS", "tracking_number": "1Z1",
+                                                        "tracking_url": "javascript:alert(1)"}}).encode()
+    store_client.post(url, content=done, headers=_sb_headers(done, event_id="m2", topic="order.shipped"))
+    store_client.post(url, content=done, headers=_sb_headers(done, event_id="m3", topic="order.shipment.delivered"))
+    late = _sb_headers(raw, event_id="m4", topic="order.shipment.on_hold")
+    store_client.post(url, content=raw, headers=late)
+    ship = _shipments(store_client, sid)[0]
+    assert (ship["state"], ship["tracking_number"], ship["tracking_url"]) == ("DELIVERED", "1Z1", "")
+
+
+def test_addresses_are_scrubbed_after_delivery(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    _pay(store_client, _order(store_client, pid))
+    then = (datetime.now(UTC) - timedelta(days=15)).isoformat()
+    with _db_lock, f3._conn() as con:
+        con.execute("UPDATE fulfillment_shipments SET state='DELIVERED', delivered_at=?, tracking_number='1Z2'",
+                    (then,))
+    ship = _shipments(store_client, sid)[0]
+    assert ship["pii_scrubbed_at"] and ship["tracking_number"] == "1Z2" and ship["destination_country"] == "US"
+    assert _raw_shipment()["encrypted_shipping_pii"] is None
+
+
+def test_export_and_purge(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    _pay(store_client, _order(store_client, pid))
+    dump = closure.dumps(closure.export_tenant("tenant-a"))
+    for secret in (TOKEN, SB_SECRET, "Private Lane", "Private Buyer", "encrypted_"):
+        assert secret not in dump
+    removed = closure.purge_tenant("tenant-a")
+    assert removed["fulfillment_shipments"] == 1 and removed["warehouse_locations"] == 1
+
+
+def test_another_tenant_gets_404_and_secrets_are_never_returned(psp, portal, store_client):
+    sid, pid, wh = _setup(portal, store_client)
+    listed = store_client.get(f"{API}/stores/{sid}/warehouses").text
+    assert TOKEN not in listed and SB_SECRET not in listed and wh["id"] in listed
+    other = {"X-Test-Tenant": "tenant-b"}
+    for path in ("warehouses", "shipments", "inventory-matrix", "inbounds"):
+        assert store_client.get(f"{API}/stores/{sid}/{path}", headers=other).status_code == 404
+    assert store_client.delete(f"{API}/stores/{sid}/warehouses/{wh['id']}", headers=other).status_code == 404
+
+
+# ── Quiqup and the seller's own system ────────────────────────────────────────
+
+def _with_provider(psp, portal, store_client, provider, creds, region="AE_MAINLAND"):
+    return _setup(portal, store_client, provider=provider, region=region, credentials=creds,
+                  allows_cross_border_fallback=True)
+
+
+def test_quiqup_cancel_is_locked_once_picking_started(psp, portal, store_client, monkeypatch, alerts):
+    seen: list[httpx.Request] = []
+    status = {"value": "pending"}
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(200, json={"id": "26000001", "status": status["value"]})
+
+    monkeypatch.setattr(providers, "_TRANSPORT", httpx.MockTransport(handler))
+    sid, pid, wh = _with_provider(psp, portal, store_client, "quiqup",
+                                  {"access_token": TOKEN, "webhook_secret": HOOK})
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+    assert ship["state"] == "SUBMITTED" and seen[-1].url.host == "platform-api.quiqup.com"
+
+    url = f"{API}/storefront/shop-a/webhooks/3pl/{wh['id']}"
+    raw = json.dumps({"payload": {"id": 26000001, "state": "picking_started",
+                                  "state_updated_at": "2027-01-01T00:00:00Z"}}).encode()
+    assert store_client.post(url, content=raw, headers=_hex_headers(raw, "quiqup")).json()["applied"] is True
+    assert store_client.post(url, content=raw, headers=_hex_headers(raw, "quiqup")).json()["applied"] is False
+    status["value"] = "picking_started"
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "cancel_locked"
+    assert not any(q.method == "PATCH" for q in seen)
+
+
+def test_custom_endpoint_must_be_public_https(psp, portal, store_client):
+    sid, _ = _store(portal, store_client)
+    for endpoint in ("http://wms.example.com", "https://127.0.0.1", "https://169.254.169.254/x",
+                     "https://10.0.0.5", "https://user@wms.example.com"):
+        r = store_client.post(f"{API}/stores/{sid}/warehouses", json={
+            "name": "Own", "region": "EU", "provider": "custom_3pl", "credentials": {"endpoint": endpoint}})
+        assert r.status_code == 422, endpoint
+
+
+def test_custom_replay_with_a_new_event_id_is_applied_once(psp, portal, store_client, monkeypatch, alerts):
+    monkeypatch.setattr(providers, "clean_endpoint", lambda url: url)
+    sid, pid, wh = _with_provider(psp, portal, store_client, "custom_3pl",
+                                  {"endpoint": "https://wms.example.com", "webhook_secret": HOOK}, region="EU")
+    url = f"{API}/storefront/shop-a/webhooks/3pl/{wh['id']}"
+    raw = json.dumps({"event": "inventory.updated", "items": [{"sku": "PAINT-1", "available": 4}]}).encode()
+    first = store_client.post(url, content=raw, headers=_hex_headers(raw, "3pl") | {"x-3pl-event-id": "a"})
+    again = store_client.post(url, content=raw, headers=_hex_headers(raw, "3pl") | {"x-3pl-event-id": "b"})
+    assert first.json()["applied"] is True and again.json()["applied"] is False
+    assert _cell(store_client, sid)["on_hand"] == 4
+
+
+# ── Public tools ──────────────────────────────────────────────────────────────
+
+def _mcp(store_client, name, args):
+    r = store_client.post(f"{API}/storefront/shop-a/mcp", json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_regional_check_shows_no_warehouse_secret_or_exact_stock(psp, portal, store_client):
+    sid, pid, wh = _setup(portal, store_client, on_hand=40)
+    out = _mcp(store_client, "check_regional_fulfillment",
+               {"country_code": "us", "items": [{"product_id": pid, "quantity": 1}]})["result"]
+    body = out["structuredContent"]
+    assert body["fulfillable"] is True and body["origin_region"] == "US" and body["customs_is_estimate"] is True
+    assert body["items"] == [{"product_id": pid, "availability": "10+ available"}]
+    assert wh["id"] not in json.dumps(out) and "38" not in json.dumps(out)
+    profile = store_client.get(f"{API}/storefront/shop-a/ai/ucp-profile").json()
+    assert profile["fulfillment"]["hubs"] == [{"region": "US", "sla_summary": "2-day ground"}]
+
+
+def test_tracking_needs_the_order_token(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    ok = _mcp(store_client, "get_shipment_tracking", {
+        "checkout_session_id": order["checkout_session_id"], "status_token": order["status_token"]})
+    assert ok["result"]["structuredContent"]["fulfillment"]["state"] == "SUBMITTED"
+    bad = _mcp(store_client, "get_shipment_tracking", {
+        "checkout_session_id": order["checkout_session_id"], "status_token": secrets.token_urlsafe(32)})
+    assert bad["result"]["isError"] is True and "1 Private" not in json.dumps(bad)

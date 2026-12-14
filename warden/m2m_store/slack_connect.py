@@ -166,6 +166,8 @@ EVENTS: dict[str, tuple[str, str]] = {
     "quota": ("notify_quota_80pct", "ops_alerts_channel_id"),
     "connect_optin": ("notify_quote_requests", "sales_channel_id"),
     "paid_order": ("notify_quote_requests", "sales_channel_id"),
+    # Task 20: held, failed or unroutable shipments go with the other store exceptions.
+    "fulfillment_exception": ("notify_site_quarantine", "ops_alerts_channel_id"),
 }
 _TITLES = {
     "quote_request": "New quote request", "cart_handoff": "Signed cart handoff",
@@ -173,9 +175,10 @@ _TITLES = {
     "doc_stale": "Supplier invoice older than 180 days", "quota": "Plan limit nearly reached",
     "connect_optin": "Buyer asked for a Slack Connect channel",
     "paid_order": "Paid native order",
+    "fulfillment_exception": "Shipment needs attention",
 }
 _PATHS = {
-    "paid_order": "/store/manage/", "quote_request": "/store/manage/", "cart_handoff": "/store/manage/", "conversion": "/store/manage/",
+    "fulfillment_exception": "/store/manage/", "paid_order": "/store/manage/", "quote_request": "/store/manage/", "cart_handoff": "/store/manage/", "conversion": "/store/manage/",
     "site_quarantine": "/store/manage/", "doc_stale": "/store/manage/", "quota": "/settings/",
 }
 
