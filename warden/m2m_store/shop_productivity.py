@@ -509,14 +509,19 @@ def set_unit_economics(store_id: str, product_id: str, tenant_id: str,
         con.execute(
             "INSERT OR IGNORE INTO m2m_product_unit_economics(product_id, store_id, tenant_id, updated_at)"
             " VALUES(?,?,?,?)", (product_id, store_id, tenant_id, _now_iso()))
+        con.execute("UPDATE m2m_product_unit_economics SET store_id=?, updated_at=?"
+                    " WHERE product_id=? AND tenant_id=?", (store_id, _now_iso(), product_id, tenant_id))
         if "cogs_minor" in sent:
-            con.execute("UPDATE m2m_product_unit_economics SET cogs_minor=?, updated_at=? WHERE product_id=?",
-                        (body.cogs_minor, _now_iso(), product_id))
+            con.execute("UPDATE m2m_product_unit_economics SET cogs_minor=? WHERE product_id=? AND tenant_id=?",
+                        (body.cogs_minor, product_id, tenant_id))
         if body.supplier_lead_time_days is not None:
-            con.execute("UPDATE m2m_product_unit_economics SET supplier_lead_time_days=?, updated_at=?"
-                        " WHERE product_id=?", (body.supplier_lead_time_days, _now_iso(), product_id))
-    return {"product_id": product_id} | {
-        k: v for k, v in economics(store_id, tenant_id)[product_id].items() if k != "product_id"}
+            con.execute("UPDATE m2m_product_unit_economics SET supplier_lead_time_days=?"
+                        " WHERE product_id=? AND tenant_id=?",
+                        (body.supplier_lead_time_days, product_id, tenant_id))
+        saved = con.execute(
+            "SELECT product_id, cogs_minor, supplier_lead_time_days FROM m2m_product_unit_economics"
+            " WHERE product_id=? AND tenant_id=?", (product_id, tenant_id)).fetchone()
+    return dict(saved)
 
 
 def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:

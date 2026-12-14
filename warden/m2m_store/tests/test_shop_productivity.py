@@ -14,6 +14,8 @@ from warden.m2m_store.inventory import _conn, _db_lock
 
 from .test_ai_feeds import API, _product, _store, fresh
 from .test_ai_feeds import client as store_client
+from .test_native_checkout import _buy, _stripe_hook, psp
+from .test_native_checkout import _store as _paying_store
 from .test_slack_connect import _as, _connect, _route, fake, portal, slack_env
 
 BASE = "/portal/productivity"
@@ -98,6 +100,17 @@ def test_unpaid_requests_never_count_as_revenue(store_client):
     [row] = sp.store_report(sid, "tenant-a", 30)["rows"]
     assert (row.paid_checkout_revenue_minor, row.seller_confirmed_revenue_minor) == (2000, 3000)
     assert row.units_sold == 6 and row.quote_demand_units == 11
+
+
+def test_a_card_payment_is_counted_once(store_client, portal, slack_env, psp):
+    sid, pid = _paying_store(portal, store_client)
+    order = _buy(store_client, pid).json()
+    assert _stripe_hook(store_client, order).status_code == 200
+    report = sp.store_report(sid, "tenant-a", 30)
+    [row] = report["rows"]
+    assert report["current"]["orders"] == 1 and row.units_sold == 2
+    assert row.seller_confirmed_revenue_minor == 0
+    assert row.revenue_minor == 2 * row.price_minor
 
 
 # 2 -- categories ---------------------------------------------------------------
