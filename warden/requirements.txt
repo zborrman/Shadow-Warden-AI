@@ -54,7 +54,7 @@ prometheus-client>=0.26.0
 # ‼ Do NOT add torch here — it would let pip pull the CUDA build from PyPI.
 
 # Transformers (HuggingFace) — used by SemanticGuard for embedding-based analysis
-transformers>=5.24.1
+transformers>=5.27.1
 
 # Fast sentence embeddings — local, no API calls, GDPR-safe
 sentence-transformers>=6.3.0
