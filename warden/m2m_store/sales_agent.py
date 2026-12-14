@@ -809,7 +809,9 @@ def _tools_for(store: dict[str, Any], channel: str) -> dict[str, tuple[str, type
         if native_checkout.enabled(store["id"]):
             tools |= HOSTED_TOOLS
         if warehouses:
-            tools |= FULFILLMENT_TOOLS | TRACKING_TOOLS
+            tools |= FULFILLMENT_TOOLS
+        if warehouses or fulfillment_3pl.has_shipments(store["id"]):  # open orders outlive a warehouse
+            tools |= TRACKING_TOOLS
     return tools
 
 

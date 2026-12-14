@@ -15,6 +15,11 @@ log = logging.getLogger("warden.workers.gdpr_retention")
 
 async def run_gdpr_retention(ctx: dict) -> dict:
     """ARQ task entrypoint for daily GDPR log retention enforcement."""
+    try:  # sealed 3PL addresses expire even for a store nobody opens
+        from warden.m2m_store import fulfillment_3pl
+        log.info("3PL retention: %d addresses wiped", fulfillment_3pl.scrub_pii())
+    except Exception as exc:
+        log.error("3PL retention failed: %s", type(exc).__name__)
     try:
         from warden.api.gdpr import run_retention_purge  # noqa: PLC0415
         removed = await run_retention_purge()

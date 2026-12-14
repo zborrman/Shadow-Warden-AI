@@ -113,10 +113,19 @@ def _count(value: Any) -> int:
     return value if type(value) is int and 0 <= value <= 10_000_000 else 0
 
 
+def _rows(res: Any, key: str) -> list[dict[str, Any]]:
+    rows = res.get(key) if isinstance(res, dict) else None
+    if not isinstance(rows, list):
+        raise ProviderError("provider_bad_response")
+    return [r for r in rows if isinstance(r, dict)]
+
+
 # ── ShipBob ───────────────────────────────────────────────────────────────────
 
 class ShipBob:
-    def __init__(self, creds: dict[str, str], *, sandbox: bool):
+    def __init__(self, creds: dict[str, str], *, sandbox: bool, location_id: int | None = None,
+                 origin: dict[str, str] | None = None):
+        self.location = location_id
         self.base = SHIPBOB_HOSTS[bool(sandbox)]
         self.headers = {"Authorization": f"Bearer {creds['access_token']}", "Content-Type": "application/json"}
         self.channel = creds["channel_id"]
@@ -150,6 +159,7 @@ class ShipBob:
         res = self._req("POST", "/order", {
             "type": "DTC", "reference_id": ref, "shipping_method": service_level or "Standard",
             "recipient": recipient,
+            **({"location_id": self.location} if self.location else {}),
             "products": [{"reference_id": x["sku"], "name": x["title"], "quantity": x["qty"]} for x in lines],
         }, channel=True)
         if not isinstance(res, dict) or res.get("id") is None:
@@ -157,7 +167,10 @@ class ShipBob:
         return str(res["id"])
 
     def cancel(self, external_id: str, address: dict[str, str] | None) -> None:
-        self._req("POST", f"/order/{quote(external_id, safe='')}:cancel")
+        res = self._req("POST", f"/order/{quote(external_id, safe='')}:cancel", channel=True)
+        results = res.get("canceled_shipment_results") if isinstance(res, dict) else None
+        if any(isinstance(r, dict) and r.get("is_success") is False for r in results or []):
+            raise ProviderError("cancel_failed")
 
     def push_product(self, item: dict[str, Any]) -> bool:
         variant: dict[str, Any] = {"name": item["title"], "sku": item["sku"]}
@@ -170,14 +183,25 @@ class ShipBob:
         self._req("POST", "/product", {"name": item["title"], "variants": [variant]}, channel=True)
         return True
 
-    def pull_inventory(self) -> dict[str, int]:
+    def _at_location(self, inventory_id: Any) -> int:
+        res = self._req("GET", f"/inventory-level/{quote(str(inventory_id), safe='')}/locations")
+        rows = res if isinstance(res, list) else [res]
+        for row in rows:
+            for loc in (row.get("locations") or [] if isinstance(row, dict) else []):
+                if isinstance(loc, dict) and loc.get("location_id") == self.location:
+                    return _count(loc.get("fulfillable_quantity"))
+        return 0
+
+    def pull_inventory(self, skus: set[str]) -> dict[str, int]:
         out: dict[str, int] = {}
         url = self.base + "/inventory-level?PageSize=250"
         for _ in range(MAX_PAGES):
             page = _call("GET", url, headers=self.headers)
-            for r in page.get("items") or []:
-                if r.get("sku"):
-                    out[str(r["sku"])] = _count(r.get("total_fulfillable_quantity"))
+            for r in _rows(page, "items"):
+                sku = str(r.get("sku") or "")
+                if sku in skus:  # account-wide unless a fulfillment center is named
+                    out[sku] = (self._at_location(r.get("inventory_id")) if self.location
+                                else _count(r.get("total_fulfillable_quantity")))
             nxt = str(page.get("next") or "")
             if not nxt:
                 break
@@ -192,7 +216,9 @@ class ShipBob:
 # ── Quiqup (Fulfilment API) ───────────────────────────────────────────────────
 
 class Quiqup:
-    def __init__(self, creds: dict[str, str], *, sandbox: bool):
+    def __init__(self, creds: dict[str, str], *, sandbox: bool, location_id: int | None = None,
+                 origin: dict[str, str] | None = None):
+        self.origin = origin
         self.base = QUIQUP_HOSTS[bool(sandbox)] + "/api/fulfilment"
         self.headers = {"Authorization": f"Bearer {creds['access_token']}", "Content-Type": "application/json"}
 
@@ -216,11 +242,15 @@ class Quiqup:
                      *, service_level: str, duty_regime: str) -> str:
         if not address.get("phone"):
             raise ProviderError("phone_required")
+        if not self.origin:
+            raise ProviderError("origin_required")
         res = self._req("POST", "/orders", {
             "uuid": ref, "partner_order_id": ref, "payment_mode": "pre_paid",
             "service_kind": service_level or "partner_next_day",
             "products": [{"sku": x["sku"], "quantity": x["qty"]} for x in lines],
             "shipping_address": self._address(address),
+            "origin_address": self.origin | {"first_name": self.origin["name"]},
+            "currency": "SAR" if address["country"] == "SA" else "AED",  # nothing is collected: pre_paid
         })
         order = res.get("order", res) if isinstance(res, dict) else {}
         if order.get("id") is None:
@@ -251,11 +281,12 @@ class Quiqup:
         self._req("POST", "/products", body)
         return True
 
-    def pull_inventory(self) -> dict[str, int]:
+    def pull_inventory(self, skus: set[str]) -> dict[str, int]:
         out: dict[str, int] = {}
         for page in range(1, MAX_PAGES + 1):
             res = self._req("GET", f"/inventory?limit=100&page={page}")
-            rows = res if isinstance(res, list) else (res.get("items") or res.get("data") or [])
+            rows = res if isinstance(res, list) else _rows(res, "items" if "items" in res else "data") \
+                if isinstance(res, dict) else _rows(res, "items")
             for r in rows:
                 if isinstance(r, dict) and r.get("sku"):
                     out[str(r["sku"])] = _count(r.get("available"))  # never "total"
@@ -269,7 +300,8 @@ class Quiqup:
 class Custom3PL:
     """Signed JSON: the same HMAC scheme the system uses to call us back."""
 
-    def __init__(self, creds: dict[str, str], *, sandbox: bool):
+    def __init__(self, creds: dict[str, str], *, sandbox: bool, location_id: int | None = None,
+                 origin: dict[str, str] | None = None):
         self.base = creds["endpoint"]
         self.secret = creds["signing_secret"].encode()
 
@@ -299,14 +331,14 @@ class Custom3PL:
         self._req("POST", "/products", {k: v for k, v in item.items() if k != "price" and v})
         return True
 
-    def pull_inventory(self) -> dict[str, int]:
-        res = self._req("GET", "/inventory")
-        return {str(r["sku"]): _count(r.get("available")) for r in (res.get("items") or [])
-                if isinstance(r, dict) and r.get("sku")}
+    def pull_inventory(self, skus: set[str]) -> dict[str, int]:
+        return {str(r["sku"]): _count(r.get("available"))
+                for r in _rows(self._req("GET", "/inventory"), "items") if r.get("sku")}
 
 
 ADAPTERS = {"shipbob": ShipBob, "quiqup": Quiqup, "custom_3pl": Custom3PL}
 
 
-def adapter(provider: str, creds: dict[str, str], *, sandbox: bool) -> Any:
-    return ADAPTERS[provider](creds, sandbox=sandbox)
+def adapter(provider: str, creds: dict[str, str], *, sandbox: bool, location_id: int | None = None,
+            origin: dict[str, str] | None = None) -> Any:
+    return ADAPTERS[provider](creds, sandbox=sandbox, location_id=location_id, origin=origin)

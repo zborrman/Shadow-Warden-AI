@@ -566,10 +566,12 @@ async def patch_store(store_id: str, body: StorePatch, auth: AuthResult = OwnerD
 async def delete_store(store_id: str, auth: AuthResult = OwnerDep):
     try:
         with _store_errors():
-            sf.delete_store(store_id, auth.tenant_id)
+            sf.get_store(store_id, auth.tenant_id)
+            # Wipes first: if one fails the store is still there and the same request runs them again.
             native_checkout.wipe_store(store_id)  # a deleted store keeps no payment keys
             fulfillment_3pl.wipe_store(store_id)  # nor 3PL keys or buyer addresses
             variants.wipe_store(store_id)
+            sf.delete_store(store_id, auth.tenant_id)
     finally:
         await asyncio.to_thread(ai_feeds.invalidate_store, store_id)
 

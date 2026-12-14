@@ -304,8 +304,8 @@ def test_addresses_are_scrubbed_after_delivery(psp, portal, store_client, shipbo
     _pay(store_client, _order(store_client, pid))
     then = (datetime.now(UTC) - timedelta(days=15)).isoformat()
     with _db_lock, f3._conn() as con:
-        con.execute("UPDATE fulfillment_shipments SET state='DELIVERED', delivered_at=?, tracking_number='1Z2'",
-                    (then,))
+        con.execute("UPDATE fulfillment_shipments SET state='DELIVERED', delivered_at=?, terminal_at=?,"
+                    " tracking_number='1Z2', updated_at=?", (then, then, datetime.now(UTC).isoformat()))
     ship = _shipments(store_client, sid)[0]
     assert ship["pii_scrubbed_at"] and ship["tracking_number"] == "1Z2" and ship["destination_country"] == "US"
     assert _raw_shipment()["encrypted_shipping_pii"] is None
@@ -333,9 +333,14 @@ def test_another_tenant_gets_404_and_secrets_are_never_returned(psp, portal, sto
 
 # ── Quiqup and the seller's own system ────────────────────────────────────────
 
+ORIGIN = {"name": "Example Brand", "address1": "Warehouse 7", "city": "Dubai", "country_code": "AE",
+          "phone": "+971500000003"}
+
+
 def _with_provider(psp, portal, store_client, provider, creds, region="AE_MAINLAND"):
+    extra = {"origin": ORIGIN} if provider == "quiqup" else {}
     return _setup(portal, store_client, provider=provider, region=region, credentials=creds,
-                  allows_cross_border_fallback=True)
+                  allows_cross_border_fallback=True, **extra)
 
 
 def test_quiqup_cancel_is_locked_once_picking_started(psp, portal, store_client, monkeypatch, alerts):
@@ -407,6 +412,7 @@ def test_quiqup_export_to_saudi_carries_the_buyer_email(psp, portal, store_clien
     _pay(store_client, _order(store_client, pid), address=ADDRESS | {"country": "SA"})
     sent = json.loads(next(q for q in seen if q.method == "POST" and q.url.path.endswith("/orders")).content)
     assert sent["shipping_address"]["email"] == "buyer@example.com"
+    assert sent["origin_address"]["address1"] == "Warehouse 7" and sent["currency"] == "SAR"
 
 
 def test_a_routing_fault_still_leaves_a_visible_paid_order(psp, portal, store_client, shipbob, alerts,
@@ -421,6 +427,92 @@ def test_a_routing_fault_still_leaves_a_visible_paid_order(psp, portal, store_cl
     ship = _shipments(store_client, sid)[0]
     assert ship["state"] == "UNROUTED" and ship["hold_or_exception_reason"] == "INTERNAL"
     assert alerts and alerts[-1][0][2] == "fulfillment_exception"
+
+
+def test_cancel_waits_while_the_create_is_unanswered(psp, portal, store_client, monkeypatch, alerts):
+    def handler(req):
+        return httpx.Response(503, json={})
+
+    monkeypatch.setattr(providers, "_TRANSPORT", httpx.MockTransport(handler))
+    sid, pid, wh = _with_provider(psp, portal, store_client, "quiqup",
+                                  {"access_token": TOKEN, "webhook_secret": HOOK})
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "create_uncertain"
+    assert _cell(store_client, sid)["reserved"] == 2
+
+
+def test_shipbob_cancel_names_the_channel_and_reads_each_result(monkeypatch):
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(200, json={"canceled_shipment_results": [{"is_success": False}]})
+
+    monkeypatch.setattr(providers, "_TRANSPORT", httpx.MockTransport(handler))
+    client = providers.adapter("shipbob", {"access_token": TOKEN, "channel_id": "55"}, sandbox=False)
+    with pytest.raises(providers.ProviderError) as e:
+        client.cancel("9001", None)
+    assert e.value.code == "cancel_failed" and seen[0].headers["shipbob_channel_id"] == "55"
+
+
+def test_shipbob_stock_is_read_at_the_named_fulfillment_center(monkeypatch):
+    def handler(req):
+        if req.url.path.endswith("/locations"):
+            return httpx.Response(200, json={"inventory_id": 1, "locations": [
+                {"location_id": 8, "fulfillable_quantity": 3}, {"location_id": 9, "fulfillable_quantity": 40}]})
+        return httpx.Response(200, json={"items": [
+            {"sku": "PAINT-1", "inventory_id": 1, "total_fulfillable_quantity": 43}]})
+
+    monkeypatch.setattr(providers, "_TRANSPORT", httpx.MockTransport(handler))
+    creds = {"access_token": TOKEN, "channel_id": "55"}
+    assert providers.adapter("shipbob", creds, sandbox=False, location_id=8).pull_inventory({"PAINT-1"}) == {
+        "PAINT-1": 3}
+    monkeypatch.setattr(providers, "_TRANSPORT",
+                        httpx.MockTransport(lambda r: httpx.Response(200, json=[])))
+    with pytest.raises(providers.ProviderError):
+        providers.adapter("shipbob", creds, sandbox=False).pull_inventory({"PAINT-1"})
+
+
+def test_an_older_stock_push_does_not_replace_a_newer_one(psp, portal, store_client, monkeypatch, alerts):
+    monkeypatch.setattr(providers, "clean_endpoint", lambda url: url)
+    sid, pid, wh = _with_provider(psp, portal, store_client, "custom_3pl",
+                                  {"endpoint": "https://wms.example.com", "webhook_secret": HOOK}, region="EU")
+    url = urlsplit(wh["webhook_url"]).path
+    for n, age in ((5, 0), (9, 60)):
+        raw = json.dumps({"event": "inventory.updated", "items": [{"sku": "PAINT-1", "available": n}]}).encode()
+        store_client.post(url, content=raw, headers=_hex_headers(raw, "3pl", age=age) | {"x-3pl-event-id": "x"})
+    assert _cell(store_client, sid)["on_hand"] == 5
+
+
+def test_catalog_stock_sync_publishes_only_what_can_be_sold(psp, portal, store_client):
+    sid, pid, wh = _setup(portal, store_client)
+    r = store_client.put(f"{API}/stores/{sid}/inventory-matrix", json={
+        "cells": [{"warehouse_id": wh["id"], "sku": "PAINT-1", "on_hand": 5}], "sync_store_stock": True})
+    assert r.status_code == 200, r.text
+    product = get_inventory().get_product(pid)
+    assert product.stock - getattr(product, "reserved", 0) == 3
+
+
+def test_a_failed_wipe_leaves_the_store_deletable_again(psp, portal, store_client, monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    real = f3.wipe_store
+
+    def boom(store_id):
+        raise RuntimeError("disk")
+
+    monkeypatch.setattr(f3, "wipe_store", boom)
+    with pytest.raises(RuntimeError):
+        store_client.delete(f"{API}/stores/{sid}")
+    monkeypatch.setattr(f3, "wipe_store", real)
+    assert store_client.delete(f"{API}/stores/{sid}").status_code == 204
+
+
+def test_provider_times_compare_as_instants():
+    assert f3._instant("2027-01-01T12:00:00.500Z") > f3._instant("2027-01-01T12:00:00Z")
+    assert f3._instant("2027-01-01T14:00:00+04:00") < f3._instant("2027-01-01T12:00:00Z")
+    assert f3._instant("yesterday") == ""
 
 
 # ── Public tools ──────────────────────────────────────────────────────────────

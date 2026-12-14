@@ -90,6 +90,8 @@ _KNOWN_OPEN: frozenset[str] = frozenset({
     "POST /m2m-store/storefront/{slug}/checkout/sessions",
     "POST /m2m-store/storefront/{slug}/checkout/status",
     "POST /m2m-store/storefront/{slug}/webhooks/{provider}",
+    # 3PL events: the provider signs them (HMAC per warehouse), no API key exists to send.
+    "POST /m2m-store/storefront/{slug}/webhooks/3pl/{warehouse_id}",
     # Task 13: the client site reports a conversion with the signed handoff token (HMAC, constant-time
     # compare, replay counts once, aggregates only). Gate first, then 60/min per caller.
     "POST /m2m-store/storefront/{slug}/agent/attribution/confirm",
