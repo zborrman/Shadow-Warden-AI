@@ -292,7 +292,7 @@ transformers==5.24.1
 trio==0.35.0
 trio-typing==0.10.0
 typer==0.29.3
-types-PyYAML==6.0.12.20261122
+types-PyYAML==6.0.12.20261206
 types-requests==2.33.0.20261030
 typing-inspection==0.4.5
 typing_extensions==4.16.0
