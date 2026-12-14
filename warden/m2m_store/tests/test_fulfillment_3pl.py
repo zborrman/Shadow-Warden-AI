@@ -603,3 +603,27 @@ def test_tracking_needs_the_order_token(psp, portal, store_client, shipbob, aler
     bad = _mcp(store_client, "get_shipment_tracking", {
         "checkout_session_id": order["checkout_session_id"], "status_token": secrets.token_urlsafe(32)})
     assert bad["result"]["isError"] is True and "1 Private" not in json.dumps(bad)
+
+
+def test_a_rename_does_not_undo_a_rotation_made_by_another_worker(psp, portal, store_client, monkeypatch):
+    """The process lock does not cover a second worker: its new key must survive our PATCH."""
+    sid, _, wh = _setup(portal, store_client)
+    read = f3._owned_warehouse
+    rotated = []
+
+    def read_then_rotate(con, warehouse_id, *args):
+        row = read(con, warehouse_id, *args)
+        if not rotated:
+            rotated.append(True)
+            with f3._conn() as other:  # another worker commits between our read and our write
+                other.execute("UPDATE warehouse_locations SET encrypted_credentials='v1:new',"
+                              " credentials_hint='new-hint' WHERE id=?", (warehouse_id,))
+        return row
+
+    monkeypatch.setattr(f3, "_owned_warehouse", read_then_rotate)
+    res = store_client.patch(f"{API}/stores/{sid}/warehouses/{wh['id']}", json={"name": "Renamed"})
+    assert res.status_code == 200
+    with f3._conn() as con:
+        row = con.execute("SELECT name, encrypted_credentials, credentials_hint FROM warehouse_locations"
+                          " WHERE id=?", (wh["id"],)).fetchone()
+    assert tuple(row) == ("Renamed", "v1:new", "new-hint")

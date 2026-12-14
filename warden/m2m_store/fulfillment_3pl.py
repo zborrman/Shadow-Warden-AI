@@ -758,22 +758,29 @@ def update_warehouse(warehouse_id: str, store_id: str, tenant_id: str, body: War
     given = body.model_dump(include=set(_COLUMNS), exclude_unset=True, exclude_none=True)
     _text_ok(given.get("name", ""), given.get("sla_summary", ""),
              *(body.origin.model_dump().values() if body.origin else ()))
-    with _db_lock, _conn() as con:  # one block: the row read is the row written
+    with _db_lock, _conn() as con:
         row = _owned_warehouse(con, warehouse_id, store_id, tenant_id)
         if body.provider and body.provider != row["provider"]:
             raise FulfillmentError(409, "provider_fixed", "Remove this warehouse and add the new provider.")
-        values = {c: given.get(c, row[c]) for c in _COLUMNS}
-        sealed, hint, once = row["encrypted_credentials"], row["credentials_hint"], ""
+        sealed, hint, once = None, None, ""
         if body.credentials is not None:
             creds, hint, once = _checked_credentials(row["provider"], body.credentials)
             sealed = seal_credentials(creds, tenant_id=tenant_id, store_id=store_id, warehouse_id=warehouse_id)
-        origin = body.origin.model_dump_json() if body.origin else row["origin_json"]
+        origin = body.origin.model_dump_json() if body.origin else None
+        # One statement, and NULL keeps the stored value: the process lock does not stop another worker,
+        # so nothing the request left out is written back from what was read above.
         con.execute(
-            "UPDATE warehouse_locations SET encrypted_credentials=?, credentials_hint=?, updated_at=?, name=?,"
-            " region=?, provider=?, sandbox_mode=?, supports_dg_hazmat=?, supports_lot_fefo=?,"
-            " safety_stock_buffer=?, priority=?, allows_cross_border_fallback=?, default_service_level=?,"
-            " sla_summary=?, is_active=?, provider_location_id=?, origin_json=? WHERE id=? AND tenant_id=?",
-            (sealed, hint, _now(), *(values[c] for c in _COLUMNS), origin, warehouse_id, tenant_id))
+            "UPDATE warehouse_locations SET encrypted_credentials=COALESCE(?, encrypted_credentials),"
+            " credentials_hint=COALESCE(?, credentials_hint), updated_at=?, name=COALESCE(?, name),"
+            " region=COALESCE(?, region), provider=COALESCE(?, provider),"
+            " sandbox_mode=COALESCE(?, sandbox_mode), supports_dg_hazmat=COALESCE(?, supports_dg_hazmat),"
+            " supports_lot_fefo=COALESCE(?, supports_lot_fefo),"
+            " safety_stock_buffer=COALESCE(?, safety_stock_buffer), priority=COALESCE(?, priority),"
+            " allows_cross_border_fallback=COALESCE(?, allows_cross_border_fallback),"
+            " default_service_level=COALESCE(?, default_service_level), sla_summary=COALESCE(?, sla_summary),"
+            " is_active=COALESCE(?, is_active), provider_location_id=COALESCE(?, provider_location_id),"
+            " origin_json=COALESCE(?, origin_json) WHERE id=? AND tenant_id=?",
+            (sealed, hint, _now(), *(given.get(c) for c in _COLUMNS), origin, warehouse_id, tenant_id))
         view = _wh_view(_owned_warehouse(con, warehouse_id, store_id, tenant_id), store["slug"])
     if once:
         view["webhook_secret_once"] = once
