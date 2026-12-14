@@ -180,6 +180,7 @@ _TITLES = {
 _PATHS = {
     "fulfillment_exception": "/store/manage/", "paid_order": "/store/manage/", "quote_request": "/store/manage/", "cart_handoff": "/store/manage/", "conversion": "/store/manage/",
     "site_quarantine": "/store/manage/", "doc_stale": "/store/manage/", "quota": "/settings/",
+    "productivity": "/store/manage/",  # until the productivity screen exists (Task 21B)
 }
 
 
@@ -653,8 +654,7 @@ def send_digest(tenant_id: str, store_id: str, facts: dict[str, str]) -> None:
     if not channel:
         raise SlackNotConnectedError("choose a Slack channel for this store first")
     name = sf.get_store(store_id, tenant_id)["name"]
-    _send(tenant_id, channel, "productivity", {"Store": name} | facts, "Shop productivity summary",
-          "/productivity/")
+    _send(tenant_id, channel, "productivity", {"Store": name} | facts, "Shop productivity summary")
 
 
 # ── Best-effort dispatch ──────────────────────────────────────────────────────

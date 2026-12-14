@@ -12,6 +12,7 @@ import pytest
 from warden.db import ddl_registry
 from warden.db.connect import close_cached_connections, open_db_readonly, open_persistent_db
 from warden.m2m_store import connected_sites as cs
+from warden.m2m_store import shop_productivity
 from warden.m2m_store.inventory import _get_db_path
 
 from .test_ai_feeds import API, _enable, _get, _item, _product, _site, _store, client, fresh
@@ -46,7 +47,7 @@ def _make_cold() -> None:
     for table, cols in TASK13_COLUMNS:
         for col in cols:
             con.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
-    con.execute("DELETE FROM _warden_ddl_applied WHERE module IN ('store_documents','native_checkout','product_variants','storefront','fulfillment_3pl')")
+    con.execute("DELETE FROM _warden_ddl_applied WHERE module IN ('store_documents','native_checkout','product_variants','storefront','fulfillment_3pl','shop_productivity')")
     con.commit()
     con.close()
     ddl_registry.reset_memo()
@@ -79,6 +80,8 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     assert client.get(f"{API}/storefront/shop-a").status_code == 200
     assert client.get(f"{API}/catalog").status_code == 200
     assert client.get(f"{API}/stores/{sid}/connected-sites").status_code == 200
+    assert shop_productivity.economics(sid, "tenant-a") == {}
+    assert set(TASK21_TABLES) <= set(_tables())
 
     # The first connection recreated what was missing; nothing is left half-migrated.
     assert set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES) <= set(_tables())

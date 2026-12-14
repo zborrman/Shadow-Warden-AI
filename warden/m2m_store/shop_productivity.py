@@ -316,8 +316,9 @@ def store_report(store_id: str, tenant_id: str, window_days: int) -> dict[str, A
     store = _store(store_id, tenant_id)
     currency = store["default_currency"]
     products = [p for p in categories.live_products(store_id, tenant_id) if p.active]
-    now_sales = _sales(store_id, tenant_id, currency, _since(window_days), _now_iso())
-    before = _sales(store_id, tenant_id, currency, _since(window_days * 2), _since(window_days))
+    cut = _since(window_days)  # one instant, so no sale can fall in both windows
+    now_sales = _sales(store_id, tenant_id, currency, cut, _now_iso())
+    before = _sales(store_id, tenant_id, currency, _since(window_days * 2), cut)
     profiles = ai_feeds._profiles(store_id, tenant_id)
     costs = economics(store_id, tenant_id)
     warehouse = _warehouse_stock(store_id)
@@ -349,7 +350,15 @@ def store_report(store_id: str, tenant_id: str, window_days: int) -> dict[str, A
                 "units_sold": sum(x["units"] for x in per),
                 "orders": sum(sales["orders"].values())}
 
-    return {"store": store, "currency": currency, "products": products,
+    # Margin covers every product that sold, including ones since switched off or deleted.
+    margins = []
+    for pid, sold in now_sales["per_product"].items():
+        revenue = sold["paid"] + sold["confirmed"]
+        if revenue > 0:
+            cogs = costs.get(pid, {}).get("cogs_minor")
+            margins.append(None if cogs is None else revenue - cogs * sold["priced"])
+
+    return {"store": store, "currency": currency, "products": products, "margins": margins,
             "rows": compute_product_productivity(items, window_days=window_days),
             "current": totals(now_sales), "previous": totals(before)}
 
@@ -359,11 +368,11 @@ def _all_or_none(values: list[Any]) -> int | None:
     return None if any(v is None for v in values) else sum(values)
 
 
-def _at_risk(row: ProductProductivityRow) -> int:
+def _at_risk(row: ProductProductivityRow) -> int | None:
     if row.recommended_action == "REORDER_URGENT":
         return row.revenue_minor
     cost = row.inventory_cost_value_minor
-    return cost if cost is not None else row.inventory_retail_value_minor or 0
+    return cost if cost is not None else row.inventory_retail_value_minor
 
 
 def summary(tenant_id: str, store_id: str | None, window_days: int) -> dict[str, Any]:
@@ -376,12 +385,12 @@ def summary(tenant_id: str, store_id: str | None, window_days: int) -> dict[str,
     for currency in sorted({r["currency"] for r in reports}):
         mine = [r for r in reports if r["currency"] == currency]
         rows = [row for r in mine for row in r["rows"]]
-        sold = [row for row in rows if row.revenue_minor > 0]
+        margins = [m for r in mine for m in r["margins"]]
         money[currency] = {
             **{k: sum(r["current"][k] for r in mine) for k in ("revenue_minor", "units_sold", "orders")},
             "previous": {k: sum(r["previous"][k] for r in mine)
                          for k in ("revenue_minor", "units_sold", "orders")},
-            "gross_margin_minor": _all_or_none([r.gross_margin_minor for r in sold]) if sold else None,
+            "gross_margin_minor": _all_or_none(margins) if margins else None,
             "inventory_retail_value_minor": _all_or_none(
                 [r.inventory_retail_value_minor for r in rows if r.current_stock > 0]),
             "inventory_cost_value_minor": _all_or_none(
@@ -398,7 +407,8 @@ def summary(tenant_id: str, store_id: str | None, window_days: int) -> dict[str,
                 queue.append(row.model_dump() | {"store_id": report["store"]["id"],
                                                  "currency": report["currency"],
                                                  "at_risk_minor": _at_risk(row)})
-    queue.sort(key=lambda x: (ACTIONS.index(x["recommended_action"]), -x["at_risk_minor"], x["product_id"]))
+    queue.sort(key=lambda x: (ACTIONS.index(x["recommended_action"]), x["at_risk_minor"] is None,
+                              -(x["at_risk_minor"] or 0), x["product_id"]))
     ready = sum(r.ai_eligible for r in all_rows)
     return {"window_days": window_days, "money": money, "action_counts": counts,
             "priority_queue": queue[:20], "urgent_action_count": urgent,
@@ -536,6 +546,7 @@ _PRODUCT_COLUMNS = (
     "stock_source", "sell_through_pct", "days_of_inventory", "reorder_qty_suggested", "cogs_minor",
     "supplier_lead_time_days", "gross_margin_minor", "gmroi", "ai_score", "productivity_score",
     "recommended_action", "action_reason")
+_BASIS = "estimate from your own store data"
 _CATEGORY_COLUMNS = (
     "revenue_minor", "gmv_share_pct", "active_skus", "ai_ready_pct", "avg_sell_through_pct",
     "stockout_skus", "dead_stock_value_minor", "category_gmroi", "recommended_action")
@@ -551,11 +562,11 @@ def export_csv(tenant_id: str, store_id: str, window_days: int, view: str) -> st
 
     if view == "categories":
         data = category_tree(tenant_id, store_id, window_days)
-        writer.writerow(("category", "depth", "currency", *_CATEGORY_COLUMNS))
+        writer.writerow(("category", "depth", "currency", *_CATEGORY_COLUMNS, "basis"))
 
         def walk(node: dict[str, Any]) -> None:
             row([node["name"], node["depth"], data["currency"],
-                 *(node["subtree"][c] for c in _CATEGORY_COLUMNS)])
+                 *(node["subtree"][c] for c in _CATEGORY_COLUMNS), _BASIS])
             for child in node["children"]:
                 walk(child)
 
@@ -563,9 +574,9 @@ def export_csv(tenant_id: str, store_id: str, window_days: int, view: str) -> st
             walk(root)
     else:
         data = products(tenant_id, store_id, window_days)
-        writer.writerow(("currency", *_PRODUCT_COLUMNS))
+        writer.writerow(("currency", *_PRODUCT_COLUMNS, "basis"))
         for product in data["products"]:
-            row([data["currency"], *(product[c] for c in _PRODUCT_COLUMNS)])
+            row([data["currency"], *(product[c] for c in _PRODUCT_COLUMNS), _BASIS])
     return out.getvalue()
 
 

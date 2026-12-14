@@ -151,6 +151,25 @@ def test_no_session_is_401_and_another_tenants_store_is_404(store_client, portal
     assert portal.get(f"{BASE}/summary", headers=_as("tenant-b")).json()["active_skus"] == 0
 
 
+def test_a_member_cannot_read_reports_that_carry_costs(store_client, portal):
+    sid = _store(store_client)
+    for path in ("summary", f"products?store_id={sid}", f"categories?store_id={sid}", f"export.csv?store_id={sid}"):
+        assert portal.get(f"{BASE}/{path}", headers=_as(role="member")).status_code == 403, path
+        assert portal.get(f"{BASE}/{path}", headers=_as(role="admin")).status_code == 200, path
+
+
+def test_margin_is_unknown_when_a_switched_off_product_has_no_cost(store_client, portal):
+    sid = _store(store_client)
+    pid, gone = _product(store_client, sid), "no-longer-listed"
+    _paid(sid, pid)
+    portal.patch(f"/portal/stores/{sid}/products/{pid}/unit-economics", headers=_as(), json={"cogs_minor": 400})
+    def margin():
+        return sp.summary("tenant-a", sid, 30)["money"]["USD"]["gross_margin_minor"]
+    assert margin() == 1200
+    _paid(sid, gone)
+    assert margin() is None
+
+
 def test_unit_economics_validates_writes_only_what_is_sent_and_is_purged(store_client, portal):
     sid = _store(store_client)
     pid = _product(store_client, sid)

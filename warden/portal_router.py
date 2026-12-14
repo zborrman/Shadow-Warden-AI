@@ -1944,6 +1944,11 @@ def _window(days: int) -> int:
     return days
 
 
+def _productivity_manager(me: _PortalUser) -> None:
+    if me.role not in ("owner", "admin"):  # the figures carry product costs
+        raise HTTPException(status_code=403, detail="Shop productivity needs an owner or admin.")
+
+
 def _productivity_quota(tenant_id: str, scope: str, per_minute: int) -> None:
     try:
         store_quota.enforce(f"productivity-{scope}", tenant_id, "-", ((60, per_minute),))
@@ -1964,6 +1969,7 @@ async def productivity_summary(
     store_id: str = Query("", max_length=64), window_days: int = _Window,
     me: _PortalUser = Depends(require_portal_user),
 ):
+    _productivity_manager(me)
     _productivity_quota(me.tenant_id, "read", 60)
     return await _productivity(productivity.summary, me.tenant_id, store_id or None, _window(window_days))
 
@@ -1976,6 +1982,7 @@ async def productivity_products(
     sort: str = Query("revenue", max_length=16),
     me: _PortalUser = Depends(require_portal_user),
 ):
+    _productivity_manager(me)
     _productivity_quota(me.tenant_id, "read", 60)
     return await _productivity(productivity.products, me.tenant_id, store_id, _window(window_days),
                                abc=abc, action=action, category_id=category_id, q=q, sort=sort)
@@ -1986,6 +1993,7 @@ async def productivity_categories(
     store_id: str = Query(..., max_length=64), window_days: int = _Window,
     me: _PortalUser = Depends(require_portal_user),
 ):
+    _productivity_manager(me)
     _productivity_quota(me.tenant_id, "read", 60)
     return await _productivity(productivity.category_tree, me.tenant_id, store_id, _window(window_days))
 
@@ -1996,6 +2004,7 @@ async def productivity_export(
     view: str = Query("products", pattern="^(products|categories)$"),
     me: _PortalUser = Depends(require_portal_user),
 ):
+    _productivity_manager(me)
     _productivity_quota(me.tenant_id, "export", 20)
     body = await _productivity(productivity.export_csv, me.tenant_id, store_id, _window(window_days), view)
     return Response(content=body, media_type="text/csv; charset=utf-8", headers={
