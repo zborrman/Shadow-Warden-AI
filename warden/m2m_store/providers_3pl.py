@@ -205,7 +205,9 @@ class Quiqup:
         out = {"first_name": address["name"][:50], "name": address["name"],
                "address1": address["address1"][:255], "city": address["city"][:50],
                "country_code": address["country"], "phone": address.get("phone", "").replace(" ", "")}
-        for src, dst in (("address2", "address2"), ("state", "state"), ("postal_code", "postcode")):
+        # Quiqup requires an email for partner_export.
+        for src, dst in (("address2", "address2"), ("state", "state"), ("postal_code", "postcode"),
+                         ("email", "email")):
             if address.get(src):
                 out[dst] = address[src]
         return out

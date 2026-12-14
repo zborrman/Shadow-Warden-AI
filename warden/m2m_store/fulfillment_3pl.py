@@ -413,6 +413,7 @@ def address_from_stripe(payload: dict[str, Any]) -> dict[str, str]:
         "name": ship.get("name"), "address1": addr.get("line1"), "address2": addr.get("line2"),
         "city": addr.get("city"), "state": addr.get("state"), "postal_code": addr.get("postal_code"),
         "country": addr.get("country"), "phone": (obj.get("customer_details") or {}).get("phone"),
+        "email": (obj.get("customer_details") or {}).get("email"),
     }
     clean = {k: str(v).strip()[:200] for k, v in out.items() if v}
     return clean if {"name", "address1", "city", "country"} <= clean.keys() else {}
@@ -480,6 +481,23 @@ def create_shipment(con: Any, *, store_id: str, tenant_id: str, session_id: str,
          order_uuid(store_id, session_id), regime, wh["default_service_level"] if wh else "",
          "QUEUED" if wh else "UNROUTED", reason or None, json.dumps(lines),
          1 if wh else 0, address.get("country", ""), sealed, now, now))
+    return sid
+
+
+def record_unrouted(con: Any, *, store_id: str, tenant_id: str, session_id: str,
+                    items: list[dict[str, Any]]) -> str | None:
+    """The row left when ``create_shipment`` failed: the seller sees the paid order. No address is kept."""
+    if not con.execute("SELECT 1 FROM warehouse_locations WHERE store_id=? AND is_active=1 LIMIT 1",
+                       (store_id,)).fetchone():
+        return None
+    lines = [{"product_id": x["product_id"], "sku": "", "title": str(x.get("title", ""))[:120],
+              "qty": int(x["qty"])} for x in items]
+    sid, now = "shp_" + uuid.uuid4().hex, _now()
+    con.execute(
+        "INSERT OR IGNORE INTO fulfillment_shipments(id, store_id, tenant_id, checkout_session_id,"
+        " idempotency_uuid, state, hold_or_exception_reason, items_json, created_at, updated_at)"
+        " VALUES(?,?,?,?,?,'UNROUTED','INTERNAL',?,?,?)",
+        (sid, store_id, tenant_id, session_id, order_uuid(store_id, session_id), json.dumps(lines), now, now))
     return sid
 
 
@@ -631,7 +649,7 @@ def _checked_credentials(provider: str, given: CredentialsIn | None) -> tuple[di
 
 def webhook_url(slug: str, warehouse_id: str) -> str:
     from warden.config import settings
-    return f"{settings.portal_url.rstrip('/')}/s/{slug}/webhooks/3pl/{warehouse_id}"
+    return f"{settings.public_api_url.rstrip('/')}/m2m-store/storefront/{slug}/webhooks/3pl/{warehouse_id}"
 
 
 def _wh_view(row: dict[str, Any], slug: str) -> dict[str, Any]:
@@ -1139,8 +1157,9 @@ def handle_webhook(slug: str, warehouse_id: str, raw: bytes, headers: Any) -> di
         # Quiqup sends no event id: the order, its state and when it changed identify one.
         event_id = hashlib.sha256(f"{event['external']}|{event['topic']}|{event['at']}".encode()).hexdigest()
     elif wh["provider"] == "custom_3pl" and event_id:
-        # The header is outside the signature; a replay with a new id must not count twice.
-        event_id = hashlib.sha256(raw).hexdigest()
+        # The id header is outside the signature; the timestamp and body are inside it, so a replay keeps
+        # this key while a later message with the same body (stock 4, 5, 4 again) gets a new one.
+        event_id = hashlib.sha256(headers.get("x-3pl-timestamp", "").encode() + b"." + raw).hexdigest()
     if not event_id:
         raise FulfillmentError(400, "bad_payload", "The event has no id.")
 

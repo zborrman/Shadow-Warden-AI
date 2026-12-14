@@ -9,6 +9,7 @@ import json
 import secrets
 import time
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -273,7 +274,7 @@ def test_shipbob_webhooks_verify_deduplicate_and_alert_once(psp, portal, store_c
     sid, pid, wh = _setup(portal, store_client)
     order = _order(store_client, pid)
     _pay(store_client, order)
-    url = f"{API}/storefront/shop-a/webhooks/3pl/{wh['id']}"
+    url = urlsplit(wh["webhook_url"]).path  # the advertised address must be the mounted route
     ref = _raw_shipment()["idempotency_uuid"]
     raw = json.dumps({"reference_id": ref}).encode()
     assert store_client.post(url, content=raw, headers=_sb_headers(raw, age=400)).status_code == 401
@@ -352,7 +353,7 @@ def test_quiqup_cancel_is_locked_once_picking_started(psp, portal, store_client,
     ship = _shipments(store_client, sid)[0]
     assert ship["state"] == "SUBMITTED" and seen[-1].url.host == "platform-api.quiqup.com"
 
-    url = f"{API}/storefront/shop-a/webhooks/3pl/{wh['id']}"
+    url = urlsplit(wh["webhook_url"]).path
     raw = json.dumps({"payload": {"id": 26000001, "state": "picking_started",
                                   "state_updated_at": "2027-01-01T00:00:00Z"}}).encode()
     assert store_client.post(url, content=raw, headers=_hex_headers(raw, "quiqup")).json()["applied"] is True
@@ -372,16 +373,54 @@ def test_custom_endpoint_must_be_public_https(psp, portal, store_client):
         assert r.status_code == 422, endpoint
 
 
-def test_custom_replay_with_a_new_event_id_is_applied_once(psp, portal, store_client, monkeypatch, alerts):
+def test_custom_replay_is_applied_once_and_a_repeated_level_is_not_lost(psp, portal, store_client,
+                                                                        monkeypatch, alerts):
     monkeypatch.setattr(providers, "clean_endpoint", lambda url: url)
     sid, pid, wh = _with_provider(psp, portal, store_client, "custom_3pl",
                                   {"endpoint": "https://wms.example.com", "webhook_secret": HOOK}, region="EU")
-    url = f"{API}/storefront/shop-a/webhooks/3pl/{wh['id']}"
-    raw = json.dumps({"event": "inventory.updated", "items": [{"sku": "PAINT-1", "available": 4}]}).encode()
-    first = store_client.post(url, content=raw, headers=_hex_headers(raw, "3pl") | {"x-3pl-event-id": "a"})
-    again = store_client.post(url, content=raw, headers=_hex_headers(raw, "3pl") | {"x-3pl-event-id": "b"})
+    url = urlsplit(wh["webhook_url"]).path
+
+    def body(n):
+        return json.dumps({"event": "inventory.updated", "items": [{"sku": "PAINT-1", "available": n}]}).encode()
+
+    signed = _hex_headers(body(4), "3pl", age=30)
+    first = store_client.post(url, content=body(4), headers=signed | {"x-3pl-event-id": "a"})
+    again = store_client.post(url, content=body(4), headers=signed | {"x-3pl-event-id": "b"})
     assert first.json()["applied"] is True and again.json()["applied"] is False
+    for n, age in ((5, 20), (4, 0)):
+        r = store_client.post(url, content=body(n),
+                              headers=_hex_headers(body(n), "3pl", age=age) | {"x-3pl-event-id": "c"})
+        assert r.json()["applied"] is True
     assert _cell(store_client, sid)["on_hand"] == 4
+
+
+def test_quiqup_export_to_saudi_carries_the_buyer_email(psp, portal, store_client, monkeypatch, alerts):
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(200, json={"id": 26000002, "state": "pending"})
+
+    monkeypatch.setattr(providers, "_TRANSPORT", httpx.MockTransport(handler))
+    sid, pid, wh = _with_provider(psp, portal, store_client, "quiqup",
+                                  {"access_token": TOKEN, "webhook_secret": HOOK}, region="AE_FREEZONE")
+    _pay(store_client, _order(store_client, pid), address=ADDRESS | {"country": "SA"})
+    sent = json.loads(next(q for q in seen if q.method == "POST" and q.url.path.endswith("/orders")).content)
+    assert sent["shipping_address"]["email"] == "buyer@example.com"
+
+
+def test_a_routing_fault_still_leaves_a_visible_paid_order(psp, portal, store_client, shipbob, alerts,
+                                                          monkeypatch):
+    sid, pid, wh = _setup(portal, store_client)
+
+    def boom(*a, **k):
+        raise RuntimeError("routing fault")
+
+    monkeypatch.setattr(f3, "_plan", boom)
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+    assert ship["state"] == "UNROUTED" and ship["hold_or_exception_reason"] == "INTERNAL"
+    assert alerts and alerts[-1][0][2] == "fulfillment_exception"
 
 
 # ── Public tools ──────────────────────────────────────────────────────────────
@@ -400,7 +439,7 @@ def test_regional_check_shows_no_warehouse_secret_or_exact_stock(psp, portal, st
     body = out["structuredContent"]
     assert body["fulfillable"] is True and body["origin_region"] == "US" and body["customs_is_estimate"] is True
     assert body["items"] == [{"product_id": pid, "availability": "10+ available"}]
-    assert wh["id"] not in json.dumps(out) and "38" not in json.dumps(out)
+    assert wh["id"] not in json.dumps(out) and "38" not in json.dumps(out).replace(pid, "")
     profile = store_client.get(f"{API}/storefront/shop-a/ai/ucp-profile").json()
     assert profile["fulfillment"]["hubs"] == [{"region": "US", "sla_summary": "2-day ground"}]
 

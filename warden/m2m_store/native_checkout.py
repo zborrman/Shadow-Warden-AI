@@ -691,6 +691,11 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
             con.execute("ROLLBACK TO fulfillment")
             con.execute("RELEASE fulfillment")
             record_failopen("m2m_3pl_create_shipment", Reason.BACKEND_ERROR, exc)
+            try:
+                shipment_id = fulfillment_3pl.record_unrouted(
+                    con, store_id=r["store_id"], tenant_id=r["tenant_id"], session_id=r["id"], items=lines)
+            except Exception as again:
+                record_failopen("m2m_3pl_record_unrouted", Reason.BACKEND_ERROR, again)
 
     telemetry.native_order(store["slug"], provider, "paid")
     facts = {"Order": "Paid Native Order", "SKUs": str(len(lines)),
