@@ -8,12 +8,23 @@ from warden.observability_canaries import CONFIG_PROBE_PAYLOAD, CONFIG_PROBE_TEN
 
 @pytest.fixture
 def alerts(monkeypatch):
+    """Dispatch of the block alert, seen at ``spawn``: it does not await the task."""
+    from warden.services import filter_orchestrator as orchestrator
+
     seen: list[str] = []
+    real = orchestrator.spawn
 
     async def fake(**kwargs):
-        seen.append(kwargs["request_id"])
+        pass
+
+    def spy(fn, *args, **kwargs):
+        if fn is fake:
+            seen.append(kwargs["request_id"])
+            return None
+        return real(fn, *args, **kwargs)
 
     monkeypatch.setattr("warden.alerting.alert_block_event", fake)
+    monkeypatch.setattr(orchestrator, "spawn", spy)
     return seen
 
 
