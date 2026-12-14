@@ -65,6 +65,7 @@ from warden.metrics import (
 from warden.metrics import observe_stage_timings as _observe_stage_timings
 from warden.obfuscation import decode as decode_obfuscation
 from warden.observability import Reason, record_failopen
+from warden.observability_canaries import CONFIG_PROBE_PAYLOAD, CONFIG_PROBE_TENANT
 from warden.runtime import runtime as _runtime
 from warden.schemas import (
     RISK_ORDER as _RISK_ORDER,
@@ -904,7 +905,10 @@ async def run_filter_pipeline(
             )
 
     # ── Stage 4b: Real-time alerting (Slack / PagerDuty + Telegram) ───
-    if not allowed and background_tasks is not None:
+    # Our own config probe is blocked by design: alerting on it paged 96 times a day.
+    # Both halves must match, so a caller can only ever silence the probe text itself.
+    own_probe = tenant_id == CONFIG_PROBE_TENANT and payload.content == CONFIG_PROBE_PAYLOAD
+    if not allowed and background_tasks is not None and not own_probe:
         top_flag = guard_result.top_flag
         try:
             from warden.alerting import alert_block_event
