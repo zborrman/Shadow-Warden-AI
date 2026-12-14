@@ -49,6 +49,7 @@ import logging
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -193,7 +194,7 @@ AdminDep = Depends(_require_admin)
 # Fields only the owner may see. The catalog is shared across sellers; the
 # seller's tenant id is not part of what a buyer is shown.
 # Task 19A settings are the seller's: kept from other tenants' views.
-_STUDIO_FIELDS = ("sku", "compare_at_minor", "weight_grams", "low_stock_threshold", "feed_visibility")
+_STUDIO_FIELDS = ("updated_at", "sku", "compare_at_minor", "weight_grams", "low_stock_threshold", "feed_visibility")
 _PRIVATE = {"tenant_id", *_STUDIO_FIELDS}
 # A seller can read an order for its product; the buyer's payment token is
 # not part of that.
@@ -313,6 +314,7 @@ async def add_product(product: Product, auth: AuthResult = OwnerDep):
     _screen(product.name, product.description, product.category, product.unit, product.sku,
             *_strings_in(product.metadata), *product.gpsr.values())
     product.deleted_at = ""
+    product.updated_at = datetime.now(UTC).isoformat()
     if product.id:
         existing = get_inventory().get_product(product.id)
         if existing is not None and existing.deleted_at:
@@ -689,7 +691,7 @@ _PUBLIC_IMAGE_LIMIT = "600/minute"
 async def storefront(request: Request, slug: str):
     with _store_errors():
         store = sf.get_public_store(slug)
-        return store | {"categories": sf.category_tree(store["id"]),
+        return store | {"categories": sf.public_tree(store["id"]),
                         "slack_connect_opt_in_available": slack_optin.available(store["id"]),
                         "checkout_mode": native_checkout.checkout_mode(store["id"])}
 

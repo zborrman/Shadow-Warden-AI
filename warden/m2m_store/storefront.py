@@ -19,13 +19,15 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any
 
 from warden.db.ddl_registry import register
 
 from . import plans
-from .inventory import _conn, _db_lock, _now_iso, get_inventory
+from .inventory import _conn, _db_lock, _get_db_path, _now_iso, get_inventory
 from .models import (
     SETTLEMENT_CURRENCIES,
     CategoryIn,
@@ -63,7 +65,14 @@ _STOREFRONT_DDL = """
         name TEXT NOT NULL,
         position INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
-        deleted_at TEXT NOT NULL DEFAULT ''
+        deleted_at TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        ai_buying_guide TEXT NOT NULL DEFAULT '',
+        standard_taxonomy_path TEXT NOT NULL DEFAULT '',
+        collection_mode TEXT NOT NULL DEFAULT 'MANUAL',
+        smart_rules_json TEXT NOT NULL DEFAULT '',
+        is_visible INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL DEFAULT ''
     );
     CREATE UNIQUE INDEX IF NOT EXISTS uq_m2m_categories_slug
         ON m2m_categories(store_id, slug) WHERE deleted_at = '';
@@ -96,9 +105,50 @@ _STOREFRONT_DDL = """
         deleted_at TEXT NOT NULL DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS idx_m2m_zones_store ON m2m_shipping_zones(store_id);
+    CREATE TABLE IF NOT EXISTS m2m_product_category_links (
+        store_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        category_id TEXT NOT NULL,
+        pinned_rank INTEGER,
+        is_excluded INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (store_id, product_id, category_id)
+    );
 """
 
 register("m2m_store", "storefront", _STOREFRONT_DDL)
+
+# Task 19B columns. ALTER TABLE is not idempotent, so they cannot sit in the DDL above;
+# the column list is read once per database file and only what is missing is added.
+_CATEGORY_COLUMNS = (
+    ("description", "TEXT NOT NULL DEFAULT ''"),
+    ("ai_buying_guide", "TEXT NOT NULL DEFAULT ''"),
+    ("standard_taxonomy_path", "TEXT NOT NULL DEFAULT ''"),
+    ("collection_mode", "TEXT NOT NULL DEFAULT 'MANUAL'"),
+    ("smart_rules_json", "TEXT NOT NULL DEFAULT ''"),
+    ("is_visible", "INTEGER NOT NULL DEFAULT 1"),
+    ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+)
+_upgraded: set[str] = set()
+
+
+@contextmanager
+def _catalog_conn() -> Iterator[sqlite3.Connection]:
+    path = _get_db_path()
+    with _conn() as con:
+        if path not in _upgraded:
+            have = {r[1] for r in con.execute("PRAGMA table_info(m2m_categories)").fetchall()}
+            for name, decl in _CATEGORY_COLUMNS:
+                if name not in have:
+                    try:
+                        con.execute(f"ALTER TABLE m2m_categories ADD COLUMN {name} {decl}")
+                    except sqlite3.OperationalError:
+                        now = {r[1] for r in con.execute("PRAGMA table_info(m2m_categories)").fetchall()}
+                        if name not in now:  # not merely added by another worker meanwhile
+                            raise
+            con.commit()
+            _upgraded.add(path)
+        yield con
+
 
 # Slugs the portal routes under /s/ or /store/ would shadow.
 RESERVED_SLUGS = frozenset({"admin", "api", "manage", "new", "settings", "store", "www"})
@@ -344,25 +394,39 @@ def patch_category(category_id: str, tenant_id: str, body: CategoryPatch) -> dic
 
 
 def delete_category(category_id: str, tenant_id: str) -> None:
-    """Soft-delete an empty category. One with subcategories or products is refused."""
+    """Soft-delete a category. Its subcategories and products move to its parent."""
     with _db_lock, _conn() as con:
+        con.execute("UPDATE m2m_categories SET position=position WHERE id=?", (category_id,))  # write lock
         row = con.execute(
-            "SELECT store_id FROM m2m_categories WHERE id=? AND tenant_id=? AND deleted_at=''",
+            "SELECT store_id, parent_id FROM m2m_categories WHERE id=? AND tenant_id=? AND deleted_at=''",
             (category_id, tenant_id),
         ).fetchone()
         if row is None:
             raise StoreNotFoundError("category")
-        if con.execute(
-            "SELECT 1 FROM m2m_categories WHERE parent_id=? AND deleted_at='' LIMIT 1",
-            (category_id,),
-        ).fetchone():
-            raise StoreConflictError("category has subcategories")
-        if con.execute(
-            "SELECT 1 FROM m2m_products WHERE json_extract(data_json,'$.category_id')=?"
-            " AND COALESCE(json_extract(data_json,'$.deleted_at'),'')='' LIMIT 1",
-            (category_id,),
-        ).fetchone():
-            raise StoreConflictError("category has products")
+        con.execute("UPDATE m2m_categories SET parent_id=? WHERE parent_id=? AND store_id=?",
+                    (row["parent_id"], category_id, row["store_id"]))
+        # Assigned and pinned products move up too. A link the parent already has wins (OR IGNORE);
+        # exclusions stay behind: they were about this category only.
+        if row["parent_id"]:
+            # A rules-only parent would ignore what moves up, so it becomes Hybrid.
+            con.execute(
+                "UPDATE m2m_categories SET collection_mode='HYBRID' WHERE id=? AND collection_mode='SMART' AND ("
+                " EXISTS(SELECT 1 FROM m2m_product_category_links WHERE category_id=? AND is_excluded=0)"
+                " OR EXISTS(SELECT 1 FROM m2m_products WHERE json_extract(data_json,'$.category_id')=?"
+                "           AND COALESCE(json_extract(data_json,'$.deleted_at'),'')=''))",
+                (row["parent_id"], category_id, category_id))
+            con.execute(
+                "INSERT OR IGNORE INTO m2m_product_category_links"
+                "(store_id, product_id, category_id, pinned_rank, is_excluded)"
+                " SELECT store_id, product_id, ?, pinned_rank, 0 FROM m2m_product_category_links"
+                " WHERE category_id=? AND store_id=? AND is_excluded=0",
+                (row["parent_id"], category_id, row["store_id"]))
+        con.execute("DELETE FROM m2m_product_category_links WHERE category_id=? AND store_id=?",
+                    (category_id, row["store_id"]))
+        con.execute(
+            "UPDATE m2m_products SET data_json=json_set(data_json,'$.category_id',?)"
+            " WHERE json_extract(data_json,'$.category_id')=? AND json_extract(data_json,'$.tenant_id')=?",
+            (row["parent_id"], category_id, tenant_id))
         con.execute("UPDATE m2m_categories SET deleted_at=? WHERE id=?", (_now_iso(), category_id))
 
 
@@ -380,6 +444,18 @@ def category_tree(store_id: str) -> list[dict[str, Any]]:
         parent = nodes.get(node["parent_id"])
         (parent["children"] if parent else roots).append(node)
     return roots
+
+
+def public_tree(store_id: str, shown: set[str] | None = None) -> list[dict[str, Any]]:
+    """The tree a buyer sees: hidden categories and everything under them are left out."""
+    if shown is None:
+        from . import categories
+        shown = categories.visible_ids(categories.rows(store_id))
+
+    def prune(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [n | {"children": prune(n["children"])} for n in nodes if n["id"] in shown]
+
+    return prune(category_tree(store_id))
 
 
 # ── Products in a store ───────────────────────────────────────────────────────
@@ -591,6 +667,11 @@ def store_ucp_catalog(slug: str) -> dict[str, Any]:
     store = get_public_store(slug)
     products = [p for p in get_inventory().list_products(active_only=True)
                 if p.store_id == store["id"] and not p.deleted_at and p.available > 0]
+    from . import categories  # late: it imports this module
+
+    with _db_lock, _conn() as con:
+        owner = con.execute("SELECT tenant_id FROM m2m_stores WHERE id=?", (store["id"],)).fetchone()
+    shown, placed = categories.public_view(store | {"tenant_id": owner["tenant_id"]}, products)
     return {
         "version": "1.1",
         "store": store["slug"],
@@ -598,11 +679,12 @@ def store_ucp_catalog(slug: str) -> dict[str, Any]:
         "default_currency": store["default_currency"],
         "settlement_currencies": sorted(SETTLEMENT_CURRENCIES),
         "locales": store["locales"],
-        "categories": category_tree(store["id"]),
+        "categories": public_tree(store["id"], shown),
         "products": [
             {
                 "id": p.id, "name": p.name, "description": p.description,
-                "category_id": p.category_id, "unit": p.unit, "gtin": p.gtin, "gpsr": p.gpsr,
+                "category_id": p.category_id if p.category_id in placed.get(p.id, []) else "",
+                "category_ids": placed.get(p.id, []), "unit": p.unit, "gtin": p.gtin, "gpsr": p.gpsr,
                 "available": p.available,
                 "prices": get_prices(p.id), "translations": get_translations(p.id),
                 "images": public_images(store["slug"], p.id),

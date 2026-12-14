@@ -27,7 +27,15 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import agentic_profile as agentic
-from . import ai_feeds, attribution, native_checkout, sales_agent, slack_connect, variants
+from . import (
+    ai_feeds,
+    attribution,
+    categories,
+    native_checkout,
+    sales_agent,
+    slack_connect,
+    variants,
+)
 from . import connected_sites as csites
 from . import customers as cust
 from . import order_requests as orq
@@ -44,6 +52,8 @@ _BY_PRODUCT = {
     "reservations": "DELETE FROM m2m_reservations WHERE product_id=?",
 }
 _BY_TENANT = {
+    "category_links": "DELETE FROM m2m_product_category_links WHERE store_id IN"
+                      " (SELECT id FROM m2m_stores WHERE tenant_id=?)",
     "categories": "DELETE FROM m2m_categories WHERE tenant_id=?",
     "shipping_zones": "DELETE FROM m2m_shipping_zones WHERE tenant_id=?",
     "offers": "DELETE FROM m2m_offers WHERE tenant_id=?",
@@ -71,6 +81,7 @@ def export_tenant(tenant_id: str) -> dict[str, Any]:
                      for c in cust.list_customers(sid, tenant_id)]
         stores.append(store | {
             "categories": sf.category_tree(sid),
+            **categories.export_store(sid),
             "products": sf.list_store_products(sid, tenant_id),
             "shipping_zones": sf.list_zones(sid),
             "order_requests": orq.list_for_seller(sid, tenant_id),

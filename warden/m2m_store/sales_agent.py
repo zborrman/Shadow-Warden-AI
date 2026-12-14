@@ -144,6 +144,7 @@ class SalesCatalogItem(BaseModel):
     technical_attributes: dict[str, str] = Field(default_factory=dict)
     use_cases: list[str] = Field(default_factory=list)
     not_suitable_for: list[str] = Field(default_factory=list)
+    buying_guide: str = ""  # the seller's own text for this category
     faq_pairs: list[dict[str, str]] = Field(default_factory=list)
     embedding: list[float] | None = None
 
@@ -281,7 +282,9 @@ def build_comparison_matrix(
         "attributes": {k: it.technical_attributes.get(k) for k in all_attr_keys},
         "use_cases": it.use_cases, "not_suitable_for": it.not_suitable_for,
     } for it in selected]
-    return {"compared_count": len(rows), "attribute_keys": all_attr_keys, "products": rows}
+    guides = list(dict.fromkeys(it.buying_guide for it in selected if it.buying_guide))
+    return {"compared_count": len(rows), "attribute_keys": all_attr_keys, "products": rows,
+            "buying_guides": [{"source": "seller", "text": g} for g in guides]}
 
 
 # ── Server-priced checkout ────────────────────────────────────────────────────
@@ -422,6 +425,7 @@ def _to_item(i: dict[str, Any]) -> SalesCatalogItem | None:
             image_url=i["image_link"], external_id=None if native else i["ext_id"],
             external_variant_id=None if native else (i.get("cart_ref") or None),
             handoff_mode=i.get("handoff_mode", "PRODUCT_LINK"), technical_attributes=attrs,
+            buying_guide=i.get("buying_guide", ""),
             use_cases=list(i.get("use_cases") or []), not_suitable_for=list(i.get("not_suitable_for") or []),
             faq_pairs=[{"question": q["question"], "answer": q["answer"]}
                        for q in (i.get("question_and_answer") or [])])
@@ -654,6 +658,7 @@ def respond(
         matrix = build_comparison_matrix(items, [h.product_id for h in hits[:3]])
         out["comparison"] = matrix
         reply.append(f"I compared the top {matrix['compared_count']} on the attributes the seller recorded.")
+        reply += [f"The seller's buying guide: {guide['text']}" for guide in matrix["buying_guides"][:2]]
     else:
         spec = _spec_answer(clean, by_id[hits[0].product_id])
         if spec:

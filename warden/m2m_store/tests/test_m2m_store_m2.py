@@ -155,17 +155,21 @@ def test_a_parent_from_another_store_is_refused(client):
     assert _category(client, a["id"], "y", foreign["id"]).status_code == 422
 
 
-def test_a_category_in_use_cannot_be_deleted(client):
+def test_deleting_a_category_lifts_its_children_and_products(client):
+    from warden.m2m_store.inventory import get_inventory
+
     store = _store(client)
     root = _category(client, store["id"], "tools").json()
     leaf = _category(client, store["id"], "saws", root["id"]).json()
-    assert client.delete(f"{API}/categories/{root['id']}").status_code == 409
     pid = _product(client, store["id"], leaf["id"]).json()["id"]
-    assert client.delete(f"{API}/categories/{leaf['id']}").status_code == 409
-    client.delete(f"{API}/products/{pid}")
     assert client.delete(f"{API}/categories/{leaf['id']}").status_code == 204
+    assert get_inventory().get_product(pid).category_id == root["id"]
+    child = _category(client, store["id"], "blades", root["id"]).json()
+    assert client.delete(f"{API}/categories/{root['id']}").status_code == 204
+    assert get_inventory().get_product(pid).category_id == ""
+    assert client.delete(f"{API}/categories/{child['id']}").status_code == 204
     # The slug of a deleted category is free again within the store.
-    assert _category(client, store["id"], "saws", root["id"]).status_code == 201
+    assert _category(client, store["id"], "saws").status_code == 201
 
 
 def test_duplicate_category_slug_in_one_store(client):
