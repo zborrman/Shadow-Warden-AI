@@ -558,7 +558,7 @@ def submit(shipment_id: str) -> None:
         _alert_by_id(shipment_id)  # an UNROUTED shipment still tells the seller
         return
     state, reason, external = "QUEUED", "", ""
-    uncertain = s["create_uncertain"]
+    uncertain = prior = s["create_uncertain"]
     try:
         if wh is None or not s["encrypted_shipping_pii"]:
             raise providers.ProviderError("address_unavailable" if wh else "warehouse_removed")
@@ -573,7 +573,8 @@ def submit(shipment_id: str) -> None:
             service_level=s["service_level"], duty_regime=s["duty_regime"])
         state, uncertain = "SUBMITTED", 0
     except providers.ProviderError as exc:
-        uncertain = 1 if exc.transient else 0
+        # A later refusal says nothing about an earlier attempt that got no answer.
+        uncertain = 1 if exc.transient or exc.code == "response_too_large" else prior
         state, reason = ("QUEUED" if exc.transient else "EXCEPTION"), exc.code.upper()
     except FulfillmentError as exc:
         state, reason = "QUEUED", exc.code.upper()
@@ -743,8 +744,9 @@ def create_warehouse(store_id: str, tenant_id: str, body: WarehouseIn) -> dict[s
             " created_at, updated_at, name, region, provider, sandbox_mode, supports_dg_hazmat,"
             " supports_lot_fefo, safety_stock_buffer, priority, allows_cross_border_fallback,"
             " default_service_level, sla_summary, is_active, provider_location_id, origin_json)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (wid, store_id, tenant_id, sealed, hint, now, now, *(values[c] for c in _COLUMNS), origin))
+            " SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
+            " WHERE EXISTS(SELECT 1 FROM m2m_stores WHERE id=? AND deleted_at='')",
+            (wid, store_id, tenant_id, sealed, hint, now, now, *(values[c] for c in _COLUMNS), origin, store_id))
         view = _wh_view(_owned_warehouse(con, wid, store_id, tenant_id), store["slug"])
     if once:
         view["webhook_secret_once"] = once
@@ -1265,34 +1267,36 @@ def handle_webhook(slug: str, warehouse_id: str, raw: bytes, headers: Any) -> di
         if s is None and event["external"]:
             s = con.execute("SELECT * FROM fulfillment_shipments WHERE warehouse_id=? AND external_order_id=?",
                             (wh["id"], event["external"])).fetchone()
-        early = s is None and not event["ref"] and event["external"] and event["state"] and con.execute(
-            "SELECT 1 FROM fulfillment_shipments WHERE warehouse_id=? AND external_order_id=''"
-            " AND create_uncertain=1", (wh["id"],)).fetchone()
-        if early:  # our create has not answered yet: forget the event so the provider sends it again
+        # ShipBob and Quiqup echo our reference; only the seller's own system may know just its order id.
+        early = (s is None and wh["provider"] == "custom_3pl" and not event["ref"] and event["external"]
+                 and event["state"] and con.execute(
+                     "SELECT 1 FROM fulfillment_shipments WHERE warehouse_id=? AND external_order_id=''"
+                     " AND create_uncertain=1 AND updated_at>=?",
+                     (wh["id"], (datetime.now(UTC) - timedelta(hours=1)).isoformat())).fetchone())
+        if early:  # forget the event so the provider sends it again
             con.execute("DELETE FROM fulfillment_webhook_events WHERE warehouse_id=? AND external_event_id=?",
                         (wh["id"], event_id[:200]))
         elif s is None or (event["at"] and event["at"] < s["provider_state_at"]):
             return {"received": True, "applied": False}
+        else:
+            new = event["state"] if event["state"] and _may_move(s["state"], event["state"]) else s["state"]
+            now = _now()
+            con.execute(
+                "UPDATE fulfillment_shipments SET state=?, provider_state_at=?, carrier=?, tracking_number=?,"
+                " tracking_url=?, hold_or_exception_reason=?, shipped_at=?, delivered_at=?, updated_at=?,"
+                " terminal_at=? WHERE id=?",
+                (new, event["at"] or s["provider_state_at"], _plain(event["carrier"]) or s["carrier"],
+                 _plain(event["number"]) or s["tracking_number"], _https(event["url"]) or s["tracking_url"],
+                 event["topic"].upper().replace(".", "_")[:200] if new in ("ON_HOLD", "EXCEPTION")
+                 else None,
+                 s["shipped_at"] or (now if new in ("SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED") else None),
+                 s["delivered_at"] or (now if new == "DELIVERED" else None), now,
+                 s["terminal_at"] or (now if new in (*FINAL_STATES, "RETURN_INITIATED") else None), s["id"]))
+            if new != s["state"]:
+                changed = s["id"]
+                _close_reservation(con, s, shipped=new != "CANCELED")
     if early:
         raise FulfillmentError(503, "try_again", "The order is still being created. Send the event again.")
-    with _db_lock, _conn() as con:
-        s = con.execute("SELECT * FROM fulfillment_shipments WHERE id=?", (s["id"],)).fetchone()
-        new = event["state"] if event["state"] and _may_move(s["state"], event["state"]) else s["state"]
-        now = _now()
-        con.execute(
-            "UPDATE fulfillment_shipments SET state=?, provider_state_at=?, carrier=?, tracking_number=?,"
-            " tracking_url=?, hold_or_exception_reason=?, shipped_at=?, delivered_at=?, updated_at=?,"
-            " terminal_at=? WHERE id=?",
-            (new, event["at"] or s["provider_state_at"], _plain(event["carrier"]) or s["carrier"],
-             _plain(event["number"]) or s["tracking_number"], _https(event["url"]) or s["tracking_url"],
-             event["topic"].upper().replace(".", "_")[:200] if new in ("ON_HOLD", "EXCEPTION")
-             else None,
-             s["shipped_at"] or (now if new in ("SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED") else None),
-             s["delivered_at"] or (now if new == "DELIVERED" else None), now,
-             s["terminal_at"] or (now if new in (*FINAL_STATES, "RETURN_INITIATED") else None), s["id"]))
-        if new != s["state"]:
-            changed = s["id"]
-            _close_reservation(con, s, shipped=new != "CANCELED")
     if changed:
         _alert_by_id(changed)
     scrub_pii()

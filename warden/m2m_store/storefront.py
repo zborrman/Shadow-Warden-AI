@@ -307,6 +307,13 @@ def delete_store(store_id: str, tenant_id: str) -> None:
         )
 
 
+def was_deleted(store_id: str, tenant_id: str) -> bool:
+    """The caller's own store, already closed: a delete that stopped half way may be run again."""
+    with _db_lock, _conn() as con:
+        return con.execute("SELECT 1 FROM m2m_stores WHERE id=? AND tenant_id=? AND deleted_at<>''",
+                           (store_id, tenant_id)).fetchone() is not None
+
+
 # ── Categories ────────────────────────────────────────────────────────────────
 
 def _category_row(r: sqlite3.Row) -> dict[str, Any]:

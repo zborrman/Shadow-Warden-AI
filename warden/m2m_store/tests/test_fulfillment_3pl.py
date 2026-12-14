@@ -515,6 +515,39 @@ def test_provider_times_compare_as_instants():
     assert f3._instant("yesterday") == ""
 
 
+def test_a_later_refusal_does_not_clear_an_unanswered_create(psp, portal, store_client, monkeypatch, alerts):
+    answer = {"status": 503}
+
+    def handler(req):
+        return httpx.Response(answer["status"], json={})
+
+    monkeypatch.setattr(providers, "_TRANSPORT", httpx.MockTransport(handler))
+    sid, pid, wh = _with_provider(psp, portal, store_client, "quiqup",
+                                  {"access_token": TOKEN, "webhook_secret": HOOK})
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+    answer["status"] = 409
+    assert store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/retry-or-reroute",
+                             json={}).json()["state"] == "EXCEPTION"
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "create_uncertain"
+
+
+def test_no_warehouse_is_written_for_a_closed_store(psp, portal, store_client, monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    with _db_lock, f3._conn() as con:
+        con.execute("UPDATE m2m_stores SET deleted_at='2027-01-01' WHERE id=?", (sid,))
+        con.execute("DELETE FROM warehouse_locations")
+    body = f3.WarehouseIn(name="Late", region="US", provider="shipbob",
+                          credentials=f3.CredentialsIn(access_token=TOKEN, channel_id="55",
+                                                       webhook_secret=SB_SECRET))
+    monkeypatch.setattr(f3.sf, "get_store", lambda *a: {"slug": "shop-a"})  # the delete ran after the check
+    with pytest.raises(f3.FulfillmentError):
+        f3.create_warehouse(sid, "tenant-a", body)
+    with _db_lock, f3._conn() as con:
+        assert con.execute("SELECT COUNT(*) FROM warehouse_locations").fetchone()[0] == 0
+
+
 # ── Public tools ──────────────────────────────────────────────────────────────
 
 def _mcp(store_client, name, args):
