@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from warden.db.ddl_registry import register
 from warden.observability import Reason, record_failopen
 
-from . import ai_feeds, native_checkout, slack_connect, telemetry
+from . import ai_feeds, fulfillment_3pl, native_checkout, slack_connect, telemetry
 from . import connected_sites as csites
 from .inventory import _conn, _db_lock
 from .scoped_keys_and_billing import count_activity
@@ -762,6 +762,30 @@ TOOLS: dict[str, tuple[str, type[BaseModel]]] = {
 }
 
 
+class _McpRegional(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    country_code: str = Field(..., pattern=r"^[A-Za-z]{2}$")
+    items: list[native_checkout.CartLine] = Field(..., min_length=1, max_length=native_checkout.MAX_LINES)
+
+
+class _McpTracking(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    checkout_session_id: str = Field(..., max_length=64)
+    status_token: str = Field(..., min_length=16, max_length=128)
+
+
+# Listed only for a store with a connected warehouse.
+FULFILLMENT_TOOLS: dict[str, tuple[str, type[BaseModel]]] = {
+    "check_regional_fulfillment": (
+        "Can one of the seller's warehouses ship these products to a country. Delivery wording is "
+        "the seller's own; the customs regime is an estimate.", _McpRegional),
+}
+TRACKING_TOOLS: dict[str, tuple[str, type[BaseModel]]] = {
+    "get_shipment_tracking": (
+        "State and tracking number of your own order, by its id and status token.", _McpTracking),
+}
+
+
 class _McpPay(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(..., pattern=SESSION_ID_RE)
@@ -779,9 +803,16 @@ HOSTED_TOOLS: dict[str, tuple[str, type[BaseModel]]] = {
 
 
 def _tools_for(store: dict[str, Any], channel: str) -> dict[str, tuple[str, type[BaseModel]]]:
-    if channel != "embed_widget" and native_checkout.enabled(store["id"]):
-        return TOOLS | HOSTED_TOOLS
-    return TOOLS
+    tools = dict(TOOLS)
+    if channel != "embed_widget":
+        warehouses = fulfillment_3pl.has_active_warehouse(store["id"])
+        if native_checkout.enabled(store["id"]):
+            tools |= HOSTED_TOOLS
+        if warehouses:
+            tools |= FULFILLMENT_TOOLS
+        if warehouses or fulfillment_3pl.has_shipments(store["id"]):  # open orders outlive a warehouse
+            tools |= TRACKING_TOOLS
+    return tools
 
 
 def tool_list(tools: dict[str, tuple[str, type[BaseModel]]] | None = None) -> list[dict[str, Any]]:
@@ -841,6 +872,13 @@ def handle_mcp(store: dict[str, Any], body: Any, *, channel: str = "mcp_jsonrpc"
         elif isinstance(parsed, _McpCompare):
             telemetry.agent_action(store.get("slug"), channel, "compare_products")
             result = _tool_result(build_comparison_matrix(load_catalog(store), parsed.product_ids))
+        elif isinstance(parsed, _McpRegional):
+            result = _tool_result(fulfillment_3pl.regional_check(
+                store["id"], parsed.country_code, [(x.product_id, x.quantity) for x in parsed.items]))
+        elif isinstance(parsed, _McpTracking):
+            order = native_checkout.status(store["id"], native_checkout.StatusIn(
+                checkout_session_id=parsed.checkout_session_id, status_token=parsed.status_token))
+            result = _tool_result(order)
         elif isinstance(parsed, _McpPay):
             order = native_checkout.create_session(store, native_checkout.SessionIn(
                 items=parsed.items, customer_country=parsed.customer_country,

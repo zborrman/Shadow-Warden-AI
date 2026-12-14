@@ -97,6 +97,14 @@ class Product(BaseModel):
     compare_at_minor: int | None = Field(default=None, ge=0, le=10**10)
     weight_grams: int | None = Field(default=None, ge=0, le=10_000_000)
     low_stock_threshold: int = Field(default=3, ge=0, le=1_000_000)
+    # Task 20: customs and physical facts the seller's warehouse needs. Seller-side only.
+    hs_code: str = ""
+    country_of_origin: str = Field(default="", pattern=r"^([A-Z]{2})?$")
+    length_mm: int | None = Field(default=None, ge=1, le=3000)
+    width_mm: int | None = Field(default=None, ge=1, le=3000)
+    height_mm: int | None = Field(default=None, ge=1, le=3000)
+    dg_hazmat_class: Literal["NONE", "LITHIUM_ION_UN3481", "FLAMMABLE_LIQUID_PERFUME", "AEROSOL"] = "NONE"
+    requires_lot_expiry_fefo: bool = False
     feed_visibility: Literal["AUTO", "INCLUDED", "EXCLUDED"] = "AUTO"
     updated_at: str = ""  # set by the server, for the catalog's "newest first"
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -115,6 +123,14 @@ class Product(BaseModel):
             if text:
                 out[k] = text
         return out
+
+    @field_validator("hs_code")
+    @classmethod
+    def _hs_code(cls, value: str) -> str:
+        v = (value or "").replace(" ", "").replace(".", "")
+        if v and not (v.isascii() and v.isdigit() and 6 <= len(v) <= 10):
+            raise ValueError("an HS code is 6 to 10 digits")
+        return v
 
     @field_validator("fnsku")
     @classmethod

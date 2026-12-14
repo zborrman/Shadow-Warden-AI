@@ -74,6 +74,7 @@ from warden.m2m_store import agentic_profile as agentic
 from warden.m2m_store import (
     ai_feeds,
     attribution,
+    fulfillment_3pl,
     media,
     native_checkout,
     plans,
@@ -194,7 +195,9 @@ AdminDep = Depends(_require_admin)
 # Fields only the owner may see. The catalog is shared across sellers; the
 # seller's tenant id is not part of what a buyer is shown.
 # Task 19A settings are the seller's: kept from other tenants' views.
-_STUDIO_FIELDS = ("updated_at", "sku", "compare_at_minor", "weight_grams", "low_stock_threshold", "feed_visibility")
+_STUDIO_FIELDS = ("updated_at", "sku", "compare_at_minor", "weight_grams", "low_stock_threshold", "feed_visibility",
+                  "hs_code", "country_of_origin", "length_mm", "width_mm", "height_mm", "dg_hazmat_class",
+                  "requires_lot_expiry_fefo")
 _PRIVATE = {"tenant_id", *_STUDIO_FIELDS}
 # A seller can read an order for its product; the buyer's payment token is
 # not part of that.
@@ -563,7 +566,13 @@ async def patch_store(store_id: str, body: StorePatch, auth: AuthResult = OwnerD
 async def delete_store(store_id: str, auth: AuthResult = OwnerDep):
     try:
         with _store_errors():
-            sf.delete_store(store_id, auth.tenant_id)
+            # Closed first, so nothing new is written for it. If a wipe fails, the same request runs them again.
+            try:
+                sf.delete_store(store_id, auth.tenant_id,  # 3PL keys and addresses go with it, or neither
+                                wipe=lambda con: fulfillment_3pl.wipe_store(con, store_id))
+            except sf.StoreNotFoundError:
+                if not sf.was_deleted(store_id, auth.tenant_id):
+                    raise
             native_checkout.wipe_store(store_id)  # a deleted store keeps no payment keys
             variants.wipe_store(store_id)
     finally:
@@ -2046,3 +2055,115 @@ async def checkout_webhook(request: Request, slug: str, provider: str):
             native_checkout.handle_webhook, slug, provider, b"".join(chunks), request.headers)
     except native_checkout.CheckoutError as exc:
         raise _checkout_refusal(exc) from exc
+
+# ── Regional 3PL fulfillment (Task 20) ────────────────────────────────────────
+
+WAREHOUSE_WRITE_LIMITS = ((60, 20),)
+THREEPL_SYNC_LIMITS = ((60, 10),)
+
+
+class RerouteIn(BaseModel):
+    warehouse_id: str = Field(default="", max_length=64)
+
+
+async def _3pl(fn: Any, *args: Any, limit: tuple[str, str, str, Any] | None = None) -> Any:
+    try:
+        with _store_errors():
+            if limit:
+                await asyncio.to_thread(store_quota.enforce, *limit)
+            return await asyncio.to_thread(fn, *args)
+    except fulfillment_3pl.FulfillmentError as exc:
+        raise HTTPException(exc.status, {"code": exc.code, "message": exc.message}) from exc
+
+
+@router.get("/stores/{store_id}/warehouses", response_model=list[dict])
+async def list_warehouses(store_id: str, auth: AuthResult = OwnerDep):
+    return await _3pl(fulfillment_3pl.list_warehouses, store_id, auth.tenant_id)
+
+
+@router.post("/stores/{store_id}/warehouses", response_model=dict, status_code=201)
+async def create_warehouse(store_id: str, body: fulfillment_3pl.WarehouseIn, auth: AuthResult = OwnerDep):
+    return await _3pl(fulfillment_3pl.create_warehouse, store_id, auth.tenant_id, body,
+                      limit=("3pl_write", auth.tenant_id, store_id, WAREHOUSE_WRITE_LIMITS))
+
+
+@router.patch("/stores/{store_id}/warehouses/{warehouse_id}", response_model=dict)
+async def update_warehouse(store_id: str, warehouse_id: str, body: fulfillment_3pl.WarehousePatch,
+                           auth: AuthResult = OwnerDep):
+    return await _3pl(fulfillment_3pl.update_warehouse, warehouse_id, store_id, auth.tenant_id, body,
+                      limit=("3pl_write", auth.tenant_id, store_id, WAREHOUSE_WRITE_LIMITS))
+
+
+@router.delete("/stores/{store_id}/warehouses/{warehouse_id}", status_code=204)
+async def delete_warehouse(store_id: str, warehouse_id: str, auth: AuthResult = OwnerDep) -> None:
+    await _3pl(fulfillment_3pl.delete_warehouse, warehouse_id, store_id, auth.tenant_id)
+
+
+@router.post("/stores/{store_id}/warehouses/{warehouse_id}/sync-catalog", response_model=dict)
+async def sync_warehouse_catalog(store_id: str, warehouse_id: str, auth: AuthResult = OwnerDep):
+    return await _3pl(fulfillment_3pl.sync_catalog, warehouse_id, store_id, auth.tenant_id,
+                      limit=("3pl_sync", auth.tenant_id, store_id, THREEPL_SYNC_LIMITS))
+
+
+@router.post("/stores/{store_id}/warehouses/{warehouse_id}/sync-inventory", response_model=dict)
+async def sync_warehouse_inventory(store_id: str, warehouse_id: str, auth: AuthResult = OwnerDep):
+    return await _3pl(fulfillment_3pl.sync_inventory, warehouse_id, store_id, auth.tenant_id,
+                      limit=("3pl_sync", auth.tenant_id, store_id, THREEPL_SYNC_LIMITS))
+
+
+@router.get("/stores/{store_id}/inventory-matrix", response_model=dict)
+async def get_inventory_matrix(store_id: str, auth: AuthResult = OwnerDep):
+    return await _3pl(fulfillment_3pl.inventory_matrix, store_id, auth.tenant_id)
+
+
+@router.put("/stores/{store_id}/inventory-matrix", response_model=dict)
+async def put_inventory_matrix(store_id: str, body: fulfillment_3pl.MatrixIn, auth: AuthResult = OwnerDep):
+    try:
+        return await _3pl(fulfillment_3pl.put_matrix, store_id, auth.tenant_id, body,
+                          limit=("3pl_write", auth.tenant_id, store_id, WAREHOUSE_WRITE_LIMITS))
+    finally:
+        if body.sync_store_stock:
+            await asyncio.to_thread(ai_feeds.invalidate_tenant, auth.tenant_id)
+
+
+@router.get("/stores/{store_id}/inbounds", response_model=list[dict])
+async def list_inbounds(store_id: str, auth: AuthResult = OwnerDep):
+    return await _3pl(fulfillment_3pl.list_inbounds, store_id, auth.tenant_id)
+
+
+@router.post("/stores/{store_id}/inbounds", response_model=dict)
+async def save_inbound(store_id: str, body: fulfillment_3pl.InboundIn, auth: AuthResult = OwnerDep):
+    return await _3pl(fulfillment_3pl.save_inbound, store_id, auth.tenant_id, body,
+                      limit=("3pl_write", auth.tenant_id, store_id, WAREHOUSE_WRITE_LIMITS))
+
+
+@router.get("/stores/{store_id}/shipments", response_model=list[dict])
+async def list_shipments(store_id: str, auth: AuthResult = OwnerDep):
+    return await _3pl(fulfillment_3pl.list_shipments, store_id, auth.tenant_id)
+
+
+@router.post("/stores/{store_id}/shipments/{shipment_id}/retry-or-reroute", response_model=dict)
+async def retry_shipment(store_id: str, shipment_id: str, body: RerouteIn, auth: AuthResult = OwnerDep):
+    return await _3pl(fulfillment_3pl.retry_or_reroute, shipment_id, store_id, auth.tenant_id,
+                      body.warehouse_id, limit=("3pl_sync", auth.tenant_id, store_id, THREEPL_SYNC_LIMITS))
+
+
+@router.post("/stores/{store_id}/shipments/{shipment_id}/cancel", response_model=dict)
+async def cancel_shipment(store_id: str, shipment_id: str, auth: AuthResult = OwnerDep):
+    return await _3pl(fulfillment_3pl.cancel_shipment, shipment_id, store_id, auth.tenant_id,
+                      limit=("3pl_sync", auth.tenant_id, store_id, THREEPL_SYNC_LIMITS))
+
+
+@router.post("/storefront/{slug}/webhooks/3pl/{warehouse_id}", response_model=dict)
+async def fulfillment_webhook(request: Request, slug: str, warehouse_id: str):
+    """A warehouse system reporting a status. The signature over the raw body is the authentication."""
+    from warden.client_ip import get_client_ip
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():  # bounded as it arrives, not after
+        size += len(chunk)
+        if size > fulfillment_3pl.MAX_WEBHOOK_BYTES:
+            raise HTTPException(status_code=413, detail="Payload too large")
+        chunks.append(chunk)
+    await asyncio.to_thread(_checkout_limit, {"slug": "_all"}, "3pl_webhook", get_client_ip(request), 600)
+    return await _3pl(fulfillment_3pl.handle_webhook, slug, warehouse_id, b"".join(chunks), request.headers)

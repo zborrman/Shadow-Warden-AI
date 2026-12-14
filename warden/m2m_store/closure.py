@@ -31,6 +31,7 @@ from . import (
     ai_feeds,
     attribution,
     categories,
+    fulfillment_3pl,
     native_checkout,
     sales_agent,
     slack_connect,
@@ -92,6 +93,7 @@ def export_tenant(tenant_id: str) -> dict[str, Any]:
         | native_checkout.export_store(sid, tenant_id) | variants.export_store(sid, tenant_id)
         | sales_agent.export_store(sid, tenant_id)
         | attribution.export_store(sid, tenant_id)
+        | fulfillment_3pl.export_store(sid, tenant_id)
         | doc_reg.export_store(sid, tenant_id))
     return {"tenant_id": tenant_id, "exported_at": _now(), "stores": stores,
             **scoped.export_tenant(tenant_id), **slack_connect.export_tenant(tenant_id)}
@@ -129,7 +131,8 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
         for kind, sql in (_BY_TENANT | tm.PURGE_SQL | agentic.PURGE_SQL | csites.PURGE_SQL | ai_feeds.PURGE_SQL
                      | sales_agent.PURGE_SQL | attribution.PURGE_SQL
                      | doc_reg.PURGE_SQL | scoped.PURGE_SQL
-                     | slack_connect.PURGE_SQL | native_checkout.PURGE_SQL | variants.PURGE_SQL).items():
+                     | slack_connect.PURGE_SQL | native_checkout.PURGE_SQL | variants.PURGE_SQL
+                     | fulfillment_3pl.PURGE_SQL).items():
             removed[kind] = con.execute(sql, (tenant_id,)).rowcount
 
         removed["stores"] = con.execute(

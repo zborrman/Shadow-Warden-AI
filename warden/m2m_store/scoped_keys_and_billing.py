@@ -282,7 +282,23 @@ _STORE_WRITE = (
 )
 
 # The plan is the account's, not a key's.
-PORTAL_ONLY = ("POST /plan/trial",)
+# Task 20: warehouse credentials and shipments need a signed-in seller, not a key.
+PORTAL_ONLY = (
+    "POST /plan/trial",
+    "GET /stores/{store_id}/warehouses",
+    "POST /stores/{store_id}/warehouses",
+    "PATCH /stores/{store_id}/warehouses/{warehouse_id}",
+    "DELETE /stores/{store_id}/warehouses/{warehouse_id}",
+    "POST /stores/{store_id}/warehouses/{warehouse_id}/sync-catalog",
+    "POST /stores/{store_id}/warehouses/{warehouse_id}/sync-inventory",
+    "GET /stores/{store_id}/inventory-matrix",
+    "PUT /stores/{store_id}/inventory-matrix",
+    "GET /stores/{store_id}/inbounds",
+    "POST /stores/{store_id}/inbounds",
+    "GET /stores/{store_id}/shipments",
+    "POST /stores/{store_id}/shipments/{shipment_id}/retry-or-reroute",
+    "POST /stores/{store_id}/shipments/{shipment_id}/cancel",
+)
 
 ROUTE_SCOPES: dict[str, ApiKeyScope] = {
     **dict.fromkeys(_PREFLIGHT, "preflight:write"),

@@ -34,7 +34,7 @@ from warden.config import settings
 from warden.db.ddl_registry import register
 from warden.observability import Reason, record_failopen
 
-from . import slack_connect, telemetry
+from . import fulfillment_3pl, slack_connect, telemetry
 from . import storefront as sf
 from .inventory import _conn, _db_lock, get_inventory
 from .models import MINOR_DIGITS
@@ -408,6 +408,8 @@ def _stripe_session(creds: dict[str, str], sid: str, q: dict[str, Any], back: st
                  f"{p}[price_data][product_data][name]": line["title"]}
     if q["country"]:  # the address stays with the seller's Stripe account, not with us
         form["shipping_address_collection[allowed_countries][0]"] = q["country"]
+    if q.get("phone"):  # the seller's warehouse needs a number for its carrier
+        form["phone_number_collection[enabled]"] = "true"
     if q["shipping"]:
         p = "shipping_options[0][shipping_rate_data]"
         form |= {f"{p}[type]": "fixed_amount", f"{p}[display_name]": q["zone_name"][:90] or "Shipping",
@@ -449,6 +451,7 @@ def create_session(store: dict[str, Any], body: SessionIn, source_channel: str =
     tenant_id, provider = row["tenant_id"], row["provider"]
     creds = _open_credentials(row)
     q = _quote(store, body)
+    q["phone"] = fulfillment_3pl.has_active_warehouse(store["id"])
     sid = "cs_" + uuid.uuid4().hex
     token = secrets.token_urlsafe(32)
     expires = int(time.time()) + SESSION_SECONDS
@@ -497,7 +500,8 @@ def status(store_id: str, body: StatusIn) -> dict[str, Any]:
     if r is None or not hmac.compare_digest(digest, r["status_token_sha256"]):
         raise CheckoutError(404, "not_found", "Not found")
     return {"checkout_session_id": r["id"], "state": _state_now(r), "currency": r["currency"],
-            "total_minor": r["total_minor"], "paid_at": r["paid_at"]}
+            "total_minor": r["total_minor"], "paid_at": r["paid_at"],
+            "fulfillment": fulfillment_3pl.tracking(r["id"])}
 
 
 def paid_orders(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
@@ -596,6 +600,8 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
     try:
         payload = json.loads(raw)
         event = _stripe_event(payload) if provider == "stripe" else _payplus_event(payload)
+        if event is not None and provider == "stripe" and event["state"] == "PAID":
+            event["address"] = fulfillment_3pl.address_from_stripe(payload)
     except (ValueError, AttributeError, TypeError) as exc:
         raise CheckoutError(400, "bad_payload", "Unreadable event.") from exc
     if event is None:
@@ -673,6 +679,23 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
                 (line["qty"], line["product_id"]))
         if oversold:
             con.execute("UPDATE checkout_sessions SET oversold=1 WHERE id=?", (r["id"],))
+        # Task 20: a fulfillment fault must not roll back a payment that already happened.
+        shipment_id = None
+        con.execute("SAVEPOINT fulfillment")
+        try:
+            shipment_id = fulfillment_3pl.create_shipment(
+                con, store_id=r["store_id"], tenant_id=r["tenant_id"], session_id=r["id"],
+                items=lines, address=event.get("address") or {})
+            con.execute("RELEASE fulfillment")
+        except Exception as exc:
+            con.execute("ROLLBACK TO fulfillment")
+            con.execute("RELEASE fulfillment")
+            record_failopen("m2m_3pl_create_shipment", Reason.BACKEND_ERROR, exc)
+            try:
+                shipment_id = fulfillment_3pl.record_unrouted(
+                    con, store_id=r["store_id"], tenant_id=r["tenant_id"], session_id=r["id"], items=lines)
+            except Exception as again:
+                record_failopen("m2m_3pl_record_unrouted", Reason.BACKEND_ERROR, again)
 
     telemetry.native_order(store["slug"], provider, "paid")
     facts = {"Order": "Paid Native Order", "SKUs": str(len(lines)),
@@ -681,6 +704,8 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
     if oversold:
         facts["Stock"] = "Short - check before shipping"
     slack_connect.notify(r["tenant_id"], r["store_id"], "paid_order", facts, once_key=f"paid:{r['id']}")
+    if shipment_id:
+        fulfillment_3pl.dispatch_later(shipment_id)
     return {"received": True, "applied": True}
 
 

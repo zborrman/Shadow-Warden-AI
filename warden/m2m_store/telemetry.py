@@ -65,7 +65,7 @@ ORDER_PROVIDERS = frozenset({"stripe", "payplus"})
 ORDER_STATUSES = frozenset({"created", "paid", "failed"})
 SECURITY_REASONS = frozenset({
     "prompt_injection", "quarantine_tripped", "widget_origin_mismatch", "rate_limit_429",
-    "checkout_bad_signature", "checkout_amount_mismatch",
+    "checkout_bad_signature", "checkout_amount_mismatch", "3pl_bad_signature",
 })
 TSDR_RESULTS = frozenset({
     "cache_hit", "live_200", "negative_cache", "redis_fallback", "rate_limited",
@@ -167,6 +167,8 @@ SECURITY_EVENTS = _once(Counter, "sw_security_events", "Refusals and trips on th
                         ["store_slug", "reason"])
 NATIVE_ORDERS = _once(Counter, "sw_native_checkout_orders", "Hosted checkout sessions and payments.",
                       ["store_slug", "provider", "status"])
+SHIPMENTS = _once(Counter, "sw_3pl_shipments", "3PL shipments by the state they reached.",
+                  ["region", "provider", "state"])
 TSDR_LOOKUPS = _once(Counter, "sw_tsdr_lookups", "TSDR status lookups by how they were answered.",
                      ["result"])
 REQUEST_SECONDS = _once(
@@ -235,6 +237,19 @@ def native_order(slug: str | None, provider: str, status: str) -> None:
         return
     NATIVE_ORDERS.labels(_slug(slug), pv, st).inc()
     _push("sw_shop_order", {"provider": pv, "status": st})
+
+
+SHIPMENT_REGIONS = frozenset({"US", "EU", "UK", "AE_MAINLAND", "AE_FREEZONE", "NONE"})
+SHIPMENT_PROVIDERS = frozenset({"shipbob", "quiqup", "custom_3pl", "none"})
+SHIPMENT_STATES = frozenset({"UNROUTED", "QUEUED", "SUBMITTED", "PICKING", "ON_HOLD", "EXCEPTION", "SHIPPED",
+                             "OUT_FOR_DELIVERY", "DELIVERED", "CANCELED", "RETURN_INITIATED",
+                             "RETURN_COMPLETED"})
+
+
+@_safe
+def shipment(region: str, provider: str, state: str) -> None:
+    if region in SHIPMENT_REGIONS and provider in SHIPMENT_PROVIDERS and state in SHIPMENT_STATES:
+        SHIPMENTS.labels(region, provider, state).inc()
 
 
 @_safe
