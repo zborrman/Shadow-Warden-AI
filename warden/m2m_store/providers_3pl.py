@@ -31,7 +31,8 @@ from . import connected_sites as csites
 
 log = logging.getLogger("warden.m2m_store.3pl")
 
-TIMEOUT_S = 8.0
+TIMEOUT_S = 10.0  # per network operation
+DEADLINE_S = 15.0  # a whole answer
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_PAGES = 20
 SHIPBOB_HOSTS = {False: "https://api.shipbob.com/2026-07", True: "https://sandbox-api.shipbob.com/2026-07"}
@@ -79,12 +80,15 @@ def _call(method: str, url: str, *, headers: dict[str, str], body: bytes | None 
         except (net_guard.SSRFError, ValueError) as exc:
             raise ProviderError("endpoint_not_public") from exc
         url, headers, extensions = connect, headers | {"Host": host}, {"sni_hostname": sni}
+    started = time.monotonic()
     try:
         with httpx.Client(timeout=TIMEOUT_S, follow_redirects=False, transport=_TRANSPORT) as client, \
                 client.stream(method, url, headers=headers, content=body, extensions=extensions) as res:
             raw = bytearray()
             for chunk in res.iter_bytes():
                 raw += chunk
+                if time.monotonic() - started > DEADLINE_S:
+                    raise ProviderError("provider_unreachable", transient=True)
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise ProviderError("response_too_large")
             status = res.status_code
@@ -148,6 +152,8 @@ class ShipBob:
 
     def create_order(self, ref: str, lines: list[dict[str, Any]], address: dict[str, str],
                      *, service_level: str, duty_regime: str) -> str:
+        if not self.location:
+            raise ProviderError("location_required")
         found = self.find_order(ref)
         if found:
             return found
@@ -161,7 +167,7 @@ class ShipBob:
         res = self._req("POST", "/order", {
             "type": "DTC", "reference_id": ref, "shipping_method": service_level or "Standard",
             "recipient": recipient,
-            **({"location_id": self.location} if self.location else {}),
+            "location_id": self.location,
             "products": [{"reference_id": x["sku"], "name": x["title"], "quantity": x["qty"]} for x in lines],
         }, channel=True)
         if not isinstance(res, dict) or res.get("id") is None:
@@ -195,15 +201,16 @@ class ShipBob:
         return 0
 
     def pull_inventory(self, skus: set[str]) -> dict[str, int]:
+        if not self.location:  # the account-wide total is never a warehouse's stock
+            raise ProviderError("location_required")
         out: dict[str, int] = {}
         url = self.base + "/inventory-level?PageSize=250"
         for _ in range(MAX_PAGES):
             page = _call("GET", url, headers=self.headers)
             for r in _rows(page, "items"):
                 sku = str(r.get("sku") or "")
-                if sku in skus:  # account-wide unless a fulfillment center is named
-                    out[sku] = (self._at_location(r.get("inventory_id")) if self.location
-                                else _count(r.get("total_fulfillable_quantity")))
+                if sku in skus:
+                    out[sku] = self._at_location(r.get("inventory_id"))
             nxt = str(page.get("next") or "")
             if not nxt:
                 break

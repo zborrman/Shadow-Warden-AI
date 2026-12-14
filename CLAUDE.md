@@ -113,7 +113,7 @@ address-pinned). Code: `warden/m2m_store/fulfillment_3pl.py` and `providers_3pl.
 existing store router. **This changes a Task 18 rule, on the owner's instruction:** for a store with
 an active warehouse, the buyer's shipping address is read from the signed Stripe webhook, sealed
 (AES-256-GCM, tenant and order), never returned, exported or logged, and wiped 14 days after
-delivery, cancel or return (90 days at the latest). Stores without a warehouse keep no address.
+delivery, at once on cancel or completed return (30 days at the latest). Stores without a warehouse keep no address.
 PayPlus sends no verified address, so its orders are `UNROUTED`. The sealed envelope holds name, street
 address, phone and email (Quiqup requires the email for exports). Credentials are sealed per
 warehouse. The duty regime is an estimate, never a customs determination; delivery wording is the

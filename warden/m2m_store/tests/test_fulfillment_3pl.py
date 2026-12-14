@@ -166,6 +166,7 @@ def _set_product(pid, **fields):
 
 def _warehouse(store_client, sid, **over):
     body = {"name": "USA ShipBob", "region": "US", "provider": "shipbob", "sla_summary": "2-day ground",
+            "provider_location_id": 8,
             "credentials": {"access_token": TOKEN, "channel_id": "55", "webhook_secret": SB_SECRET}} | over
     r = store_client.post(f"{API}/stores/{sid}/warehouses", json=body)
     assert r.status_code == 201, r.text
@@ -495,18 +496,66 @@ def test_catalog_stock_sync_publishes_only_what_can_be_sold(psp, portal, store_c
     assert product.stock - getattr(product, "reserved", 0) == 3
 
 
-def test_a_failed_wipe_leaves_the_store_deletable_again(psp, portal, store_client, monkeypatch):
+def _rows_left(sid):
+    tables = ("warehouse_locations", "warehouse_inventory", "fulfillment_shipments", "warehouse_inbounds",
+              "fulfillment_pending_events")
+    with _db_lock, f3._conn() as con:
+        return {t: con.execute(f"SELECT COUNT(*) FROM {t} WHERE store_id=?", (sid,)).fetchone()[0] for t in tables}
+
+
+def test_a_failed_wipe_rolls_the_store_delete_back(psp, portal, store_client, shipbob, alerts, monkeypatch):
     sid, pid, _ = _setup(portal, store_client)
+    _pay(store_client, _order(store_client, pid))
     real = f3.wipe_store
 
-    def boom(store_id):
+    def half(con, store_id):
+        real(con, store_id)
         raise RuntimeError("disk")
 
-    monkeypatch.setattr(f3, "wipe_store", boom)
+    monkeypatch.setattr(f3, "wipe_store", half)
     with pytest.raises(RuntimeError):
         store_client.delete(f"{API}/stores/{sid}")
+    assert store_client.get(f"{API}/stores/{sid}/warehouses").status_code == 200  # the store is still live
+    assert _raw_shipment()["encrypted_shipping_pii"] and _rows_left(sid)["warehouse_locations"] == 1
     monkeypatch.setattr(f3, "wipe_store", real)
     assert store_client.delete(f"{API}/stores/{sid}").status_code == 204
+    assert not any(_rows_left(sid).values())
+
+
+@pytest.mark.parametrize(("state", "created_days", "terminal_days", "kept"), [
+    ("CANCELED", 0, 0, False),
+    ("RETURN_COMPLETED", 0, 0, False),
+    ("DELIVERED", 20, 13, True),
+    ("DELIVERED", 20, 15, False),
+    ("SUBMITTED", 29, None, True),
+    ("SUBMITTED", 31, None, False),
+])
+def test_how_long_an_address_is_kept(psp, portal, store_client, shipbob, alerts, state, created_days,
+                                     terminal_days, kept):
+    sid, pid, _ = _setup(portal, store_client)
+    _pay(store_client, _order(store_client, pid))
+
+    def ago(days):
+        return None if days is None else (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+    with _db_lock, f3._conn() as con:
+        con.execute("UPDATE fulfillment_shipments SET state=?, created_at=?, terminal_at=?",
+                    (state, ago(created_days), ago(terminal_days)))
+    f3.scrub_pii()
+    assert bool(_raw_shipment()["encrypted_shipping_pii"]) is kept
+
+
+def test_a_cancel_wipes_the_address_in_the_same_write(psp, portal, store_client, shipbob, alerts, monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    shipbob.state["status"] = 500
+    _pay(store_client, _order(store_client, pid))
+    shipbob.state["status"] = 201
+    shipbob.state["existing"] = [{"id": 9001, "reference_id": _raw_shipment()["idempotency_uuid"]}]
+    monkeypatch.setattr(providers.ShipBob, "cancel", lambda self, *a: None)
+    monkeypatch.setattr(f3, "scrub_pii", lambda *a: 0)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{_raw_shipment()['id']}/cancel")
+    assert r.status_code == 200, r.text
+    assert _raw_shipment()["encrypted_shipping_pii"] is None
 
 
 def test_provider_times_compare_as_instants():
@@ -627,3 +676,129 @@ def test_a_rename_does_not_undo_a_rotation_made_by_another_worker(psp, portal, s
         row = con.execute("SELECT name, encrypted_credentials, credentials_hint FROM warehouse_locations"
                           " WHERE id=?", (wh["id"],)).fetchone()
     assert tuple(row) == ("Renamed", "v1:new", "new-hint")
+
+
+# ── ShipBob needs a fulfillment center ────────────────────────────────────────
+
+def test_a_shipbob_node_without_a_center_cannot_be_saved_or_sell(psp, portal, store_client, shipbob, alerts):
+    sid, pid, wh = _setup(portal, store_client)
+    body = {"name": "EU", "region": "EU", "provider": "shipbob",
+            "credentials": {"access_token": TOKEN, "channel_id": "55", "webhook_secret": SB_SECRET}}
+    r = store_client.post(f"{API}/stores/{sid}/warehouses", json=body)
+    assert r.status_code == 422 and "location_required" in r.text
+    with _db_lock, f3._conn() as con:  # a row without one
+        con.execute("UPDATE warehouse_locations SET provider_location_id=NULL")
+    assert _cell(store_client, sid)["sellable"] == 0
+    for path, call in ((f"warehouses/{wh['id']}", store_client.patch),):
+        r = call(f"{API}/stores/{sid}/{path}", json={"name": "Still no center"})
+        assert r.status_code == 422 and "location_required" in r.text
+    r = store_client.post(f"{API}/stores/{sid}/warehouses/{wh['id']}/sync-inventory")
+    assert r.status_code == 422 and "location_required" in r.text
+    _pay(store_client, _order(store_client, pid))
+    assert _raw_shipment()["state"] == "UNROUTED"
+    assert store_client.patch(f"{API}/stores/{sid}/warehouses/{wh['id']}",
+                              json={"is_active": False}).status_code == 200
+
+
+def test_the_account_total_is_never_read_as_a_nodes_stock(monkeypatch):
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(200, json={"items": [
+            {"sku": "PAINT-1", "inventory_id": 1, "total_fulfillable_quantity": 43}]})
+
+    monkeypatch.setattr(providers, "_TRANSPORT", httpx.MockTransport(handler))
+    client = providers.adapter("shipbob", {"access_token": TOKEN, "channel_id": "55"}, sandbox=False)
+    with pytest.raises(providers.ProviderError) as e:
+        client.pull_inventory({"PAINT-1"})
+    assert e.value.code == "location_required" and not seen
+
+
+# ── A slow provider ───────────────────────────────────────────────────────────
+
+def test_a_late_answer_does_not_overwrite_a_newer_claim(psp, portal, store_client, shipbob, alerts, monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+
+    def slow(self, *a, **kw):
+        with f3._conn() as other:  # a cancel took the row while we waited
+            other.execute("UPDATE fulfillment_shipments SET dispatch_token='newer', state='CANCELED'")
+        return "555"
+
+    monkeypatch.setattr(providers.ShipBob, "create_order", slow)
+    _pay(store_client, _order(store_client, pid))
+    row = _raw_shipment()
+    assert (row["state"], row["external_order_id"], row["late_external_order_id"]) == ("CANCELED", "", "555")
+    assert any("CHECK_WAREHOUSE_ORDER" in str(a) for a in alerts)
+
+
+def test_a_slow_answer_is_cut_off(monkeypatch):
+    assert 10 <= providers.TIMEOUT_S <= 15 and providers.DEADLINE_S <= 15
+    monkeypatch.setattr(providers, "DEADLINE_S", -1.0)
+    monkeypatch.setattr(providers, "_TRANSPORT",
+                        httpx.MockTransport(lambda r: httpx.Response(200, json={"id": 1})))
+    with pytest.raises(providers.ProviderError) as e:
+        providers._call("GET", "https://api.shipbob.com/x", headers={})
+    assert e.value.transient
+
+
+# ── Stock pushes in the same second ───────────────────────────────────────────
+
+def _push(store_client, url, ts, n, **extra):
+    raw = json.dumps({"event": "inventory.updated", "items": [{"sku": "PAINT-1", "available": n}]} | extra).encode()
+    sig = hmac.new(HOOK.encode(), f"{ts}.".encode() + raw, hashlib.sha256).hexdigest()
+    r = store_client.post(url, content=raw, headers={"x-3pl-timestamp": str(ts), "x-3pl-signature": sig,
+                                                     "x-3pl-event-id": "e"})
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize(("events", "expected"), [
+    ([(3, {}), (9, {})], 3),
+    ([(9, {}), (3, {})], 3),
+    ([(3, {"sequence": 1}), (9, {"sequence": 2})], 9),
+    ([(9, {"sequence": 2}), (3, {"sequence": 1})], 9),
+    ([(3, {"occurred_at": 0.1}), (9, {"occurred_at": 0.5})], 9),
+    ([(9, {"occurred_at": 0.5}), (3, {"occurred_at": 0.1})], 9),
+])
+def test_two_levels_in_one_second(psp, portal, store_client, monkeypatch, alerts, events, expected):
+    monkeypatch.setattr(providers, "clean_endpoint", lambda url: url)
+    sid, _, wh = _with_provider(psp, portal, store_client, "custom_3pl",
+                                {"endpoint": "https://wms.example.com", "webhook_secret": HOOK}, region="EU")
+    url, ts = urlsplit(wh["webhook_url"]).path, int(time.time()) - 5
+    for n, extra in events:
+        if "occurred_at" in extra:
+            extra = {"occurred_at": datetime.fromtimestamp(ts + extra["occurred_at"], UTC).isoformat()}
+        _push(store_client, url, ts, n, **extra)
+    assert _cell(store_client, sid)["on_hand"] == expected
+
+
+# ── An event before we know the order number ──────────────────────────────────
+
+def test_an_early_event_is_applied_when_the_order_number_arrives(psp, portal, store_client, monkeypatch, alerts):
+    monkeypatch.setattr(providers, "clean_endpoint", lambda url: url)
+    sid, pid, wh = _with_provider(psp, portal, store_client, "custom_3pl",
+                                  {"endpoint": "https://wms.example.com", "webhook_secret": HOOK}, region="EU")
+    url = urlsplit(wh["webhook_url"]).path
+
+    def down(self, *a, **kw):
+        raise providers.ProviderError("provider_unreachable", transient=True)
+
+    monkeypatch.setattr(providers.Custom3PL, "create_order", down)
+    _pay(store_client, _order(store_client, pid))
+    with _db_lock, f3._conn() as con:  # long after: there is no time limit
+        con.execute("UPDATE fulfillment_shipments SET updated_at=?, submit_lock_until=0",
+                    ((datetime.now(UTC) - timedelta(days=3)).isoformat(),))
+
+    def send(status, event_id):
+        raw = json.dumps({"order_id": "W-7", "status": status, "tracking_number": "1Z9"}).encode()
+        return store_client.post(url, content=raw,
+                                 headers=_hex_headers(raw, "3pl") | {"x-3pl-event-id": event_id})
+
+    assert send("shipped", "a").json() == {"received": True, "applied": False}
+    monkeypatch.setattr(providers.Custom3PL, "create_order", lambda self, *a, **kw: "W-7")
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{_raw_shipment()['id']}/retry-or-reroute", json={})
+    assert r.status_code == 200, r.text
+    assert (r.json()["state"], r.json()["tracking_number"]) == ("SHIPPED", "1Z9")
+    assert _rows_left(sid)["fulfillment_pending_events"] == 0
+    send("picking", "b")
+    assert _raw_shipment()["state"] == "SHIPPED"

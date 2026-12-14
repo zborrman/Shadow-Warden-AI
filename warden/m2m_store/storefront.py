@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any
@@ -289,8 +289,12 @@ def patch_store(store_id: str, tenant_id: str, body: StorePatch) -> dict[str, An
     return get_store(store_id, tenant_id)
 
 
-def delete_store(store_id: str, tenant_id: str) -> None:
-    """Soft-delete a store and take its products off sale."""
+def delete_store(store_id: str, tenant_id: str,
+                 wipe: Callable[[sqlite3.Connection], None] | None = None) -> None:
+    """Soft-delete a store and take its products off sale.
+
+    ``wipe`` runs in the same transaction: if it fails, the store stays.
+    """
     now = _now_iso()
     with _db_lock, _conn() as con:
         cur = con.execute(
@@ -305,6 +309,8 @@ def delete_store(store_id: str, tenant_id: str) -> None:
             " AND COALESCE(json_extract(data_json,'$.deleted_at'),'')=''",
             (now, store_id),
         )
+        if wipe:
+            wipe(con)
 
 
 def was_deleted(store_id: str, tenant_id: str) -> bool:
