@@ -574,7 +574,7 @@ def submit(shipment_id: str) -> None:
         state, uncertain = "SUBMITTED", 0
     except providers.ProviderError as exc:
         # A later refusal says nothing about an earlier attempt that got no answer.
-        uncertain = 1 if exc.transient or exc.code == "response_too_large" else prior
+        uncertain = 1 if exc.transient or exc.code in ("response_too_large", "provider_redirect") else prior
         state, reason = ("QUEUED" if exc.transient else "EXCEPTION"), exc.code.upper()
     except FulfillmentError as exc:
         state, reason = "QUEUED", exc.code.upper()
@@ -1281,11 +1281,15 @@ def handle_webhook(slug: str, warehouse_id: str, raw: bytes, headers: Any) -> di
         else:
             new = event["state"] if event["state"] and _may_move(s["state"], event["state"]) else s["state"]
             now = _now()
+            # Only an accepted, not-future event moves the stale-event mark: else it would hide real ones.
+            limit = (datetime.now(UTC) + timedelta(seconds=TOLERANCE_S)).isoformat(timespec="microseconds")
+            accepted = not event["state"] or new == event["state"]
+            mark = event["at"] if accepted and event["at"] <= limit else ""
             con.execute(
                 "UPDATE fulfillment_shipments SET state=?, provider_state_at=?, carrier=?, tracking_number=?,"
                 " tracking_url=?, hold_or_exception_reason=?, shipped_at=?, delivered_at=?, updated_at=?,"
                 " terminal_at=? WHERE id=?",
-                (new, event["at"] or s["provider_state_at"], _plain(event["carrier"]) or s["carrier"],
+                (new, mark or s["provider_state_at"], _plain(event["carrier"]) or s["carrier"],
                  _plain(event["number"]) or s["tracking_number"], _https(event["url"]) or s["tracking_url"],
                  event["topic"].upper().replace(".", "_")[:200] if new in ("ON_HOLD", "EXCEPTION")
                  else None,

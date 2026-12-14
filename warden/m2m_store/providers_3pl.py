@@ -96,6 +96,8 @@ def _call(method: str, url: str, *, headers: dict[str, str], body: bytes | None 
         raise ProviderError("provider_unavailable", transient=True)
     if status >= 300:
         log.warning("3pl provider answered %s", status)
+        if status < 400:  # the request was sent and may have been taken
+            raise ProviderError("provider_redirect")
         raise ProviderError("provider_auth" if status in (401, 403) else "provider_rejected")
     if not raw:
         return {}

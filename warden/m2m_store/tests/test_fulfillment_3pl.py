@@ -360,7 +360,7 @@ def test_quiqup_cancel_is_locked_once_picking_started(psp, portal, store_client,
 
     url = urlsplit(wh["webhook_url"]).path
     raw = json.dumps({"payload": {"id": 26000001, "state": "picking_started",
-                                  "state_updated_at": "2027-01-01T00:00:00Z"}}).encode()
+                                  "state_updated_at": "2026-01-01T00:00:00Z"}}).encode()
     assert store_client.post(url, content=raw, headers=_hex_headers(raw, "quiqup")).json()["applied"] is True
     assert store_client.post(url, content=raw, headers=_hex_headers(raw, "quiqup")).json()["applied"] is False
     status["value"] = "picking_started"
@@ -531,6 +531,30 @@ def test_a_later_refusal_does_not_clear_an_unanswered_create(psp, portal, store_
                              json={}).json()["state"] == "EXCEPTION"
     r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
     assert r.status_code == 409 and r.json()["detail"]["code"] == "create_uncertain"
+
+
+def test_a_first_refusal_leaves_the_order_cancellable(psp, portal, store_client, monkeypatch, alerts):
+    monkeypatch.setattr(providers, "_TRANSPORT", httpx.MockTransport(lambda r: httpx.Response(409, json={})))
+    sid, pid, wh = _with_provider(psp, portal, store_client, "quiqup",
+                                  {"access_token": TOKEN, "webhook_secret": HOOK})
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+    assert ship["state"] == "EXCEPTION"
+    assert store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel").status_code == 200
+
+
+def test_a_future_or_rejected_event_does_not_hide_later_ones(psp, portal, store_client, shipbob, monkeypatch,
+                                                             alerts):
+    monkeypatch.setattr(providers, "clean_endpoint", lambda url: url)
+    sid, pid, wh = _with_provider(psp, portal, store_client, "custom_3pl",
+                                  {"endpoint": "https://wms.example.com", "webhook_secret": HOOK}, region="EU")
+    _pay(store_client, _order(store_client, pid))
+    url = urlsplit(wh["webhook_url"]).path
+    ref = _raw_shipment()["idempotency_uuid"]
+    for status, at in (("picking", "2099-01-01T00:00:00Z"), ("shipped", "2026-01-01T00:00:00Z")):
+        raw = json.dumps({"order_reference": ref, "status": status, "occurred_at": at}).encode()
+        store_client.post(url, content=raw, headers=_hex_headers(raw, "3pl") | {"x-3pl-event-id": "x"})
+    assert _shipments(store_client, sid)[0]["state"] == "SHIPPED"
 
 
 def test_no_warehouse_is_written_for_a_closed_store(psp, portal, store_client, monkeypatch):
