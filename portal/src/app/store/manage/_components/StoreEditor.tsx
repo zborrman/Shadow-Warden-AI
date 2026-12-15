@@ -1,7 +1,7 @@
 'use client'
 import { useUi } from '@/lib/ui-i18n'
 import { useState } from 'react'
-import { Activity, CreditCard, ArrowLeft, Bot, FileText, FolderTree, Globe, Inbox, Package, Radio, Settings2, Truck, Users } from 'lucide-react'
+import { Activity, CreditCard, ArrowLeft, Bot, FileText, FolderTree, Globe, Inbox, Package, Radio, Settings2, TrendingUp, Truck, Users } from 'lucide-react'
 import type { Store } from '@/lib/storeApi'
 import { SectionNav } from '@/components/ui/settings'
 import { ProductsTab } from './ProductsTab'
@@ -16,8 +16,9 @@ import { SalesAgentTab } from './SalesAgentTab'
 import { LiveTab } from './LiveTab'
 import { ConnectedSitesTab } from './ConnectedSitesTab'
 import { PaymentsTab } from './PaymentsTab'
+import { ShopProductivityView } from '@/components/productivity/ShopProductivityView'
 
-type TabId = 'products' | 'sites' | 'feeds' | 'agent' | 'live' | 'categories' | 'orders' | 'customers' | 'payments' | 'shipping' | 'documents' | 'settings'
+export type TabId = 'productivity' | 'products' | 'sites' | 'feeds' | 'agent' | 'live' | 'categories' | 'orders' | 'customers' | 'payments' | 'shipping' | 'documents' | 'settings'
 
 const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.ElementType }[] }[] = [
   { group: 'Catalog', items: [
@@ -29,6 +30,7 @@ const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.El
   ] },
   { group: 'Sales', items: [
     { id: 'live',      label: 'Live',      icon: Activity },
+    { id: 'productivity', label: 'Productivity', icon: TrendingUp },
     { id: 'orders',    label: 'Orders',    icon: Inbox },
     { id: 'customers', label: 'Customers', icon: Users },
     { id: 'payments', label: 'Payments & Checkout', icon: CreditCard },
@@ -40,8 +42,8 @@ const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.El
   ] },
 ]
 
-export function StoreEditor({ store, onBack }: { store: Store; onBack: () => void }) {
-  const [tab, setTab] = useState<TabId>('products')
+export function StoreEditor({ store, onBack, initialTab = 'products' }: { store: Store; onBack: () => void; initialTab?: TabId }) {
+  const [tab, setTab] = useState<TabId>(initialTab)
   const { t } = useUi()
   const title = GROUPS.flatMap(g => g.items).find(i => i.id === tab)?.label
 
@@ -67,6 +69,7 @@ export function StoreEditor({ store, onBack }: { store: Store; onBack: () => voi
         <div className="min-w-0 flex-1 space-y-4">
           <h2 className="text-lg font-semibold text-slate-100">{title && t(title)}</h2>
           {tab === 'products'   && <ProductsTab store={store} />}
+          {tab === 'productivity' && <ShopProductivityView lockedStoreId={store.id} onOpenStore={(_, target) => setTab(target)} />}
           {tab === 'orders'     && <OrdersTab store={store} />}
           {tab === 'customers'  && <CustomersTab store={store} />}
           {tab === 'payments'   && <PaymentsTab store={store} />}

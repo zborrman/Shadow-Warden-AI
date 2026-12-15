@@ -9,14 +9,15 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
   BarChart2, BookOpen, ChevronRight, ClipboardCheck, Code2, ExternalLink, FileSearch, Globe, Key,
-  Hash, LogOut, Menu, Moon, Scale, Settings, Stamp, Store, Sun, Tag, X, HeartPulse, MessageCircleQuestion } from 'lucide-react'
+  Hash, LogOut, Menu, Moon, Scale, Settings, Stamp, Store, Sun, Tag, X, HeartPulse, MessageCircleQuestion, TrendingUp } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { logout } from '@/lib/auth'
 import { SLACK_STATUS_KEY, slackApi } from '@/lib/slackApi'
+import { PRODUCTIVITY_KEY, productivityApi } from '@/lib/productivityApi'
 import { useTheme } from '@/components/ui/ThemeProvider'
 import { UI_LANGS, isLang, useUi } from '@/lib/ui-i18n'
 
-type Item = { href: string; label: string; icon: React.ElementType; badge?: string; external?: boolean; connected?: boolean }
+type Item = { href: string; label: string; icon: React.ElementType; badge?: string; external?: boolean; connected?: boolean; count?: number }
 type Hub = { label: string; color: string; items: Item[] }
 
 const SITE = 'https://www.shadow-warden-ai.com'
@@ -25,6 +26,7 @@ const SITE = 'https://www.shadow-warden-ai.com'
 // store's owner routes. Hub colours are the site's own.
 export const QUICK: Item[] = [
   { href: '/store/manage/', label: 'Agentic Store Builder', icon: Store, badge: 'New' },
+  { href: '/productivity/', label: 'Shop Productivity', icon: TrendingUp },
   { href: '/preflight/', label: 'Listing Preflight', icon: ClipboardCheck, badge: 'New' },
   { href: '/catalog-check/', label: 'Catalog Check', icon: FileSearch },
   { href: '/account-health/', label: 'Account Health', icon: HeartPulse, badge: 'New' },
@@ -72,7 +74,8 @@ function Row({ item, path, onNavigate }: { item: Item; path: string; onNavigate?
       <span className="sw-item__label">{t(item.label)}</span>
       {item.connected
         ? <span className="ml-auto h-2 w-2 rounded-full bg-emerald-400" role="img" aria-label={t('Connected')} />
-        : item.badge && <span className="sw-badge">{t(item.badge)}</span>}
+        : item.count ? <span className="sw-badge" aria-label={`${item.count} urgent`}>{item.count}</span>
+          : item.badge && <span className="sw-badge">{t(item.badge)}</span>}
       {item.external && <ExternalLink className="sw-item__ext" width={12} height={12} aria-hidden />}
     </>
   )
@@ -88,10 +91,12 @@ function Nav({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
   // Only decides between the dot and the badge, so a failure is silent.
   const slack = useQuery({ queryKey: SLACK_STATUS_KEY, queryFn: slackApi.status, staleTime: 300_000, retry: false })
   const connected = slack.data?.workspace?.status === 'CONNECTED'
+  // Silent too: a member without access to product costs simply gets no counter.
+  const urgent = useQuery({ queryKey: [PRODUCTIVITY_KEY, 'summary', '', 30], queryFn: () => productivityApi.summary('', 30), staleTime: 300_000, retry: false })
   return (
     <>
       <ul className="sw-quick">
-        {QUICK.map(i => <li key={i.href}><Row item={i} path={path} onNavigate={onNavigate} /></li>)}
+        {QUICK.map(i => <li key={i.href}><Row item={i.href === '/productivity/' ? { ...i, count: urgent.data?.urgent_action_count } : i} path={path} onNavigate={onNavigate} /></li>)}
       </ul>
       {HUBS.map((h, n) => (
         <div key={h.label} className="sw-hub" data-open={isOpen(h) ? 'true' : 'false'}
