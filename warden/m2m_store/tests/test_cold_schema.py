@@ -80,13 +80,18 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     assert client.get(f"{API}/storefront/shop-a").status_code == 200
     assert client.get(f"{API}/catalog").status_code == 200
     assert client.get(f"{API}/stores/{sid}/connected-sites").status_code == 200
-    assert shop_productivity.economics(sid, "tenant-a") == {}
-    assert set(TASK21_TABLES) <= set(_tables())
 
     # The first connection recreated what was missing; nothing is left half-migrated.
     assert set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES) <= set(_tables())
     for table, cols in TASK13_COLUMNS:
         assert set(cols) <= _columns(table)
+
+
+def test_unit_economics_creates_its_own_table_on_a_cold_database(client):
+    sid = _store(client)
+    _make_cold()
+    assert shop_productivity.economics(sid, "tenant-a") == {}
+    assert set(TASK21_TABLES) <= set(_tables())
 
 
 def test_the_connected_sites_columns_are_added_once_and_a_second_pass_changes_nothing(client):
