@@ -12,6 +12,7 @@ import pytest
 from warden.db import ddl_registry
 from warden.db.connect import close_cached_connections, open_db_readonly, open_persistent_db
 from warden.m2m_store import connected_sites as cs
+from warden.m2m_store import shop_productivity
 from warden.m2m_store.inventory import _get_db_path
 
 from .test_ai_feeds import API, _enable, _get, _item, _product, _site, _store, client, fresh
@@ -22,6 +23,7 @@ TASK18_TABLES = ("store_payment_configs", "checkout_sessions", "checkout_webhook
 TASK19_TABLES = ("m2m_product_variants", "m2m_product_category_links")
 TASK20_TABLES = ("warehouse_locations", "warehouse_inventory", "fulfillment_shipments",
                  "warehouse_inbounds", "fulfillment_webhook_events")
+TASK21_TABLES = ("m2m_product_unit_economics",)
 TASK13_COLUMNS = (("m2m_connected_items", ("price_amount", "currency", "in_stock")),
                   ("m2m_connected_sites", ("default_currency", "currency_confirmed")))
 
@@ -40,12 +42,12 @@ def _make_cold() -> None:
     close_cached_connections()
     # open_persistent_db applies the schema on open; the tables are dropped after, so the file ends cold.
     con = open_persistent_db("m2m_store", _get_db_path())
-    for table in TASK14_TABLES + TASK18_TABLES + TASK19_TABLES + TASK20_TABLES:
+    for table in TASK14_TABLES + TASK18_TABLES + TASK19_TABLES + TASK20_TABLES + TASK21_TABLES:
         con.execute(f"DROP TABLE IF EXISTS {table}")
     for table, cols in TASK13_COLUMNS:
         for col in cols:
             con.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
-    con.execute("DELETE FROM _warden_ddl_applied WHERE module IN ('store_documents','native_checkout','product_variants','storefront','fulfillment_3pl')")
+    con.execute("DELETE FROM _warden_ddl_applied WHERE module IN ('store_documents','native_checkout','product_variants','storefront','fulfillment_3pl','shop_productivity')")
     con.commit()
     con.close()
     ddl_registry.reset_memo()
@@ -68,7 +70,7 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     _item(site, sid)
     _make_cold()
     assert "default_currency" not in _columns("m2m_connected_sites")
-    assert not set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES + TASK20_TABLES) & set(_tables())
+    assert not set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES + TASK20_TABLES + TASK21_TABLES) & set(_tables())
 
     for kind in ("ucp-profile", "ucp-catalog", "openai-products", "llms-txt"):
         assert _get(client, "shop-a", kind).status_code == 200, kind
@@ -78,6 +80,8 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     assert client.get(f"{API}/storefront/shop-a").status_code == 200
     assert client.get(f"{API}/catalog").status_code == 200
     assert client.get(f"{API}/stores/{sid}/connected-sites").status_code == 200
+    assert shop_productivity.economics(sid, "tenant-a") == {}
+    assert set(TASK21_TABLES) <= set(_tables())
 
     # The first connection recreated what was missing; nothing is left half-migrated.
     assert set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES) <= set(_tables())

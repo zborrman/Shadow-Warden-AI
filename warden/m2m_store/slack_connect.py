@@ -180,6 +180,7 @@ _TITLES = {
 _PATHS = {
     "fulfillment_exception": "/store/manage/", "paid_order": "/store/manage/", "quote_request": "/store/manage/", "cart_handoff": "/store/manage/", "conversion": "/store/manage/",
     "site_quarantine": "/store/manage/", "doc_stale": "/store/manage/", "quota": "/settings/",
+    "productivity": "/store/manage/",  # until the productivity screen exists (Task 21B)
 }
 
 
@@ -643,6 +644,17 @@ def _send(tenant_id: str, channel_id: str, event: str, facts: dict[str, str], ti
 
 def send_test(tenant_id: str, channel_id: str) -> None:
     _send(tenant_id, channel_id, "test", {}, "Shadow Warden test message")
+
+
+def send_digest(tenant_id: str, store_id: str, facts: dict[str, str]) -> None:
+    """Task 21: the seller's own click. Counts and amounts, the store name and a link."""
+    _token(tenant_id)  # a clear "not connected" before anything else
+    route = _effective_route(tenant_id, store_id) or {}
+    channel = route.get("ops_alerts_channel_id") or route.get("sales_channel_id")
+    if not channel:
+        raise SlackNotConnectedError("choose a Slack channel for this store first")
+    name = sf.get_store(store_id, tenant_id)["name"]
+    _send(tenant_id, channel, "productivity", {"Store": name} | facts, "Shop productivity summary")
 
 
 # ── Best-effort dispatch ──────────────────────────────────────────────────────

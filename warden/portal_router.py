@@ -68,6 +68,7 @@ from warden.m2m_store import (
 )
 from warden.m2m_store import order_requests as orq
 from warden.m2m_store import scoped_keys_and_billing as scoped
+from warden.m2m_store import shop_productivity as productivity
 from warden.m2m_store import slack_connect as slack
 from warden.m2m_store.closure import export_tenant, purge_tenant
 from warden.m2m_store.storefront import StoreConflictError, StoreInvalidError, StoreNotFoundError
@@ -1930,3 +1931,108 @@ async def set_product_identifier(store_id: str, product_id: str, body: variants.
 @router.get("/stores/{store_id}/products/{product_id}/ai-preview")
 async def product_ai_preview(store_id: str, product_id: str, me: _PortalUser = Depends(require_portal_user)):
     return await _studio(me, store_id, ai_feeds.preview, store_id, product_id, me.tenant_id)
+
+
+# ── Task 21: shop productivity ────────────────────────────────────────────────
+
+_Window = Query(30, description="7, 30, 60 or 90 days")
+
+
+def _window(days: int) -> int:
+    if days not in productivity.WINDOWS:
+        raise HTTPException(status_code=422, detail="window_days must be 7, 30, 60 or 90.")
+    return days
+
+
+def _productivity_manager(me: _PortalUser) -> None:
+    if me.role not in ("owner", "admin"):  # the figures carry product costs
+        raise HTTPException(status_code=403, detail="Shop productivity needs an owner or admin.")
+
+
+def _productivity_quota(tenant_id: str, scope: str, per_minute: int) -> None:
+    try:
+        store_quota.enforce(f"productivity-{scope}", tenant_id, "-", ((60, per_minute),))
+    except store_quota.StoreQuotaError as exc:
+        raise HTTPException(status_code=429, detail="Too many requests. Try again shortly.",
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
+
+
+async def _productivity(fn, *args, **kwargs):
+    try:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+    except StoreNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Not found.") from exc
+
+
+@router.get("/productivity/summary")
+async def productivity_summary(
+    store_id: str = Query("", max_length=64), window_days: int = _Window,
+    me: _PortalUser = Depends(require_portal_user),
+):
+    _productivity_manager(me)
+    _productivity_quota(me.tenant_id, "read", 60)
+    return await _productivity(productivity.summary, me.tenant_id, store_id or None, _window(window_days))
+
+
+@router.get("/productivity/products")
+async def productivity_products(
+    store_id: str = Query(..., max_length=64), window_days: int = _Window,
+    abc: str = Query("", pattern="^[ABC]?$"), action: str = Query("", max_length=32),
+    category_id: str = Query("", max_length=64), q: str = Query("", max_length=80),
+    sort: str = Query("revenue", max_length=16),
+    me: _PortalUser = Depends(require_portal_user),
+):
+    _productivity_manager(me)
+    _productivity_quota(me.tenant_id, "read", 60)
+    return await _productivity(productivity.products, me.tenant_id, store_id, _window(window_days),
+                               abc=abc, action=action, category_id=category_id, q=q, sort=sort)
+
+
+@router.get("/productivity/categories")
+async def productivity_categories(
+    store_id: str = Query(..., max_length=64), window_days: int = _Window,
+    me: _PortalUser = Depends(require_portal_user),
+):
+    _productivity_manager(me)
+    _productivity_quota(me.tenant_id, "read", 60)
+    return await _productivity(productivity.category_tree, me.tenant_id, store_id, _window(window_days))
+
+
+@router.get("/productivity/export.csv")
+async def productivity_export(
+    store_id: str = Query(..., max_length=64), window_days: int = _Window,
+    view: str = Query("products", pattern="^(products|categories)$"),
+    me: _PortalUser = Depends(require_portal_user),
+):
+    _productivity_manager(me)
+    _productivity_quota(me.tenant_id, "export", 20)
+    body = await _productivity(productivity.export_csv, me.tenant_id, store_id, _window(window_days), view)
+    return Response(content=body, media_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="productivity-{view}-{window_days}d.csv"',
+        "Cache-Control": "no-store"})
+
+
+@router.post("/productivity/slack-digest")
+async def productivity_slack_digest(
+    store_id: str = Query(..., max_length=64), window_days: int = _Window,
+    me: _PortalUser = Depends(require_portal_user),
+):
+    _slack_manager(me)
+    _productivity_quota(me.tenant_id, "digest", 5)
+    facts = await _productivity(productivity.digest_facts, me.tenant_id, store_id, _window(window_days))
+    await _slack(slack.send_digest, me.tenant_id, store_id, facts)
+    return {"sent": True}
+
+
+@router.patch("/stores/{store_id}/products/{product_id}/unit-economics")
+async def productivity_unit_economics(
+    store_id: str, product_id: str, body: productivity.UnitEconomicsPatch,
+    me: _PortalUser = Depends(require_portal_user),
+):
+    if me.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Product costs need an owner or admin.")
+    _productivity_quota(me.tenant_id, "write", 20)
+    saved = await _productivity(productivity.set_unit_economics, store_id, product_id, me.tenant_id, body)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="Not found.")
+    return saved
