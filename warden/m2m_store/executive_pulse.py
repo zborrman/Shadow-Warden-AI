@@ -54,9 +54,7 @@ def pulse(tenant_id: str, store_id: str | None, window_days: int) -> dict[str, A
         add("documents_expiring", "warning", docs.count("EXPIRING_SOON"), sid)
         add("documents_older_180d", "warning", docs.count("STALE_180D"), sid)
 
-    mine = {s["id"] for s in stores}
-    add("slack_invites_pending", "info", sum(
-        r["state"] == "OPTED_IN_PENDING" and r["store_id"] in mine for r in slack_optin.pending(tenant_id)))
+    add("slack_invites_pending", "info", slack_optin.pending_count(tenant_id, [s["id"] for s in stores]))
     for meter in billing.quota_meters(tenant_id):
         if meter.alert_level != "ok":
             attention.append({

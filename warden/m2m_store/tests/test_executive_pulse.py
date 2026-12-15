@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from warden.m2m_store import slack_connect
+from warden.m2m_store import slack_connect, slack_optin
 from warden.m2m_store.inventory import _conn, _db_lock
 
 from . import test_ai_feeds as feeds
@@ -66,3 +66,14 @@ def test_pulse_is_for_the_owner_of_the_store_only(store_client, portal):
     other = portal.get(URL, headers=_as("tenant-b")).json()
     assert other["stores"] == [] and not [a for a in other["attention"] if a["kind"] != "quota"]
     assert portal.get(f"{URL}?window_days=45", headers=_as()).status_code == 422
+
+
+def test_pending_invites_are_counted_past_the_queue_cap(store_client, portal):
+    sid = _store(store_client)
+    pid = _product(store_client, sid)
+    for _ in range(51):
+        _request(sid, pid, "PENDING_MERCHANT", 1)
+    with _db_lock, slack_connect._conn() as con:
+        con.execute("UPDATE m2m_order_requests SET slack_connect_state=?", (slack_optin.PENDING,))
+    body = portal.get(URL, headers=_as()).json()
+    assert {a["kind"]: a["count"] for a in body["attention"]}["slack_invites_pending"] == 51
