@@ -575,18 +575,17 @@ def _plans() -> list[dict[str, Any]]:
     } for tier in SOLD_TIERS]
 
 
-def billing_summary(tenant_id: str) -> dict[str, Any]:
+def quota_meters(tenant_id: str, quota: dict[str, Any] | None = None) -> list[ResourceQuotaMeter]:
+    """The meters alone: reading them sends nothing."""
     from warden.billing.pricing import store_plan_limits
     from warden.billing.quota_middleware import get_quota_usage
 
-    from . import ai_feeds, plans, slack_connect
+    from . import ai_feeds, plans
     from . import connected_sites as csites
     from . import storefront as sf
 
     now = _now()
-    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    next_start = (start + timedelta(days=32)).replace(day=1)
-    quota = get_quota_usage(tenant_id)
+    quota = quota or get_quota_usage(tenant_id)
     stores = sf.list_stores(tenant_id)
     active = [s for s in stores if s.get("active", True)]
     per_store = max(1, len(active))
@@ -613,6 +612,19 @@ def billing_summary(tenant_id: str) -> dict[str, Any]:
         # No daily allowance exists for lookups, so none is shown.
         build_quota_meter("ip_lookups_today", "IP Shield Checks Today", lookups, None),
     ]
+    return meters
+
+
+def billing_summary(tenant_id: str) -> dict[str, Any]:
+    from warden.billing.quota_middleware import get_quota_usage
+
+    from . import slack_connect
+
+    now = _now()
+    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    next_start = (start + timedelta(days=32)).replace(day=1)
+    quota = get_quota_usage(tenant_id)
+    meters = quota_meters(tenant_id, quota)
     for m in meters:
         if m.alert_level != "ok":  # once per meter, level and month
             slack_connect.notify(tenant_id, "", "quota", {"Meter": m.label, "Used": f"{m.used} of {m.limit}"},
