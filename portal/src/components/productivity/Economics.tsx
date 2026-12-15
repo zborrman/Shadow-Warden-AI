@@ -13,18 +13,20 @@ export function Economics({ storeId, row, currency }: { storeId: string; row: Pr
   const stored = row.cogs_minor === null ? '' : fromMinor(row.cogs_minor, currency)
   const [cost, setCost] = useState(stored)
   const [lead, setLead] = useState(String(row.supplier_lead_time_days))
+  // What the fields showed when the editor opened: a row refreshed meanwhile is not overwritten.
+  const [opened, setOpened] = useState({ cost: stored, lead: String(row.supplier_lead_time_days) })
   const client = useQueryClient()
   const save = useMutation({
     mutationFn: async () => {
       const body: { cogs_minor?: number | null; supplier_lead_time_days?: number } = {}
-      if (cost.trim() !== stored) {
+      if (cost.trim() !== opened.cost) {
         const minor = cost.trim() === '' ? null : toMinor(cost, currency)
         if (cost.trim() !== '' && minor === null) throw new Error(`Enter the cost as an amount in ${currency}.`)
         body.cogs_minor = minor
       }
       const days = Number(lead)
       if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error('Lead time is 1 to 365 days.')
-      if (days !== row.supplier_lead_time_days) body.supplier_lead_time_days = days
+      if (lead !== opened.lead) body.supplier_lead_time_days = days
       await productivityApi.saveEconomics(storeId, row.product_id, body)
     },
     onSuccess: () => { setOpen(false); toast.success('Saved'); client.invalidateQueries({ queryKey: [PRODUCTIVITY_KEY] }) },
@@ -35,7 +37,10 @@ export function Economics({ storeId, row, currency }: { storeId: string; row: Pr
     return (
       <button type="button" className="text-left text-xs text-slate-300 underline decoration-dotted underline-offset-4"
               aria-label={`Edit cost and lead time for ${row.title}`}
-              onClick={() => { setCost(stored); setLead(String(row.supplier_lead_time_days)); setOpen(true) }}>
+              onClick={() => {
+                const now = { cost: stored, lead: String(row.supplier_lead_time_days) }
+                setOpened(now); setCost(now.cost); setLead(now.lead); setOpen(true)
+              }}>
         {row.cogs_minor === null ? 'Set COGS' : money(row.cogs_minor, currency)}
         <span className="block text-slate-400">{row.supplier_lead_time_days} d lead</span>
       </button>

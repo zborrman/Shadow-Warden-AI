@@ -13,7 +13,7 @@ export function ReplenishTab({ storeId, days }: { storeId: string; days: WindowD
   if (data.isError || !data.data) return <Failed error={data.error} />
   const { products, currency } = data.data
   const reorder = products.filter(r => r.recommended_action === 'REORDER_URGENT')
-  const dead = products.filter(r => r.recommended_action === 'CLEAR_DEAD_STOCK').sort((a, b) => (trapped(b) ?? -1) - (trapped(a) ?? -1))
+  const dead = products.filter(r => r.is_dead_stock || r.recommended_action === 'CLEAR_DEAD_STOCK').sort((a, b) => (trapped(b) ?? -1) - (trapped(a) ?? -1))
 
   const list = (title: string, rows: ProductRow[], detail: (r: ProductRow) => string) => (
     <section className={card} aria-label={title}>

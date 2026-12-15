@@ -29,7 +29,9 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
   const stores = useQuery({ queryKey: ['m2m-stores'], queryFn: storeApi.listStores, enabled: !lockedStoreId })
   // The overview may span every store; the other tabs and the exports need one.
   const chosen = lockedStoreId ?? picked
-  const storeId = chosen || (tab === 'overview' ? '' : stores.data?.[0]?.id ?? '')
+  // With several stores none is assumed: a count from all of them must not open one at random.
+  const only = stores.data?.length === 1 ? stores.data[0].id : ''
+  const storeId = chosen || (tab === 'overview' ? '' : only)
   const summary = useQuery({
     queryKey: [PRODUCTIVITY_KEY, 'summary', chosen, days], enabled: tab === 'overview',
     queryFn: () => productivityApi.summary(chosen, days),
@@ -60,7 +62,7 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
       <div className="flex flex-wrap items-center gap-2">
         {!lockedStoreId && (
           <select aria-label="Store" className={control} value={storeId} onChange={e => setPicked(e.target.value)}>
-            {tab === 'overview' && <option value="">All stores</option>}
+            {tab === 'overview' ? <option value="">All stores</option> : !storeId && <option value="">Choose a store</option>}
             {(stores.data ?? []).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         )}
@@ -88,7 +90,11 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
         summary.isLoading ? <Loading />
           : summary.isError || !summary.data ? <Failed error={summary.error} />
             : <OverviewTab data={summary.data}
-                onAction={a => show('products', a)}
+                onAction={a => {
+                  const first = summary.data?.priority_queue.find(r => r.recommended_action === a)
+                  if (!chosen && first) setPicked(first.store_id)
+                  show('products', a)
+                }}
                 onJump={(to, row) => {
                   if (to === 'profile') return onOpenStore(row.store_id, 'products')
                   if (to === 'category') return onOpenStore(row.store_id, 'categories')
@@ -97,7 +103,11 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
                   setSearch(row.title)
                 }} />
       )}
-      {tab !== 'overview' && !storeId && <p className="text-sm text-slate-400">{stores.isLoading ? 'Loading…' : 'Create a store first.'}</p>}
+      {tab !== 'overview' && !storeId && (
+        stores.isError ? <Failed error={stores.error} />
+          : stores.isLoading ? <Loading />
+            : <p className="text-sm text-slate-400">{stores.data?.length ? 'Choose a store.' : 'Create a store first.'}</p>
+      )}
       {tab === 'products' && storeId && (
         <ProductsMatrix key={storeId} storeId={storeId} days={days} action={action} onAction={setAction}
           search={search} onSearch={setSearch}
