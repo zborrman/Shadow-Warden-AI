@@ -90,11 +90,7 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
         summary.isLoading ? <Loading />
           : summary.isError || !summary.data ? <Failed error={summary.error} />
             : <OverviewTab data={summary.data}
-                onAction={a => {
-                  const first = summary.data?.priority_queue.find(r => r.recommended_action === a)
-                  if (!chosen && first) setPicked(first.store_id)
-                  show('products', a)
-                }}
+                onAction={a => show('products', a)}
                 onJump={(to, row) => {
                   if (to === 'profile') return onOpenStore(row.store_id, 'products')
                   if (to === 'category') return onOpenStore(row.store_id, 'categories')
@@ -106,7 +102,8 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
       {tab !== 'overview' && !storeId && (
         stores.isError ? <Failed error={stores.error} />
           : stores.isLoading ? <Loading />
-            : <p className="text-sm text-slate-400">{stores.data?.length ? 'Choose a store.' : 'Create a store first.'}</p>
+            : <p className="text-sm text-slate-400">{!stores.data?.length ? 'Create a store first.'
+              : action ? 'That count covers all your stores. Choose a store to see its products.' : 'Choose a store.'}</p>
       )}
       {tab === 'products' && storeId && (
         <ProductsMatrix key={storeId} storeId={storeId} days={days} action={action} onAction={setAction}
