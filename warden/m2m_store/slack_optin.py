@@ -157,6 +157,20 @@ def pending(tenant_id: str) -> list[dict[str, Any]]:
     return out
 
 
+def pending_count(tenant_id: str, store_ids: list[str]) -> int:
+    """Invites waiting for the seller in these stores, counted without the queue's row cap."""
+    if not store_ids:
+        return 0
+    marks = ",".join("?" * len(store_ids))
+    with _db_lock, slack._conn() as con:
+        row = con.execute(
+            "SELECT COUNT(*) AS n FROM m2m_order_requests WHERE seller_tenant_id=?"
+            " AND slack_connect_state=? AND status NOT IN (?,?)"
+            f" AND store_id IN ({marks})",
+            (tenant_id, PENDING, orq.CANCELLED, orq.REJECTED, *store_ids)).fetchone()
+    return int(row["n"])
+
+
 def _owned(tenant_id: str, order_request_id: str) -> Any:
     with _db_lock, slack._conn() as con:
         r = con.execute("SELECT * FROM m2m_order_requests WHERE id=? AND seller_tenant_id=?",

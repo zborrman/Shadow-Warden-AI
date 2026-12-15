@@ -58,6 +58,7 @@ from warden.m2m_store import (
     ai_feeds,
     catalog_io,
     categories,
+    executive_pulse,
     native_checkout,
     plans,
     sales_agent,
@@ -2036,3 +2037,16 @@ async def productivity_unit_economics(
     if saved is None:
         raise HTTPException(status_code=404, detail="Not found.")
     return saved
+
+
+# ── Executive Agent, stage 1: the daily pulse ─────────────────────────────────
+
+@router.get("/executive/pulse")
+async def executive_daily_pulse(
+    store_id: str = Query("", max_length=64), window_days: int = _Window,
+    me: _PortalUser = Depends(require_portal_user),
+):
+    if me.role not in ("owner", "admin"):  # the figures carry product costs
+        raise HTTPException(status_code=403, detail="The daily pulse needs an owner or admin.")
+    _productivity_quota(me.tenant_id, "pulse", 30)
+    return await _productivity(executive_pulse.pulse, me.tenant_id, store_id or None, _window(window_days))

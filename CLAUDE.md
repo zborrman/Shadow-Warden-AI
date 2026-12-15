@@ -127,6 +127,16 @@ digest adds one seller-clicked message of counts and amounts under the Slack exe
 is an estimate from the seller's own data; what has no source is shown as unknown, never zero
 (per-product agent funnel and returns are not recorded). `cogs_minor` is seller-private.
 
+**Executive Agent exemption (owner, 2026-12-15).** A seller-facing operations assistant, in four
+stages only: (1) a deterministic daily pulse, read-only, no model (`warden/m2m_store/executive_pulse.py`,
+`GET /portal/executive/pulse`, owner/admin); (2) a model explains that JSON, through the `assist.py`
+pattern (Haiku, the plan's AI budget, `tools=[]`, no buyer notes or feed text in the prompt), in the
+"Ask the Assistant" screen; (3) staged drafts of at most 25 SKUs with a stored before-snapshot and
+Undo, applied only by the seller's click; (4) critical changes as `PENDING_APPROVAL` (24 h), executed
+only by the owner's click through the existing route - the agent never executes them. The model never
+writes SQL or adds up money. SOVA is not exposed to sellers. Scheduled playbooks, `executive:*` key
+scopes and a Cmd+K panel are **not** covered. No new router prefix, frontend, provider or integration.
+
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
 "Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
 It brings one new outside integration, the USPTO **TSDR** status API, read-only,
