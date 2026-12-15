@@ -7,10 +7,15 @@ from datetime import UTC, datetime, timedelta
 from warden.m2m_store import slack_connect
 from warden.m2m_store.inventory import _conn, _db_lock
 
-from .test_ai_feeds import _product, _store, fresh  # noqa: F401
-from .test_ai_feeds import client as store_client  # noqa: F401
+from . import test_ai_feeds as feeds
+from . import test_slack_connect as slack
+from .test_ai_feeds import _product, _store
 from .test_shop_productivity import _paid, _request
-from .test_slack_connect import _as, fake, portal, slack_env  # noqa: F401
+from .test_slack_connect import _as
+
+# Borrowed fixtures: assigning them here registers them with pytest.
+fresh, store_client = feeds.fresh, feeds.client
+portal, fake, slack_env = slack.portal, slack.fake, slack.slack_env
 
 URL = "/portal/executive/pulse"
 
@@ -24,7 +29,7 @@ def _shipment(store_id, state, tenant="tenant-a"):
             (uuid.uuid4().hex, store_id, tenant, uuid.uuid4().hex, uuid.uuid4().hex, state, now, now))
 
 
-def test_pulse_counts_what_needs_attention_and_sends_nothing(store_client, portal, monkeypatch):  # noqa: F811
+def test_pulse_counts_what_needs_attention_and_sends_nothing(store_client, portal, monkeypatch):
     sid = _store(store_client)
     pid = _product(store_client, sid, name="Exterior paint")
     _paid(sid, pid)
@@ -53,7 +58,7 @@ def test_pulse_counts_what_needs_attention_and_sends_nothing(store_client, porta
     assert "sealed" not in r.text  # the order request's contact blob
 
 
-def test_pulse_is_for_the_owner_of_the_store_only(store_client, portal):  # noqa: F811
+def test_pulse_is_for_the_owner_of_the_store_only(store_client, portal):
     sid = _store(store_client)
     assert portal.get(URL).status_code == 401
     assert portal.get(URL, headers=_as(role="member")).status_code == 403
