@@ -354,7 +354,7 @@ def store_report(store_id: str, tenant_id: str, window_days: int) -> dict[str, A
     margins = []
     for pid, sold in now_sales["per_product"].items():
         revenue = sold["paid"] + sold["confirmed"]
-        if revenue > 0:
+        if sold["priced"] > 0:  # a free line still costs its COGS
             cogs = costs.get(pid, {}).get("cogs_minor")
             margins.append(None if cogs is None else revenue - cogs * sold["priced"])
 

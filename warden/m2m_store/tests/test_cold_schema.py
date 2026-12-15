@@ -72,6 +72,10 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     assert "default_currency" not in _columns("m2m_connected_sites")
     assert not set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES + TASK20_TABLES + TASK21_TABLES) & set(_tables())
 
+    # First, before any route can create the table for it.
+    assert shop_productivity.economics(sid, "tenant-a") == {}
+    assert set(TASK21_TABLES) <= set(_tables())
+
     for kind in ("ucp-profile", "ucp-catalog", "openai-products", "llms-txt"):
         assert _get(client, "shop-a", kind).status_code == 200, kind
     assert client.get(f"{API}/storefront/shop-a/policies/returns").status_code == 404   # nothing published
@@ -80,8 +84,6 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     assert client.get(f"{API}/storefront/shop-a").status_code == 200
     assert client.get(f"{API}/catalog").status_code == 200
     assert client.get(f"{API}/stores/{sid}/connected-sites").status_code == 200
-    assert shop_productivity.economics(sid, "tenant-a") == {}
-    assert set(TASK21_TABLES) <= set(_tables())
 
     # The first connection recreated what was missing; nothing is left half-migrated.
     assert set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES) <= set(_tables())
