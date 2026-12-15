@@ -1,6 +1,6 @@
 'use client'
 import { fmt, useUi } from '@/lib/ui-i18n'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { ChevronRight, Loader2, Plus, Store as StoreIcon } from 'lucide-react'
@@ -11,11 +11,19 @@ import {
   type Store,
 } from '@/lib/storeApi'
 import { ChipSet, EmptyState, SelectInput, TextArea, TextInput } from './_components/fields'
-import { StoreEditor } from './_components/StoreEditor'
+import { StoreEditor, type TabId } from './_components/StoreEditor'
 
 export default function StoreManagePage() {
   const [selected, setSelected] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [initialTab, setInitialTab] = useState<TabId>('products')
+  // /store/manage/?store=…&tab=… is how Shop Productivity links to a store screen.
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search)
+    const tab = query.get('tab')
+    if (tab === 'products' || tab === 'categories') setInitialTab(tab)
+    if (query.get('store')) setSelected(query.get('store'))
+  }, [])
   const stores = useQuery({ queryKey: ['m2m-stores'], queryFn: storeApi.listStores })
   const { t } = useUi()
 
@@ -24,7 +32,7 @@ export default function StoreManagePage() {
     return (
       <>
         <TopBar title={`Store · ${current.name}`} />
-        <StoreEditor store={current} onBack={() => setSelected(null)} />
+        <StoreEditor store={current} initialTab={initialTab} onBack={() => { setSelected(null); setInitialTab('products') }} />
       </>
     )
   }
