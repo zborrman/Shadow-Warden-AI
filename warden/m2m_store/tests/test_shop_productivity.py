@@ -179,6 +179,15 @@ def test_a_free_line_takes_its_cost_out_of_the_margin(store_client, portal):
     assert sp.summary("tenant-a", sid, 30)["money"]["USD"]["gross_margin_minor"] is None
 
 
+def test_a_free_line_of_a_costed_product_lowers_the_margin(store_client, portal):
+    sid = _store(store_client)
+    pid = _product(store_client, sid)
+    _paid(sid, pid)
+    _paid(sid, pid, qty=1, unit=0)
+    portal.patch(f"/portal/stores/{sid}/products/{pid}/unit-economics", headers=_as(), json={"cogs_minor": 400})
+    assert sp.summary("tenant-a", sid, 30)["money"]["USD"]["gross_margin_minor"] == 800
+
+
 def test_unit_economics_validates_writes_only_what_is_sent_and_is_purged(store_client, portal):
     sid = _store(store_client)
     pid = _product(store_client, sid)

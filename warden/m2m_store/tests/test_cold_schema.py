@@ -72,10 +72,6 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     assert "default_currency" not in _columns("m2m_connected_sites")
     assert not set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES + TASK20_TABLES + TASK21_TABLES) & set(_tables())
 
-    # First, before any route can create the table for it.
-    assert shop_productivity.economics(sid, "tenant-a") == {}
-    assert set(TASK21_TABLES) <= set(_tables())
-
     for kind in ("ucp-profile", "ucp-catalog", "openai-products", "llms-txt"):
         assert _get(client, "shop-a", kind).status_code == 200, kind
     assert client.get(f"{API}/storefront/shop-a/policies/returns").status_code == 404   # nothing published
@@ -89,6 +85,13 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     assert set(TASK14_TABLES + TASK18_TABLES + TASK19_TABLES) <= set(_tables())
     for table, cols in TASK13_COLUMNS:
         assert set(cols) <= _columns(table)
+
+
+def test_unit_economics_creates_its_own_table_on_a_cold_database(client):
+    sid = _store(client)
+    _make_cold()
+    assert shop_productivity.economics(sid, "tenant-a") == {}
+    assert set(TASK21_TABLES) <= set(_tables())
 
 
 def test_the_connected_sites_columns_are_added_once_and_a_second_pass_changes_nothing(client):
