@@ -76,6 +76,16 @@ updates:
       # when a transformers release accepts huggingface-hub 2 - bump them together.
       - dependency-name: "huggingface-hub"
         versions: [">=2"]
+      # transformers >= 5.25 requires huggingface-hub >= 2.4, which the cap above
+      # holds back (PR #928: ResolutionImpossible). Releases that accept hub 2 now
+      # exist, so the two can be lifted together - as a deliberate ML-stack change
+      # with a detection re-check, not as part of a grouped bump.
+      - dependency-name: "transformers"
+        versions: [">=5.25"]
+      # scikit-learn >= 1.10 requires Python >= 3.12 (PR #928), the same wall as
+      # scipy below. Lift with the move to Python 3.12.
+      - dependency-name: "scikit-learn"
+        versions: [">=1.10"]
       # scipy >= 1.18 requires Python >= 3.12, and this project's floor is 3.11:
       # pyproject `requires-python = ">=3.11"`, warden/Dockerfile `python:3.11-slim`,
       # and the CI matrix tests 3.11. PR #468 (scipy 1.18.1) could not install on
