@@ -84,7 +84,7 @@ jobs:
       - name: Run ruff
         id: ruff
         run: |
-          pip install ruff --quiet
+          pip install -c warden/constraints.txt ruff --quiet
           python -m ruff check warden/ analytics/ --ignore E501 --output-format json \
             > ruff-output.json 2>/dev/null || true
           ERRORS=0
@@ -104,7 +104,7 @@ jobs:
           # That number is fed to the Maker agent as its starting picture, and
           # on 2026-10-07 it duly reported "the 4 mypy errors are a separate
           # issue" - it was reading artefacts of a missing dependency.
-          pip install mypy pydantic fastapi --quiet
+          pip install -c warden/constraints.txt mypy pydantic fastapi --quiet
           MYPYPATH=. python -m mypy warden/ --ignore-missing-imports --no-strict-optional \
             > mypy-result.txt 2>&1 || true
           ERRORS=0
@@ -281,7 +281,7 @@ jobs:
 
       - name: Install Python deps
         run: |
-          pip install ruff mypy --quiet
+          pip install -c warden/constraints.txt ruff mypy --quiet
           pip install torch --index-url https://download.pytorch.org/whl/cpu --quiet
           # `-c constraints.txt` as CLAUDE.md requires and as ci.yml does.
           # Without it the resolver takes newest-of-everything and can fail
