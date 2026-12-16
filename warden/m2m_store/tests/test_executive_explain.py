@@ -24,7 +24,8 @@ URL = "/portal/executive/pulse/explain"
 
 class Model:
     def __init__(self, reply: str, stop: str = "end_turn") -> None:
-        self.reply, self.stop, self.calls, self.messages = reply, stop, [], self
+        self.reply, self.stop, self.messages = reply, stop, self
+        self.calls: list[dict] = []
 
     def create(self, **kwargs):
         self.calls.append(kwargs)
@@ -111,3 +112,16 @@ def test_the_fields_the_model_sees_are_pinned():
     assert set(facts["top_products"][0]) == {"title", "action", "reason", "stock", "store"}
     assert set(facts["attention"][0]) == {"kind", "severity", "count", "store"}
     assert facts["stores"] == ["Shop"]
+
+
+def test_a_reply_of_ordinary_length_is_kept(seeded, portal, model):
+    model.reply = "Answer the waiting order in the Orders tab. " * 30
+    r = portal.post(URL, headers=_as())
+    assert r.status_code == 200, r.text
+    assert len(r.json()["explanation"]) > 1000
+
+
+def test_the_assistant_accepts_a_long_question_and_translation():
+    question = "How do I label a box? " * 60
+    assert assist._clean(question, 4000) == question.strip()
+    assist.validate_content_string(question, "question", assist.MAX_MESSAGE)

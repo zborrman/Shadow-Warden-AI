@@ -108,7 +108,7 @@ def explain(tenant_id: str, store_id: str | None, window_days: int) -> str:
         raise assist.AssistUnavailableError(
             "the explanation used a figure that is not in your data, so it was discarded; try again")
     try:
-        validate_content_string(reply, "explanation")
+        validate_content_string(reply, "explanation", _MAX_REPLY)
     except PromptInjectionError as exc:
         raise assist.AssistUnavailableError("the explanation was refused by the content screen") from exc
-    return reply[:_MAX_REPLY]
+    return reply

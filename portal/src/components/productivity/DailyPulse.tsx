@@ -32,8 +32,13 @@ export function DailyPulse() {
           {explain.isPending ? 'Reading…' : 'Explain with AI'}
         </button>
       </div>
+      {data.urgent_action_count > 0 && (
+        <p className="mt-3 text-sm text-slate-300">
+          Urgent product actions: <span className="tabular-nums text-slate-100">{data.urgent_action_count}</span> (see Shop Productivity)
+        </p>
+      )}
       {data.attention.length === 0
-        ? <p className="mt-3 text-sm text-slate-400">Nothing needs attention right now.</p>
+        ? data.urgent_action_count > 0 ? null : <p className="mt-3 text-sm text-slate-400">Nothing needs attention right now.</p>
         : (
           <ul className="mt-3 space-y-1.5">
             {data.attention.map(a => (
