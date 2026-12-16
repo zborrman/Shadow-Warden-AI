@@ -77,3 +77,33 @@ def test_pending_invites_are_counted_past_the_queue_cap(store_client, portal):
         con.execute("UPDATE m2m_order_requests SET slack_connect_state=?", (slack_optin.PENDING,))
     body = portal.get(URL, headers=_as()).json()
     assert {a["kind"]: a["count"] for a in body["attention"]}["slack_invites_pending"] == 51
+
+
+def _kinds(body):
+    return {a["kind"]: a["count"] for a in body["attention"]}
+
+
+def test_a_store_with_few_orders_gets_the_setup_checklist(store_client, portal):
+    sid = _store(store_client)
+    body = portal.get(URL, headers=_as()).json()
+    assert body["launch"] == {"store_ids": [sid], "order_floor": 5, "window_days": 30, "ready_score": 70}
+    kinds = _kinds(body)
+    for kind in ("no_active_product", "no_shipping_zone", "no_return_policy", "no_shipping_policy",
+                 "no_hosted_checkout"):
+        assert kind in kinds, kind
+    assert "products_without_gtin" not in kinds
+
+    _product(store_client, sid, name="Exterior paint")
+    kinds = _kinds(portal.get(URL, headers=_as()).json())
+    assert "no_active_product" not in kinds and kinds["products_without_gtin"] == 1
+
+
+def test_the_checklist_stops_at_the_order_floor(store_client, portal):
+    sid = _store(store_client)
+    pid = _product(store_client, sid)
+    for _ in range(4):
+        _paid(sid, pid)
+    assert portal.get(URL, headers=_as()).json()["launch"]["store_ids"] == [sid]
+    _paid(sid, pid)
+    body = portal.get(URL, headers=_as()).json()
+    assert body["launch"]["store_ids"] == [] and "no_shipping_zone" not in _kinds(body)

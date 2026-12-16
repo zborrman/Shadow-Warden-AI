@@ -4,7 +4,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { errorMessage } from '@/lib/storeApi'
-import { ATTENTION_LABEL, pulseApi } from '@/lib/pulseApi'
+import { ATTENTION_FLAGS, ATTENTION_LABEL, pulseApi } from '@/lib/pulseApi'
 import { card, quiet } from './parts'
 
 const DAYS = 30
@@ -37,6 +37,12 @@ export function DailyPulse() {
           Urgent product actions: <span className="tabular-nums text-slate-100">{data.urgent_action_count}</span> (see Shop Productivity)
         </p>
       )}
+      {data.launch.store_ids.length > 0 && (
+        <p className="mt-3 text-sm text-slate-400">
+          Fewer than {data.launch.order_floor} orders in the last {data.launch.window_days} days
+          {data.stores.length > 1 ? ` (${data.launch.store_ids.map(name).join(', ')})` : ''}, so the setup checklist is shown too.
+        </p>
+      )}
       {data.attention.length === 0
         ? data.urgent_action_count > 0 ? null : <p className="mt-3 text-sm text-slate-400">Nothing needs attention right now.</p>
         : (
@@ -47,7 +53,7 @@ export function DailyPulse() {
                 <span className="sr-only">{a.severity}:</span>
                 <span>{ATTENTION_LABEL[a.kind] ?? a.kind}{a.meter ? ` (${a.meter})` : ''}</span>
                 {name(a.store_id) && <span className="text-slate-400">· {name(a.store_id)}</span>}
-                <span className="ml-auto tabular-nums text-slate-100">{a.limit ? `${a.count} of ${a.limit}` : a.count}</span>
+                <span className="ml-auto tabular-nums text-slate-100">{ATTENTION_FLAGS.has(a.kind) ? '' : a.limit ? `${a.count} of ${a.limit}` : a.count}</span>
               </li>
             ))}
           </ul>
