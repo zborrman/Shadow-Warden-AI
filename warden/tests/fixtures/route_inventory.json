@@ -1016,6 +1016,7 @@
     "POST /portal/auth/totp/enroll/start",
     "POST /portal/auth/totp/setup",
     "POST /portal/cert/apply",
+    "POST /portal/executive/pulse/explain",
     "POST /portal/integrations/slack/connect-deal-room",
     "POST /portal/integrations/slack/oauth/exchange",
     "POST /portal/integrations/slack/oauth/start",

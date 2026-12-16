@@ -136,6 +136,8 @@ Undo, applied only by the seller's click; (4) critical changes as `PENDING_APPRO
 only by the owner's click through the existing route - the agent never executes them. The model never
 writes SQL or adds up money. SOVA is not exposed to sellers. Scheduled playbooks, `executive:*` key
 scopes and a Cmd+K panel are **not** covered. No new router prefix, frontend, provider or integration.
+Built: stage 1 (#933); stage 2 is `POST /portal/executive/pulse/explain` (`executive_explain.py`, an
+allowlist of fields, a reply with a figure that is not in them is discarded, card on Ask the Assistant).
 
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
 "Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).

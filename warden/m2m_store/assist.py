@@ -72,7 +72,7 @@ def _clean(value: Any, limit: int) -> str:
     text = str(value or "").strip()[:limit]
     if text:
         try:
-            validate_content_string(text, "translation")
+            validate_content_string(text, "translation", limit)
         except PromptInjectionError as exc:
             raise AssistUnavailableError("the draft was refused by the content screen") from exc
     return text
@@ -150,7 +150,7 @@ def _turns(tenant_id: str, messages: list[dict[str, str]]) -> list[dict[str, str
         if len(m["content"]) > MAX_MESSAGE:
             raise sf.StoreInvalidError(f"a message is at most {MAX_MESSAGE} characters")
     try:
-        validate_content_string(turns[-1]["content"], "question")
+        validate_content_string(turns[-1]["content"], "question", MAX_MESSAGE)
     except PromptInjectionError as exc:
         raise sf.StoreInvalidError("the question was refused by the content screen") from exc
     _check_budget(tenant_id)

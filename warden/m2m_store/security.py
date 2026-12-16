@@ -39,11 +39,12 @@ class PromptInjectionError(ValueError):
     pass
 
 
-def validate_content_string(value: str, field_name: str = "field") -> str:
+def validate_content_string(value: str, field_name: str = "field",
+                            max_len: int = _MAX_STRING_LEN) -> str:
     """Raise PromptInjectionError if the string looks malicious."""
-    if len(value) > _MAX_STRING_LEN:
+    if len(value) > max_len:
         raise PromptInjectionError(
-            f"{field_name} exceeds max length {_MAX_STRING_LEN}: got {len(value)}"
+            f"{field_name} exceeds max length {max_len}: got {len(value)}"
         )
     for pat in _INJECTION_PATTERNS:
         if pat.search(value):
