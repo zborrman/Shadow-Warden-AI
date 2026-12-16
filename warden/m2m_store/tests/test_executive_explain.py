@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from warden.m2m_store import assist, executive_explain, executive_pulse, slack_connect
+from warden.m2m_store import assist, executive_explain, slack_connect
 from warden.m2m_store.inventory import _db_lock
 from warden.staff.economics import get_tracker
 
@@ -92,9 +92,17 @@ def test_owner_only_and_own_store_only(seeded, portal, model):
     assert not model.calls
 
 
-def test_the_fields_the_model_sees_are_pinned(seeded):
+def test_the_fields_the_model_sees_are_pinned():
     """A field added to the pulse must not reach the model without a change here."""
-    facts = executive_explain.facts(executive_pulse.pulse("tenant-a", None, 30))
+    period = {"revenue_minor": 1, "units_sold": 1, "orders": 1}
+    facts = executive_explain.facts({
+        "generated_at": "x", "window_days": 30, "stores": [{"id": "s", "name": "Shop", "new": 1}],
+        "money": {"USD": {**period, "previous": period, "gross_margin_minor": None, "new": 1}},
+        "action_counts": {"REORDER_URGENT": 1}, "urgent_action_count": 1, "new": 1,
+        "priority_queue": [{"title": "Paint", "recommended_action": "REORDER_URGENT",
+                            "action_reason": "r", "current_stock": 1, "store_id": "s", "new": 1}],
+        "attention": [{"kind": "orders_waiting", "severity": "info", "count": 1, "store_id": "s", "new": 1}],
+    })
     assert set(facts) == {"window_days", "stores", "money", "urgent_actions", "actions",
                           "top_products", "attention"}
     assert set(facts["money"]["USD"]) == {
@@ -102,3 +110,4 @@ def test_the_fields_the_model_sees_are_pinned(seeded):
         "previous_period_orders", "gross_margin"}
     assert set(facts["top_products"][0]) == {"title", "action", "reason", "stock", "store"}
     assert set(facts["attention"][0]) == {"kind", "severity", "count", "store"}
+    assert facts["stores"] == ["Shop"]
