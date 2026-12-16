@@ -56,8 +56,10 @@ from warden.db.sql_safety import safe_set_clause
 from warden.limiter import limiter as _limiter
 from warden.m2m_store import (
     ai_feeds,
+    assist,
     catalog_io,
     categories,
+    executive_explain,
     executive_pulse,
     native_checkout,
     plans,
@@ -2050,3 +2052,24 @@ async def executive_daily_pulse(
         raise HTTPException(status_code=403, detail="The daily pulse needs an owner or admin.")
     _productivity_quota(me.tenant_id, "pulse", 30)
     return await _productivity(executive_pulse.pulse, me.tenant_id, store_id or None, _window(window_days))
+
+
+@router.post("/executive/pulse/explain")
+async def executive_explain_pulse(
+    store_id: str = Query("", max_length=64), window_days: int = _Window,
+    me: _PortalUser = Depends(require_portal_user),
+):
+    """Stage 2: the model puts the pulse into words. The server builds what it reads."""
+    if me.role not in ("owner", "admin"):  # the figures carry product costs
+        raise HTTPException(status_code=403, detail="The daily pulse needs an owner or admin.")
+    _productivity_quota(me.tenant_id, "pulse-explain", 6)
+    try:
+        text = await _productivity(executive_explain.explain, me.tenant_id, store_id or None,
+                                   _window(window_days))
+    except assist.AssistBudgetError as exc:
+        raise HTTPException(status_code=403, detail={"error": "ai_budget", "budget_usd": exc.budget}) from exc
+    except assist.AssistUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except StoreInvalidError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"explanation": text, "basis": "estimate from your own store data"}
