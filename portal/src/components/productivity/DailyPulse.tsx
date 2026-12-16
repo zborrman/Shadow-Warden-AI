@@ -39,7 +39,7 @@ export function DailyPulse() {
       )}
       {data.launch.store_ids.length > 0 && (
         <p className="mt-3 text-sm text-slate-400">
-          Fewer than {data.launch.order_floor} paid orders in the last {data.launch.window_days} days
+          Fewer than {data.launch.order_floor} paid or seller-confirmed orders in the last {data.launch.window_days} days
           {data.stores.length > 1 ? ` (${data.launch.store_ids.map(name).join(', ')})` : ''}, so the setup checklist is shown too.
         </p>
       )}
