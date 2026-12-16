@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from warden.m2m_store import assist
+from warden.m2m_store import assist, executive_explain, executive_pulse, slack_connect
+from warden.m2m_store.inventory import _db_lock
 from warden.staff.economics import get_tracker
 
 from . import test_ai_feeds as feeds
@@ -45,6 +46,8 @@ def seeded(store_client):
     pid = _product(store_client, sid, name="Exterior paint")
     _paid(sid, pid)
     _request(sid, pid, "PENDING_MERCHANT", 1)
+    with _db_lock, slack_connect._conn() as con:
+        con.execute("UPDATE m2m_order_requests SET buyer_email_domain='acme-wholesale.example'")
     return sid
 
 
@@ -58,7 +61,7 @@ def test_the_model_reads_formatted_figures_and_nothing_private(seeded, portal, m
     assert "tools" not in call and call["model"] == assist.MODEL
     prompt = call["messages"][0]["content"]
     assert '"revenue": "20.00 USD"' in prompt and "revenue_minor" not in prompt
-    for private in ("sealed", "contact", "buyer", seeded, "generated_at", "product_id"):
+    for private in ("sealed", "contact", "buyer", "acme-wholesale", seeded, "generated_at", "product_id"):
         assert private not in prompt
     assert seen[0][2] == "pulse_explain"
 
@@ -87,3 +90,15 @@ def test_owner_only_and_own_store_only(seeded, portal, model):
     assert portal.post(f"{URL}?store_id={seeded}", headers=_as("tenant-b")).status_code == 404
     assert portal.post(URL, headers=_as("tenant-b")).status_code == 422
     assert not model.calls
+
+
+def test_the_fields_the_model_sees_are_pinned(seeded):
+    """A field added to the pulse must not reach the model without a change here."""
+    facts = executive_explain.facts(executive_pulse.pulse("tenant-a", None, 30))
+    assert set(facts) == {"window_days", "stores", "money", "urgent_actions", "actions",
+                          "top_products", "attention"}
+    assert set(facts["money"]["USD"]) == {
+        "revenue", "units_sold", "orders", "previous_period_revenue", "previous_period_units_sold",
+        "previous_period_orders", "gross_margin"}
+    assert set(facts["top_products"][0]) == {"title", "action", "reason", "stock", "store"}
+    assert set(facts["attention"][0]) == {"kind", "severity", "count", "store"}

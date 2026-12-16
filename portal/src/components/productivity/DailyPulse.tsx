@@ -12,7 +12,8 @@ const DOT = { critical: 'bg-red-400', warning: 'bg-amber-400', info: 'bg-brand-5
 
 function refusal(error: unknown): string {
   const response = (error as { response?: { status?: number; data?: { detail?: unknown } } }).response
-  if (response?.status === 403) return 'Your plan\'s AI allowance for this month is used.'
+  const detail = response?.data?.detail as { error?: string } | undefined
+  if (detail?.error === 'ai_budget') return 'Your plan\'s AI allowance for this month is used.'
   return errorMessage(error)
 }
 
