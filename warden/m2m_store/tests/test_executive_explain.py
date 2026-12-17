@@ -100,18 +100,25 @@ def test_the_fields_the_model_sees_are_pinned():
         "generated_at": "x", "window_days": 30, "stores": [{"id": "s", "name": "Shop", "new": 1}],
         "money": {"USD": {**period, "previous": period, "gross_margin_minor": None, "new": 1}},
         "action_counts": {"REORDER_URGENT": 1}, "urgent_action_count": 1, "new": 1,
+        "launch": {"store_ids": ["s"], "order_floor": 5, "window_days": 30, "ready_score": 70, "new": 1},
         "priority_queue": [{"title": "Paint", "recommended_action": "REORDER_URGENT",
                             "action_reason": "r", "current_stock": 1, "store_id": "s", "new": 1}],
         "attention": [{"kind": "orders_waiting", "severity": "info", "count": 1, "store_id": "s", "new": 1}],
     })
     assert set(facts) == {"window_days", "stores", "money", "urgent_actions", "actions",
-                          "top_products", "attention"}
+                          "top_products", "attention", "launch"}
+    assert facts["launch"] == {"stores": ["Shop"], "order_floor": 5, "window_days": 30, "ready_score": 70}
     assert set(facts["money"]["USD"]) == {
         "revenue", "units_sold", "orders", "previous_period_revenue", "previous_period_units_sold",
         "previous_period_orders", "gross_margin"}
     assert set(facts["top_products"][0]) == {"title", "action", "reason", "stock", "store"}
     assert set(facts["attention"][0]) == {"kind", "severity", "count", "store"}
     assert facts["stores"] == ["Shop"]
+
+
+def test_the_reply_may_quote_the_checklist_thresholds(seeded, portal, model):
+    model.reply = "Fewer than 5 orders in 30 days. A product is ready from a score of 70."
+    assert portal.post(URL, headers=_as()).status_code == 200
 
 
 def test_a_reply_of_ordinary_length_is_kept(seeded, portal, model):
