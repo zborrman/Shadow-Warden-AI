@@ -841,7 +841,7 @@ jobs:
           cache: pip
 
       - name: Install linters
-        run: pip install ruff mypy pydantic fastapi
+        run: pip install -c warden/constraints.txt ruff mypy pydantic fastapi
 
       - name: Run ruff
         run: ruff check warden/ analytics/ --ignore E501

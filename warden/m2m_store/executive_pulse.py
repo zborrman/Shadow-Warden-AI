@@ -1,7 +1,8 @@
 """The seller's daily pulse (Executive Agent, stage 1).
 
 Plain reads over rows the store already keeps: no model is called, nothing is written, no
-notification is sent. Counts, amounts and the seller's own product titles; no buyer data.
+notification is sent. Counts, amounts and the seller's own product titles; no buyer data. A store with few orders also
+gets the setup checklist from ``launch_readiness``.
 """
 from __future__ import annotations
 
@@ -10,11 +11,13 @@ from typing import Any
 
 from . import connected_sites as csites
 from . import fulfillment_3pl as f3
+from . import launch_readiness as launch
 from . import order_requests as orq
 from . import scoped_keys_and_billing as billing
 from . import shop_productivity as productivity
 from . import slack_optin
 from . import storefront as sf
+from .agentic_profile import THRESHOLD
 from .documents import registry
 from .inventory import _conn, _db_lock
 
@@ -40,8 +43,14 @@ def pulse(tenant_id: str, store_id: str | None, window_days: int) -> dict[str, A
         if count:
             attention.append({"kind": kind, "severity": severity, "count": count, "store_id": sid})
 
+    launching: list[str] = []
     for store in stores:
         sid = store["id"]
+        full = sf.get_store(sid, tenant_id)
+        if launch.recent_orders(full, tenant_id) < launch.ORDER_FLOOR:
+            launching.append(sid)
+            for kind, severity, count in launch.checks(full, tenant_id):
+                add(kind, severity, count, sid)
         states = _shipment_states(sid, tenant_id)
         add("shipments_exception", "critical", states.get("EXCEPTION", 0), sid)
         add("shipments_on_hold", "critical", states.get("ON_HOLD", 0), sid)
@@ -71,5 +80,7 @@ def pulse(tenant_id: str, store_id: str | None, window_days: int) -> dict[str, A
         "urgent_action_count": figures["urgent_action_count"],
         "priority_queue": figures["priority_queue"][:QUEUE_SIZE],
         "attention": attention,
+        "launch": {"store_ids": launching, "order_floor": launch.ORDER_FLOOR,
+                   "window_days": launch.WINDOW_DAYS, "ready_score": THRESHOLD},
         "basis": "estimate from your own store data",
     }
