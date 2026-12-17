@@ -9,6 +9,7 @@ export interface Attention {
 }
 export interface Pulse {
   stores: { id: string; name: string }[]; urgent_action_count: number; attention: Attention[]
+  launch: { store_ids: string[]; order_floor: number; window_days: number }
 }
 
 export const ATTENTION_LABEL: Record<string, string> = {
@@ -17,7 +18,18 @@ export const ATTENTION_LABEL: Record<string, string> = {
   orders_waiting: 'Order requests waiting for you', documents_expired: 'Expired documents',
   documents_expiring: 'Documents expiring soon', documents_older_180d: 'Documents older than 180 days',
   slack_invites_pending: 'Slack invites waiting', quota: 'Plan limit',
+  store_hidden: 'Store is hidden from buyers', no_active_product: 'No active product',
+  no_product_photo: 'Products without a photo', no_shipping_zone: 'No shipping zone',
+  no_return_policy: 'No return policy', no_shipping_policy: 'No shipping policy',
+  products_not_ready: 'Products not ready for AI feeds', no_hosted_checkout: 'Hosted checkout not set up (optional)',
+  products_without_gtin: 'Products without a GTIN (optional)',
 }
+
+/** Checks that are yes or no: a count of 1 says nothing. */
+export const ATTENTION_FLAGS = new Set([
+  'store_hidden', 'no_active_product', 'no_shipping_zone', 'no_return_policy', 'no_shipping_policy',
+  'no_hosted_checkout',
+])
 
 export const pulseApi = {
   get: (days: WindowDays) =>

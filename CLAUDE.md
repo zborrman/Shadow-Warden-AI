@@ -137,7 +137,7 @@ only by the owner's click through the existing route - the agent never executes 
 writes SQL or adds up money. SOVA is not exposed to sellers. Scheduled playbooks, `executive:*` key
 scopes and a Cmd+K panel are **not** covered. No new router prefix, frontend, provider or integration.
 Built: stage 1 (#933); stage 2 is `POST /portal/executive/pulse/explain` (`executive_explain.py`, an
-allowlist of fields, a reply with a figure that is not in them is discarded, card on Ask the Assistant).
+allowlist of fields, a reply with a figure that is not in them is discarded, card on Ask the Assistant). Stage 1 also has a setup checklist (`launch_readiness.py`): a store with fewer than 5 paid or seller-confirmed orders in 30 days sees what it has not set up, from its own rows; it never says a store is ready or compliant.
 
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
 "Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
