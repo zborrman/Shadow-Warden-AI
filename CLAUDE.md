@@ -139,6 +139,14 @@ scopes and a Cmd+K panel are **not** covered. No new router prefix, frontend, pr
 Built: stage 1 (#933); stage 2 is `POST /portal/executive/pulse/explain` (`executive_explain.py`, an
 allowlist of fields, a reply with a figure that is not in them is discarded, card on Ask the Assistant). Stage 1 also has a setup checklist (`launch_readiness.py`): a store with fewer than 5 paid or seller-confirmed orders in 30 days sees what it has not set up, from its own rows; it never says a store is ready or compliant.
 
+**Sales Agent 2.0 exemption (owner, 2026-12-17).** Work on the existing public sales agent inside
+`warden/m2m_store/` (`sales_workbench.py`, `sales_telemetry.py`), the existing `/m2m-store` router
+and the Sales Agent screen; no new router prefix, frontend, provider or integration. Settings are
+three display texts. Demand gaps are hourly counters by product id, never a buyer's words, kept 31
+days and shown as estimates. The owner's sandbox runs the buyer's code path, counts nothing and
+opens no payment page. Not covered: a widget without a connected site, answers in the buyer's
+language, tone presets.
+
 **Trademark notice check exemption (owner, 2026-12-05).** The owner asked for a
 "Trademark & IP" section in the Store Builder (`docs/trademark-check-plan.md`).
 It brings one new outside integration, the USPTO **TSDR** status API, read-only,

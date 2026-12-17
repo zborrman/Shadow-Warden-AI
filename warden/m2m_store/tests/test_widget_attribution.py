@@ -443,7 +443,7 @@ def test_seen_tokens_and_old_buckets_are_pruned(client):
         con.execute("INSERT INTO m2m_attribution_seen(token_hash, ts) VALUES('old', ?)", (now - 9 * 86400,))
         con.execute("INSERT INTO m2m_attribution_seen(token_hash, ts) VALUES('fresh', ?)", (now - 3600,))
         con.execute("INSERT INTO m2m_attribution VALUES(?,?,?,?,?,1,100)",
-                    (sid, "tenant-a", "", (now - 3 * 86400) // 3600, "USD"))
+                    (sid, "tenant-a", "", (now - 32 * 86400) // 3600, "USD"))
     attribution.record(store, token=_token(sid, ts=now), session_id=SESSION, external_id="1", quantity=1,
                        order_total=5, currency="USD", secret=KEY, now_unix=now)
     with _db_lock, _conn() as con:

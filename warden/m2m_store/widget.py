@@ -74,8 +74,13 @@ def widget_site(store: dict[str, Any], source_id: str, origin: str | None, refer
 
 
 def config(store: dict[str, Any], site: dict[str, Any]) -> dict[str, Any]:
+    from .sales_workbench import saved_config  # late: it imports the sales agent
+
     slug = store["slug"]
-    return {"store_slug": slug, "source_id": site["id"], "domain": site["domain"], "theme": "auto",
+    texts = saved_config(store["id"])
+    return {"agent": {"name": texts.agent_display_name, "welcome": texts.welcome_message,
+                      "prompts": texts.starter_prompts},
+            "store_slug": slug, "source_id": site["id"], "domain": site["domain"], "theme": "auto",
             "endpoints": {"chat": f"/s/{slug}/agent/chat", "checkout_plan": f"/s/{slug}/agent/checkout-plan",
                           "mcp": f"/s/{slug}/mcp", "attribution": f"/s/{slug}/agent/attribution/confirm"}}
 
@@ -142,6 +147,7 @@ button{font:inherit;cursor:pointer}
 .b{padding:8px 10px;border-radius:10px;border:1px solid var(--bd);white-space:pre-wrap;overflow-wrap:anywhere;max-width:92%}
 .u{align-self:flex-end;background:var(--ac);color:var(--on);border-color:var(--ac)}
 .c{border:1px solid var(--bd);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:4px}
+.s{align-self:flex-start;border:1px solid var(--bd);background:none;color:var(--fg);border-radius:8px;padding:4px 10px}
 .c b{overflow-wrap:anywhere}.c span{color:var(--mu);font-size:12px}
 .c button{align-self:flex-start;border:1px solid var(--ac);background:none;color:var(--ac);border-radius:8px;padding:4px 10px}
 form{display:flex;gap:6px;padding:8px;border-top:1px solid var(--bd)}
@@ -149,7 +155,7 @@ input{flex:1;min-width:0;font:inherit;padding:8px;border:1px solid var(--bd);bor
 form button{border:0;background:var(--ac);color:var(--on);border-radius:8px;padding:0 12px}
 .n{font-size:11px;color:var(--mu);padding:0 10px 6px}
 `);
-const w=mk('div','w'),dr=mk('div','d'),hd=mk('div','h'),ti=mk('span',null,'Ask about our products'),
+const w=mk('div','w'),dr=mk('div','d'),hd=mk('div','h'),ti=mk('span',null,(CFG.agent||{}).name||'Ask about our products'),
 cl=mk('button','x','×'),ms=mk('div','m'),fm=document.createElement('form'),
 inp=mk('input'),sd=mk('button',null,'Send'),lc=mk('button','l','Chat');
 cl.type='button';cl.setAttribute('aria-label','Close');lc.type='button';sd.type='submit';
@@ -165,7 +171,8 @@ const card=i=>{const c=mk('div','c');c.append(mk('b',null,i.title),mk('span',nul
 if(i.in_stock&&i.price_amount!=null){const b=mk('button',null,'Buy on '+domain);b.type='button';
 b.onclick=()=>{b.disabled=true;go(i.product_id,1).then(u=>{if(u)location.assign(u);else{b.disabled=false;say('That product cannot be bought from here right now.')}}).catch(()=>{b.disabled=false;say('Could not prepare the link. Try again later.')})};c.append(b)}
 ms.append(c)};
-say('Hi! Ask me about the products on '+domain+'.');
+say((CFG.agent||{}).welcome||'Hi! Ask me about the products on '+domain+'.');
+((CFG.agent||{}).prompts||[]).forEach(t=>{const b=mk('button','s',t);b.type='button';b.onclick=()=>{inp.value=t;fm.requestSubmit()};ms.append(b)});
 fm.onsubmit=e=>{e.preventDefault();const q=inp.value.trim();if(!q)return;inp.value='';say(q,1);
 j('/agent/chat/',{session_id:sess,message:q,source_id:SID}).then(r=>{say(r.reply_text);(r.recommended_items||[]).slice(0,5).forEach(card)}).catch(s=>say(s===429?'Too many messages. Please wait a minute.':'The assistant is not available right now.'))};
 }
