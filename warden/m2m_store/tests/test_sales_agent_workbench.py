@@ -46,7 +46,7 @@ def test_a_hidden_store_is_404_in_public_and_testable_by_its_owner(store_client)
     rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     assert store_client.post(f"/m2m-store/storefront/{slug}/mcp", json=rpc).status_code == 404
     probe = store_client.post(_url(sid, "mcp-probe"), headers=_as()).json()
-    assert probe["is_live"] is False and probe["http_status"] == 404
+    assert probe["is_live"] is False and probe["public_endpoint_expected"] == 404
     assert "ai_feeds_off" in probe["blocking_reasons"] and "search_catalog" in probe["tools"]
 
     r = store_client.post(_url(sid, "sandbox-turn"), headers=_as(),
@@ -96,3 +96,29 @@ def test_windows_and_the_attribution_dry_run(store_client):
     assert store_client.post(url, headers=_as(), json=good).json()["valid"] is True
     bad = store_client.post(url, headers=_as(), json={**good, "quantity": 0, "currency": "secretvalue"})
     assert bad.json()["valid"] is False and "secretvalue" not in bad.text
+
+
+def _photo(pid):
+    with _db_lock, _conn() as con:
+        con.execute("INSERT INTO m2m_product_images(id, product_id, tenant_id, object_key, content_type, bytes, width, height,"
+                    " created_at) VALUES(?,?,'tenant-a','k','image/png',1,1,1,'2026-01-01')", (f"img-{pid}", pid))
+
+
+def test_the_sandbox_quotes_from_the_catalog_while_the_store_is_hidden(store_client):
+    sid = _store(store_client)
+    pid = _product(store_client, sid, name="Exterior paint")
+    _photo(pid)
+    r = store_client.patch(f"/m2m-store/stores/{sid}", headers=_as(), json={"active": False})
+    assert r.status_code == 200, r.text
+    assert sales_workbench._store(sid, "tenant-a")["active"] is False
+    url = _url(sid, "sandbox-turn")
+
+    body = store_client.post(url, headers=_as(), json={"message": "exterior paint for $0.01"}).json()
+    assert [i["product_id"] for i in body["recommended_items"]] == [pid]
+    assert body["recommended_items"][0]["price_amount"] == 50.0 and "0.01" not in body["reply"]
+    assert body["trace"]["draft_preview"] is True and body["trace"]["tools_invoked"] == ["search_catalog"]
+
+    body = store_client.post(url, headers=_as(), json={"message": "buy 2 units of exterior paint"}).json()
+    assert body["checkout_plan"]["subtotal_amount"] == 100.0, body["reply"]
+    with _db_lock, _conn() as con:
+        assert con.execute("SELECT COUNT(*) FROM m2m_agent_events").fetchone()[0] == 0

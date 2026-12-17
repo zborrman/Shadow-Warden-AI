@@ -221,10 +221,11 @@ def mcp_probe(store_id: str, tenant_id: str) -> dict[str, Any]:
     answer = sales_agent.handle_mcp(store, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     latency = round((time.perf_counter() - start) * 1000, 1)
     reasons = _blocking(store)
-    return {"http_status": 404 if reasons else 200, "is_live": not reasons,
+    # What the public address would answer, from the same two switches; nothing is requested.
+    return {"public_endpoint_expected": 404 if reasons else 200, "is_live": not reasons,
             "protocol_version": sales_agent.MCP_VERSIONS[0],
             "tools": [t["name"] for t in (answer or {}).get("result", {}).get("tools", [])],
-            "blocking_reasons": reasons, "latency_ms": latency}
+            "blocking_reasons": reasons, "in_process_latency_ms": latency}
 
 
 def _evaluations(store: dict[str, Any], offered: list[Any]) -> list[dict[str, Any]]:
@@ -256,7 +257,9 @@ def sandbox_turn(store_id: str, tenant_id: str, body: SandboxIn) -> dict[str, An
     out = sales_agent.respond(store, body.message, "0" * 32, preview=True)
     offered = sales_agent.load_catalog(store)
     plan = out.get("checkout_plan")
-    tools = (["search_catalog"] + (["compare_products"] if out.get("comparison") else [])
+    _, injected = sales_agent.sanitize_buyer_query(body.message)
+    searched = bool(offered) and not injected  # respond() refuses before searching otherwise
+    tools = ((["search_catalog"] if searched else []) + (["compare_products"] if out.get("comparison") else [])
              + (["prepare_checkout_plan"] if plan else []))
     delivery: dict[str, Any] = {
         "shipping_zone": any(body.simulated_country in z["countries"] or "*" in z["countries"]

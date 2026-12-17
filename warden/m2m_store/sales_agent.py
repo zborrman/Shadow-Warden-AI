@@ -689,7 +689,7 @@ def respond(
                 store_id=store["id"], session_id=session_id, hmac_secret=secret,
                 native_checkout_enabled=native_checkout_enabled(),
                 hosted_checkout=native_checkout.enabled(store["id"]))
-            if plan.action_type == "NATIVE_CHECKOUT_RESERVATION":
+            if plan.action_type == "NATIVE_CHECKOUT_RESERVATION" and not preview:
                 hold_stock(store["slug"], session_id, plan)
             out["checkout_plan"] = plan.model_dump()
             if not preview:
@@ -868,13 +868,11 @@ def handle_mcp(store: dict[str, Any], body: Any, *, channel: str = "mcp_jsonrpc"
     name = params.get("name")
     tools = _tools_for(store, channel)
     if name not in tools:
-        record_event(store, "mcp_error")
         return _rpc_error(rid, -32602, "Unknown tool")
     args = params.get("arguments") or {}
     try:
         parsed = tools[name][1].model_validate(args)
     except Exception:
-        record_event(store, "mcp_error")
         return _rpc_error(rid, -32602, "Invalid arguments")
     record_event(store, "mcp", getattr(parsed, "session_id", ""))
     try:
