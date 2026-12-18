@@ -254,6 +254,7 @@ def test_the_score_parts_add_up_to_the_total_and_say_returns_are_not_tracked():
         "velocity_pts": 0, "ai_readiness_pts": 3, "stock_health_pts": 2, "quality_pts": 10,
         "total_score": 15, "returns_tracked": False}
     for item in (_item("a", **_sold(30), current_stock=5), _item("b", ai_score=55, ai_eligible=False),
+                 _item("d", ai_score=55, current_stock=124, **_sold(1)),
                  _item("c", current_stock=0, **_sold(7))):
         [r] = sp.compute_product_productivity([item])
         b = r.score_breakdown

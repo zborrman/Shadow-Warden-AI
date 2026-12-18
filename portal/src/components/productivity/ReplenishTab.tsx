@@ -10,7 +10,7 @@ import { Failed, Grade, Loading, NoSku, card, notEnglish, quiet } from './parts'
 // Capital at cost where the cost is known, at retail otherwise; the row says which.
 const trapped = (r: ProductRow) => r.inventory_cost_value_minor ?? r.inventory_retail_value_minor
 
-export function ReplenishTab({ storeId, days, onOpenProducts }: { storeId: string; days: WindowDays; onOpenProducts: () => void }) {
+export function ReplenishTab({ storeId, days, onOpenProducts }: { storeId: string; days: WindowDays; onOpenProducts: (productId?: string) => void }) {
   const client = useQueryClient()
   const data = useQuery({ queryKey: [PRODUCTIVITY_KEY, 'products', storeId, days, ''], queryFn: () => productivityApi.products(storeId, days) })
   // Excluding twice is harmless on the server; the button just says it is done.
@@ -49,7 +49,7 @@ export function ReplenishTab({ storeId, days, onOpenProducts }: { storeId: strin
                   <span className="block text-xs text-slate-400">{detail(r)}</span>
                   {(!r.sku || notEnglish(r.title)) && (
                     <span className="mt-1 flex flex-wrap items-center gap-2">
-                      {!r.sku && <NoSku onOpen={onOpenProducts} />}
+                      {!r.sku && <NoSku onOpen={() => onOpenProducts(r.product_id)} />}
                       {notEnglish(r.title) && <span className="text-[11px] text-amber-300">Title is not in English: the catalog is English-only</span>}
                     </span>
                   )}
@@ -71,8 +71,8 @@ export function ReplenishTab({ storeId, days, onOpenProducts }: { storeId: strin
         `Dead stock: 0 sales in the last ${rule.window_days}d, product at least ${rule.min_age_days}d old. Slow sellers (class C, under 20% sell-through) are listed too.`,
         r => (
           <span className="flex flex-wrap gap-1.5">
-            {r.flag_ai_blocker && <button type="button" className={quiet} onClick={onOpenProducts}>Fix Profile</button>}
-            <button type="button" className={quiet} onClick={onOpenProducts}>Open Product</button>
+            {r.flag_ai_blocker && <button type="button" className={quiet} onClick={() => onOpenProducts(r.product_id)}>Fix Profile</button>}
+            <button type="button" className={quiet} onClick={() => onOpenProducts(r.product_id)}>Open Product</button>
             <button type="button" className={quiet} disabled={exclude.isPending || excluded.has(r.product_id)} onClick={() => exclude.mutate(r.product_id)}
                     title="Takes the product out of the AI feeds. It stays in your catalog.">{excluded.has(r.product_id) ? 'Excluded from feeds' : 'Exclude from Feed'}</button>
           </span>

@@ -25,7 +25,7 @@ const flatten = (nodes: CategoryNode[]): CategoryNode[] => nodes.flatMap(n => [n
 
 export function ProductsMatrix({ storeId, initialCategory = '', days, action, onAction, search, onSearch, onFix, onCategory, onReorder }: {
   storeId: string; initialCategory?: string; days: WindowDays; action: Action | ''; onAction: (a: Action | '') => void
-  search: string; onSearch: (q: string) => void; onFix: () => void; onCategory: () => void; onReorder: () => void
+  search: string; onSearch: (q: string) => void; onFix: (productId?: string) => void; onCategory: () => void; onReorder: () => void
 }) {
   const [abc, setAbc] = useState('')
   const [category, setCategory] = useState(initialCategory)
@@ -52,7 +52,7 @@ export function ProductsMatrix({ storeId, initialCategory = '', days, action, on
     })
 
   const act = (r: ProductRow) => {
-    if (r.recommended_action === 'FIX_AI_BLOCKER') return <button type="button" className={quiet} onClick={onFix}>Fix Profile →</button>
+    if (r.recommended_action === 'FIX_AI_BLOCKER') return <button type="button" className={quiet} onClick={() => onFix(r.product_id)}>Fix Profile →</button>
     if (r.recommended_action === 'CLEAR_DEAD_STOCK') return <button type="button" className={quiet} onClick={onCategory}>Open Category →</button>
     if (r.recommended_action === 'REORDER_URGENT') return <button type="button" className={quiet} onClick={onReorder}>Plan reorder →</button>
     return <span className="text-xs text-slate-400">{ACTION_LABEL[r.recommended_action]}</span>
@@ -96,7 +96,7 @@ export function ProductsMatrix({ storeId, initialCategory = '', days, action, on
               <tr key={r.product_id}>
                 <td className="min-w-[14rem] max-w-[18rem] px-3 py-2">
                   <span className="block truncate font-medium text-slate-100" title={r.title}>{r.title}</span>
-                  {r.sku ? <span className="block font-mono text-xs text-slate-400">{r.sku}</span> : <NoSku onOpen={onFix} />}
+                  {r.sku ? <span className="block font-mono text-xs text-slate-400">{r.sku}</span> : <NoSku onOpen={() => onFix(r.product_id)} />}
                 </td>
                 <td className="px-3 py-2"><Grade grade={r.abc_grade} /></td>
                 <td className="px-3 py-2 tabular-nums">{money(r.revenue_minor, currency)}</td>

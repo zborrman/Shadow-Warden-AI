@@ -17,11 +17,13 @@ export default function StoreManagePage() {
   const [selected, setSelected] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [initialTab, setInitialTab] = useState<TabId>('products')
+  const [initialProduct, setInitialProduct] = useState('')
   // /store/manage/?store=…&tab=… is how Shop Productivity links to a store screen.
   useEffect(() => {
     const query = new URLSearchParams(window.location.search)
     const tab = query.get('tab')
     if (tab === 'products' || tab === 'categories') setInitialTab(tab)
+    setInitialProduct(query.get('product') ?? '')
     if (query.get('store')) setSelected(query.get('store'))
   }, [])
   const stores = useQuery({ queryKey: ['m2m-stores'], queryFn: storeApi.listStores })
@@ -32,7 +34,7 @@ export default function StoreManagePage() {
     return (
       <>
         <TopBar title={`Store · ${current.name}`} />
-        <StoreEditor store={current} initialTab={initialTab} onBack={() => { setSelected(null); setInitialTab('products') }} />
+        <StoreEditor store={current} initialTab={initialTab} initialProduct={initialProduct} onBack={() => { setSelected(null); setInitialTab('products') }} />
       </>
     )
   }

@@ -118,7 +118,12 @@ def compute_score_breakdown(
                else max(0.0, 10.0 - (return_rate_pct - 8.0)))
     total = max(0, min(100, round(velocity + readiness + health + quality)))
     parts = [round(velocity), round(readiness), round(health), round(quality)]
-    parts[3] = max(0, min(10, parts[3] + total - sum(parts)))  # the shown parts add up to the total
+    caps = (40, 30, 20, 10)
+    residual = total - sum(parts)  # rounding the parts one by one can be off the total by a point or two
+    for i in (3, 2, 1, 0):  # give it to (or take it from) whichever part has room, within its bounds
+        step = max(-parts[i], min(caps[i] - parts[i], residual))
+        parts[i] += step
+        residual -= step
     return ScoreBreakdown(velocity_pts=parts[0], ai_readiness_pts=parts[1], stock_health_pts=parts[2],
                           quality_pts=parts[3], total_score=total,
                           returns_tracked=return_rate_pct is not None)

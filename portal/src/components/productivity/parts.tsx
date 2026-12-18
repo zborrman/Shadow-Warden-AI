@@ -71,8 +71,11 @@ export function NoSku({ onOpen }: { onOpen: () => void }) {
   )
 }
 
-// English catalog rule: the title should be English. A letter outside Latin script is the tell.
-export const notEnglish = (title: string) => /[^\u0000-\u024F\u2000-\u206F\u20A0-\u20CF\u2122\u00AE]/.test(title)
+// English catalog rule: the title should be English. A letter outside Latin script is the tell;
+// symbols and punctuation (arrows, currency, trademark signs) are not.
+const LETTER = new RegExp('\\p{L}', 'u')
+const LATIN = new RegExp('\\p{Script=Latin}', 'u')
+export const notEnglish = (title: string) => Array.from(title).some(ch => LETTER.test(ch) && !LATIN.test(ch))
 
 /** The score's four parts, in a popover that opens on click and does not scroll away with a table. */
 export function ScorePop({ score, parts }: { score: number; parts: ScoreBreakdown }) {
@@ -84,7 +87,8 @@ export function ScorePop({ score, parts }: { score: number; parts: ScoreBreakdow
   ]
   const open = () => {
     const r = button.current?.getBoundingClientRect()
-    if (r) setAt({ top: r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - 300)) })
+    const h = 190  // the panel's height, close enough to decide whether it fits below
+    if (r) setAt({ top: r.bottom + 6 + h > window.innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - 300)) })
   }
   return (
     <span onKeyDown={e => { if (e.key === 'Escape') { setAt(null); button.current?.focus() } }}>

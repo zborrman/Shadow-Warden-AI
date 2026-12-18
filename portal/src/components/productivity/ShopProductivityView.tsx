@@ -19,7 +19,7 @@ export type StoreTarget = 'products' | 'categories'
 
 /** `lockedStoreId` is set inside the store editor; `onOpenStore` leaves this view for a store screen. */
 export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
-  lockedStoreId?: string; onOpenStore: (storeId: string, target: StoreTarget) => void
+  lockedStoreId?: string; onOpenStore: (storeId: string, target: StoreTarget, productId?: string) => void
 }) {
   const [picked, setPicked] = useState('')
   const [days, setDays] = useState<WindowDays>(30)
@@ -94,7 +94,7 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
                 onAction={a => show('products', a)}
                 onClear={() => show('replenish')}
                 onJump={(to, row) => {
-                  if (to === 'profile') return onOpenStore(row.store_id, 'products')
+                  if (to === 'profile') return onOpenStore(row.store_id, 'products', row.product_id)
                   if (to === 'category') return onOpenStore(row.store_id, 'categories')
                   setPicked(row.store_id)
                   show('products')
@@ -110,7 +110,7 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
       {tab === 'products' && storeId && (
         <ProductsMatrix key={`${storeId}:${preset}`} storeId={storeId} initialCategory={preset} days={days} action={action} onAction={setAction}
           search={search} onSearch={setSearch}
-          onFix={() => onOpenStore(storeId, 'products')} onCategory={() => onOpenStore(storeId, 'categories')}
+          onFix={id => onOpenStore(storeId, 'products', id)} onCategory={() => onOpenStore(storeId, 'categories')}
           onReorder={() => show('replenish')} />
       )}
       {tab === 'categories' && storeId && (
@@ -118,7 +118,7 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
           onAssign={() => show('products', '', UNCATEGORIZED)} />
       )}
       {tab === 'replenish' && storeId && (
-        <ReplenishTab key={storeId} storeId={storeId} days={days} onOpenProducts={() => onOpenStore(storeId, 'products')} />
+        <ReplenishTab key={storeId} storeId={storeId} days={days} onOpenProducts={id => onOpenStore(storeId, 'products', id)} />
       )}
 
       <p className="text-xs text-slate-400">

@@ -9,7 +9,7 @@ export default function ProductivityPage() {
     <>
       <TopBar title="Shop Productivity" />
       <div className="mx-auto w-full max-w-6xl p-4 sm:p-6">
-        <ShopProductivityView onOpenStore={(store, tab) => router.push(`/store/manage/?store=${encodeURIComponent(store)}&tab=${tab}`)} />
+        <ShopProductivityView onOpenStore={(store, tab, product) => router.push(`/store/manage/?store=${encodeURIComponent(store)}&tab=${tab}${product ? `&product=${encodeURIComponent(product)}` : ''}`)} />
       </div>
     </>
   )
