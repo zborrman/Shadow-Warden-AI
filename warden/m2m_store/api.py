@@ -75,6 +75,8 @@ from warden.m2m_store import agentic_profile as agentic
 from warden.m2m_store import (
     ai_feeds,
     attribution,
+    card_studio,
+    category_card_templates,
     fulfillment_3pl,
     media,
     native_checkout,
@@ -199,7 +201,8 @@ AdminDep = Depends(_require_admin)
 # Task 19A settings are the seller's: kept from other tenants' views.
 _STUDIO_FIELDS = ("updated_at", "sku", "compare_at_minor", "weight_grams", "low_stock_threshold", "feed_visibility",
                   "hs_code", "country_of_origin", "length_mm", "width_mm", "height_mm", "dg_hazmat_class",
-                  "requires_lot_expiry_fefo")
+                  "requires_lot_expiry_fefo",
+                  "structured_specs", "highlights", "subtitle_en", "spec_evidence")
 _PRIVATE = {"tenant_id", *_STUDIO_FIELDS}
 # A seller can read an order for its product; the buyer's payment token is
 # not part of that.
@@ -317,7 +320,8 @@ async def add_product(product: Product, auth: AuthResult = OwnerDep):
     # `metadata` is returned to other tenants' buying agents by /catalog just like
     # the named fields, so an unscreened dict was a way around this screen.
     _screen(product.name, product.description, product.category, product.unit, product.sku,
-            *_strings_in(product.metadata), *product.gpsr.values())
+            *_strings_in(product.metadata), *product.gpsr.values(), product.subtitle_en, *product.highlights,
+            *_strings_in(product.structured_specs), *_strings_in(product.spec_evidence))
     product.deleted_at = ""
     product.updated_at = datetime.now(UTC).isoformat()
     if product.id:
@@ -1333,6 +1337,38 @@ async def agentic_enrich(product_id: str, body: AgenticDraftIn, auth: AuthResult
         raise HTTPException(status_code=403, detail={"error": "ai_budget", "budget_usd": exc.budget}) from exc
     except assist.AssistUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+# ── Category card templates and the AI card studio ───────────────────────────
+
+@router.get("/card-templates", response_model=dict)
+async def card_templates(auth: AuthResult = OwnerDep):
+    """The eight product-card archetypes: fields, variation axes, prompts. Same for every seller."""
+    cct = category_card_templates
+    return {"default": cct.DEFAULT_ARCHETYPE,
+            "templates": [t.model_dump() for t in cct.TEMPLATES.values()]}
+
+
+@router.get("/stores/{store_id}/categories/{category_id}/card-template", response_model=dict)
+async def category_card_template(store_id: str, category_id: str, auth: AuthResult = OwnerDep):
+    """The archetype a category uses, on itself or inherited, with where it came from."""
+    with _store_errors():
+        return card_studio.category_template(store_id, auth.tenant_id, category_id)
+
+
+@router.post("/stores/{store_id}/products/ai-card-draft", response_model=dict)
+async def ai_card_draft(store_id: str, body: card_studio.AiCardDraftIn, auth: AuthResult = OwnerDep):
+    """Draft a product card from pasted text. Saves nothing; the seller saves the product."""
+    import asyncio
+
+    from warden.m2m_store import assist
+    try:
+        with _store_errors():
+            sf.get_store(store_id, auth.tenant_id)  # another seller's store is a 404 before any count
+            store_quota.enforce("card_draft", auth.tenant_id, store_id, card_studio.CARD_DRAFT_LIMITS)
+            return await asyncio.to_thread(card_studio.make_draft, store_id, auth.tenant_id, body)
+    except assist.AssistBudgetError as exc:
+        raise HTTPException(status_code=403, detail={"error": "ai_budget", "budget_usd": exc.budget}) from exc
 
 
 # ── Connected client sites (Task 10) ──────────────────────────────────────────

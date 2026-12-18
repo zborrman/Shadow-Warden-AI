@@ -106,6 +106,12 @@ class Product(BaseModel):
     dg_hazmat_class: Literal["NONE", "LITHIUM_ION_UN3481", "FLAMMABLE_LIQUID_PERFUME", "AEROSOL"] = "NONE"
     requires_lot_expiry_fefo: bool = False
     feed_visibility: Literal["AUTO", "INCLUDED", "EXCLUDED"] = "AUTO"
+    # Category-aware card (AI card studio). Kept with the product like the fields above; the seller
+    # commits them, a draft never does. `spec_evidence` holds a status and a short excerpt per key.
+    structured_specs: dict[str, Any] = Field(default_factory=dict)
+    highlights: list[str] = Field(default_factory=list, max_length=5)
+    subtitle_en: str = Field(default="", max_length=160)
+    spec_evidence: dict[str, dict[str, Any]] = Field(default_factory=dict)
     updated_at: str = ""  # set by the server, for the catalog's "newest first"
     metadata: dict[str, Any] = Field(default_factory=dict)
     active: bool = True

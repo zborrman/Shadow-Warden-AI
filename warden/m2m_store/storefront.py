@@ -126,6 +126,7 @@ _CATEGORY_COLUMNS = (
     ("collection_mode", "TEXT NOT NULL DEFAULT 'MANUAL'"),
     ("smart_rules_json", "TEXT NOT NULL DEFAULT ''"),
     ("is_visible", "INTEGER NOT NULL DEFAULT 1"),
+    ("card_archetype", "TEXT NOT NULL DEFAULT ''"),
     ("updated_at", "TEXT NOT NULL DEFAULT ''"),
 )
 _upgraded: set[str] = set()
@@ -673,6 +674,48 @@ def quote_shipping(slug: str, country: str, currency: str, subtotal_minor: int) 
 
 # ── Feed ──────────────────────────────────────────────────────────────────────
 
+def _card_payloads(store: dict[str, Any], tenant_id: str, products: list[Any],
+                   placed: dict[str, list[str]]) -> dict[str, dict[str, Any]]:
+    """Per product: the card template, verified highlights, grid chips and variant cards.
+
+    Public, so only what the seller saved and what the catalog can show as a fact: no rating,
+    no sales count, no "best seller". A badge is "In stock" or "Verified specs" and nothing else.
+    """
+    from . import categories, variants
+    from . import category_card_templates as cct
+
+    cats = categories.rows(store["id"])
+    options = variants.by_parent(store["id"], tenant_id)
+    out: dict[str, dict[str, Any]] = {}
+    for p in products:
+        mine = placed.get(p.id) or []
+        found = cct.resolve_archetype(cats, mine[0] if mine else "")
+        t = cct.get_template(found["archetype"])
+        evidence = p.spec_evidence or {}
+        public_specs = {k: v for k, v in p.structured_specs.items()
+                        if v not in (None, "", [], {})
+                        and (evidence.get(k) or {}).get("evidence_status") in ("SOURCE_VERIFIED", "MERCHANT_CONFIRMED")}
+        verified = bool(public_specs)
+        cards = [{"id": v["id"], "option_summary": v["option_summary"], "attributes": v["attributes"],
+                  "price_minor": v["price_minor"], "currency": v["currency"],
+                  "stock_status": "IN_STOCK" if v["in_stock"] else "OUT_OF_STOCK"}
+                 for v in options.get(p.id, []) if v["is_active"]]
+        badges = (["In stock"] if p.available > 0 else []) + (["Verified specs"] if verified else [])
+        out[p.id] = {
+            "card_template": {"archetype": t.archetype, "display_name": t.display_name,
+                              "variation_axes": t.variation_axes, "compatibility_banner": t.compatibility_banner,
+                              "requires_safety_or_compliance_block": t.requires_safety_or_compliance_block},
+            "subtitle": p.subtitle_en,
+            "highlights": cct.verified_highlights(p.highlights, p.structured_specs, evidence),
+            "specs": public_specs,
+            "sales_sheet_chips": cct.sales_sheet_chips(t.archetype, p.structured_specs, evidence),
+            "badges": badges,
+            "variant_cards": cards,
+            "quick_prompts": t.sales_agent_quick_prompts,
+        }
+    return out
+
+
 def store_ucp_catalog(slug: str) -> dict[str, Any]:
     """UCP feed for one store: live products with every price, translation and photo."""
     from .media import public_images
@@ -685,6 +728,7 @@ def store_ucp_catalog(slug: str) -> dict[str, Any]:
     with _db_lock, _conn() as con:
         owner = con.execute("SELECT tenant_id FROM m2m_stores WHERE id=?", (store["id"],)).fetchone()
     shown, placed = categories.public_view(store | {"tenant_id": owner["tenant_id"]}, products)
+    cards = _card_payloads(store, owner["tenant_id"], products, placed)
     return {
         "version": "1.1",
         "store": store["slug"],
@@ -701,7 +745,7 @@ def store_ucp_catalog(slug: str) -> dict[str, Any]:
                 "available": p.available,
                 "prices": get_prices(p.id), "translations": get_translations(p.id),
                 "images": public_images(store["slug"], p.id),
-            }
+            } | cards[p.id]
             for p in products
         ],
         "count": len(products),
