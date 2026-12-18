@@ -36,7 +36,7 @@ const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.El
     { id: 'payments', label: 'Payments & Checkout', icon: CreditCard },
   ] },
   { group: 'Store', items: [
-    { id: 'shipping', label: 'Shipping', icon: Truck },
+    { id: 'shipping', label: 'Shipping & 3PL', icon: Truck },
     { id: 'documents', label: 'Documents', icon: FileText },
     { id: 'settings', label: 'Settings', icon: Settings2 },
   ] },
