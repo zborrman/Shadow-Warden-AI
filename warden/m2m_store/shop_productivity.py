@@ -57,6 +57,7 @@ NEW_PRODUCT_DAYS = 21
 CONFIRMED = ("PAID", "SHIPPED", "COMPLETED")  # the seller's word that money or goods moved
 UNPAID = ("PENDING_MERCHANT", "ACCEPTED")
 
+UNCATEGORIZED = "__uncategorized__"  # a row of the Categories report, never a real category id
 ABCGrade = Literal["A", "B", "C"]
 Action = Literal["REORDER_URGENT", "FIX_AI_BLOCKER", "SCALE_WINNER", "HOLD_OPTIMIZE",
                  "CLEAR_DEAD_STOCK"]
@@ -83,6 +84,44 @@ class ProductMetricsInput(BaseModel):
     seller_confirmed_revenue_minor: int = Field(default=0, ge=0)
     quote_demand_units: int = Field(default=0, ge=0)
     days_since_created: int = Field(default=0, ge=0)
+
+
+class ScoreBreakdown(BaseModel):
+    """The four parts of the 0-100 productivity score, as shown to the seller."""
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    velocity_pts: int = Field(..., ge=0, le=40)
+    ai_readiness_pts: int = Field(..., ge=0, le=30)
+    stock_health_pts: int = Field(..., ge=0, le=20)
+    quality_pts: int = Field(..., ge=0, le=10)
+    total_score: int = Field(..., ge=0, le=100)
+    returns_tracked: bool = False  # False: returns are not recorded, quality is a flat 10
+
+
+def compute_score_breakdown(
+    *, sell_through_pct: float, ai_score: int, current_stock: int, units_sold: int,
+    is_dead_stock: bool, doi: float | None, lead_time_days: int,
+    return_rate_pct: float | None = None,
+) -> ScoreBreakdown:
+    """The score and its parts. The total is rounded once, from the unrounded parts."""
+    velocity = min(40.0, sell_through_pct / 80.0 * 40.0)
+    readiness = ai_score / 100.0 * 30.0
+    if current_stock == 0 and units_sold > 0:
+        health = 4.0
+    elif is_dead_stock:
+        health = 2.0
+    elif doi is not None and doi < lead_time_days:
+        health = 10.0
+    else:
+        health = 20.0
+    quality = (10.0 if return_rate_pct is None or return_rate_pct <= 8.0
+               else max(0.0, 10.0 - (return_rate_pct - 8.0)))
+    total = max(0, min(100, round(velocity + readiness + health + quality)))
+    parts = [round(velocity), round(readiness), round(health), round(quality)]
+    parts[3] = max(0, min(10, parts[3] + total - sum(parts)))  # the shown parts add up to the total
+    return ScoreBreakdown(velocity_pts=parts[0], ai_readiness_pts=parts[1], stock_health_pts=parts[2],
+                          quality_pts=parts[3], total_score=total,
+                          returns_tracked=return_rate_pct is not None)
 
 
 class ProductProductivityRow(BaseModel):
@@ -118,8 +157,17 @@ class ProductProductivityRow(BaseModel):
     ai_score: int
     ai_eligible: bool
     productivity_score: int = Field(..., ge=0, le=100)
+    score_breakdown: ScoreBreakdown
     recommended_action: Action
     action_reason: str
+    # Independent of the one action above: a product can carry several risks at once.
+    flag_reorder_urgent: bool = False
+    flag_ai_blocker: bool = False
+
+
+def dead_stock_rule(window_days: int) -> dict[str, int]:
+    """The rule the dead-stock flag applies, for the screen to quote."""
+    return {"window_days": window_days, "min_age_days": NEW_PRODUCT_DAYS}
 
 
 def _pct(part: float, whole: float) -> float | None:
@@ -171,23 +219,19 @@ def compute_product_productivity(
         is_new = item.days_since_created < NEW_PRODUCT_DAYS
         dead = stock > 0 and sold == 0 and not is_new
 
-        score = min(40.0, sell_through / 80.0 * 40.0) + item.ai_score / 100.0 * 30.0
-        if stock == 0 and sold > 0:
-            score += 4.0
-        elif dead:
-            score += 2.0
-        elif doi is not None and doi < lead:
-            score += 10.0
-        else:
-            score += 20.0
-        score += 10.0  # returns are not recorded, so nothing is taken off for them
+        breakdown = compute_score_breakdown(
+            sell_through_pct=sell_through, ai_score=item.ai_score, current_stock=stock, units_sold=sold,
+            is_dead_stock=dead, doi=doi, lead_time_days=lead)  # returns are not recorded: no deduction
+
+        needs_reorder = (grade != "C" or sold >= 5) and (stock == 0 or (doi is not None and doi <= lead))
+        ai_blocked = not item.ai_eligible or item.ai_score < agentic.THRESHOLD
 
         action: Action
-        if (grade != "C" or sold >= 5) and (stock == 0 or (doi is not None and doi <= lead)):
+        if needs_reorder:
             action = "REORDER_URGENT"
             reason = ("Out of stock on an active seller" if stock == 0
                       else f"About {doi} days of stock left, supplier lead time {lead} days")
-        elif not item.ai_eligible or item.ai_score < agentic.THRESHOLD:
+        elif ai_blocked:
             action = "FIX_AI_BLOCKER"
             reason = f"AI readiness {item.ai_score}/100: the product profile is not ready"
         elif dead or (grade == "C" and sell_through < 20.0 and stock > 0 and not is_new):
@@ -215,8 +259,9 @@ def compute_product_productivity(
             inventory_retail_value_minor=None if item.price_minor is None else stock * item.price_minor,
             inventory_cost_value_minor=cost_value, is_dead_stock=dead,
             ai_score=item.ai_score, ai_eligible=item.ai_eligible,
-            productivity_score=max(0, min(100, round(score))),
-            recommended_action=action, action_reason=reason))
+            productivity_score=breakdown.total_score, score_breakdown=breakdown,
+            recommended_action=action, action_reason=reason,
+            flag_reorder_urgent=needs_reorder, flag_ai_blocker=ai_blocked))
     return out
 
 
@@ -368,11 +413,16 @@ def _all_or_none(values: list[Any]) -> int | None:
     return None if any(v is None for v in values) else sum(values)
 
 
-def _at_risk(row: ProductProductivityRow) -> int | None:
-    if row.recommended_action == "REORDER_URGENT":
-        return row.revenue_minor
-    cost = row.inventory_cost_value_minor
-    return cost if cost is not None else row.inventory_retail_value_minor
+def _at_risk(row: ProductProductivityRow) -> tuple[int | None, str]:
+    """(amount, what it is). Only a seller with real sales has revenue at stake; the rest is stock."""
+    if row.recommended_action == "REORDER_URGENT" and row.daily_velocity > 0:
+        return row.revenue_minor, "revenue_at_stake"
+    return row.inventory_retail_value_minor, "inventory_retail_value"  # retail value on hand, not lost sales
+
+
+def _is_clear_list(row: ProductProductivityRow) -> bool:
+    """What the Clear dead stock list shows: dead stock, or a slow mover the action names."""
+    return row.is_dead_stock or row.recommended_action == "CLEAR_DEAD_STOCK"
 
 
 def summary(tenant_id: str, store_id: str | None, window_days: int) -> dict[str, Any]:
@@ -404,13 +454,20 @@ def summary(tenant_id: str, store_id: str | None, window_days: int) -> dict[str,
             if row.recommended_action == "REORDER_URGENT" and row.abc_grade != "C" or row.recommended_action == "FIX_AI_BLOCKER" and row.current_stock >= 10:
                 urgent += 1
             if row.recommended_action != "HOLD_OPTIMIZE":
+                amount, kind = _at_risk(row)
                 queue.append(row.model_dump() | {"store_id": report["store"]["id"],
                                                  "currency": report["currency"],
-                                                 "at_risk_minor": _at_risk(row)})
+                                                 "at_risk_minor": amount, "at_risk_kind": kind})
     queue.sort(key=lambda x: (ACTIONS.index(x["recommended_action"]), x["at_risk_minor"] is None,
                               -(x["at_risk_minor"] or 0), x["product_id"]))
     ready = sum(r.ai_eligible for r in all_rows)
+    flags = {"dead_stock_total": sum(r.is_dead_stock for r in all_rows),
+             "ai_blocker_total": sum(r.flag_ai_blocker for r in all_rows),
+             "reorder_urgent_total": sum(r.flag_reorder_urgent for r in all_rows),
+             "clear_dead_stock_list_total": sum(_is_clear_list(r) for r in all_rows)}
     return {"window_days": window_days, "money": money, "action_counts": counts,
+            "primary_action_counts": counts, "risk_flag_counts": flags,
+            "dead_stock_rule": dead_stock_rule(window_days),
             "priority_queue": queue[:20], "urgent_action_count": urgent,
             "active_skus": len(all_rows), "ai_ready_skus": ready,
             "ai_ready_pct": _pct(ready, len(all_rows))}
@@ -422,7 +479,10 @@ def products(tenant_id: str, store_id: str, window_days: int, *, abc: str = "", 
     rows = report["rows"]
     if category_id:
         _, members = categories.resolve(report["store"], report["products"])
-        wanted = set(members.get(category_id, []))
+        if category_id == UNCATEGORIZED:
+            wanted = {r.product_id for r in rows} - {pid for ids in members.values() for pid in ids}
+        else:
+            wanted = set(members.get(category_id, []))
         rows = [r for r in rows if r.product_id in wanted]
     needle = q.strip().casefold()
     rows = [r for r in rows
@@ -434,6 +494,7 @@ def products(tenant_id: str, store_id: str, window_days: int, *, abc: str = "", 
             "title": lambda r: r.title.casefold()}
     rows = sorted(rows, key=keys.get(sort, keys["revenue"]))
     return {"window_days": window_days, "currency": report["currency"],
+            "dead_stock_rule": dead_stock_rule(window_days),
             "products": [r.model_dump() for r in rows]}
 
 
@@ -467,7 +528,8 @@ def category_tree(tenant_id: str, store_id: str, window_days: int) -> dict[str, 
     by_id = {r.product_id: r for r in report["rows"]}
     total = report["current"]["revenue_minor"]
     nodes = {c["id"]: {"id": c["id"], "name": c["name"], "parent_id": c["parent_id"],
-                       "collection_mode": c["collection_mode"], "children": []} for c in cats}
+                       "collection_mode": c["collection_mode"], "is_uncategorized": False,
+                       "children": []} for c in cats}
     roots: list[dict[str, Any]] = []
     for node in nodes.values():
         parent = nodes.get(node["parent_id"])
@@ -496,7 +558,16 @@ def category_tree(tenant_id: str, store_id: str, window_days: int) -> dict[str, 
 
     for root in roots:
         walk(root, 1)
-    return {"window_days": window_days, "currency": report["currency"], "tree": roots}
+    # Whatever no category holds, so the table adds up to every active product of the store.
+    placed = {pid for ids in members.values() for pid in ids}
+    loose = [r for r in report["rows"] if r.product_id not in placed]
+    if loose:
+        figs = figures(loose)
+        roots.append({"id": UNCATEGORIZED, "name": "Uncategorized", "parent_id": None,
+                      "collection_mode": "MANUAL", "is_uncategorized": True, "children": [], "depth": 1,
+                      "direct": figs, "subtree": figs, "has_multi_category_overlap": False})
+    return {"window_days": window_days, "currency": report["currency"], "tree": roots,
+            "store_totals": {"active_skus": len(report["rows"]), "revenue_minor": total}}
 
 
 # ── Unit economics ────────────────────────────────────────────────────────────

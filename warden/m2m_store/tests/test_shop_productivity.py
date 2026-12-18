@@ -237,3 +237,78 @@ def test_digest_needs_slack_and_carries_no_names_or_buyers(store_client, portal,
 @pytest.mark.parametrize("days", [0, 45, 365])
 def test_only_the_four_windows_are_accepted(portal, days):
     assert portal.get(f"{BASE}/summary?window_days={days}", headers=_as()).status_code == 422
+
+
+# 4 -- P0 fixes: counts that reconcile, the score's parts, the Uncategorized row -------
+
+def _age(pid, days=90):
+    old = datetime.fromtimestamp(datetime.now(UTC).timestamp() - days * 86400, UTC).isoformat()
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE m2m_products SET created_at=? WHERE id=?", (old, pid))
+
+
+def test_the_score_parts_add_up_to_the_total_and_say_returns_are_not_tracked():
+    [row] = sp.compute_product_productivity([_item(ai_score=10, ai_eligible=False, current_stock=5, price_minor=5000)])
+    assert row.is_dead_stock and row.productivity_score == 15
+    assert row.score_breakdown.model_dump() == {
+        "velocity_pts": 0, "ai_readiness_pts": 3, "stock_health_pts": 2, "quality_pts": 10,
+        "total_score": 15, "returns_tracked": False}
+    for item in (_item("a", **_sold(30), current_stock=5), _item("b", ai_score=55, ai_eligible=False),
+                 _item("c", current_stock=0, **_sold(7))):
+        [r] = sp.compute_product_productivity([item])
+        b = r.score_breakdown
+        assert b.velocity_pts + b.ai_readiness_pts + b.stock_health_pts + b.quality_pts == b.total_score
+        assert r.productivity_score == b.total_score
+
+
+def test_a_returns_rate_takes_points_off_quality_only_when_it_is_known():
+    kw = {"sell_through_pct": 40.0, "ai_score": 80, "current_stock": 5, "units_sold": 3,
+          "is_dead_stock": False, "doi": 30.0, "lead_time_days": 14}
+    assert sp.compute_score_breakdown(**kw).quality_pts == 10
+    known = sp.compute_score_breakdown(**kw, return_rate_pct=12.0)
+    assert known.quality_pts == 6 and known.returns_tracked
+
+
+def test_the_summary_keeps_primary_counts_apart_from_the_risk_flags(store_client):
+    sid = _store(store_client)
+    pid = _product(store_client, sid, stock=5, profile=False)
+    _age(pid)
+    data = sp.summary("tenant-a", sid, 30)
+    assert data["primary_action_counts"]["FIX_AI_BLOCKER"] == 1
+    assert data["primary_action_counts"]["CLEAR_DEAD_STOCK"] == 0
+    assert data["risk_flag_counts"] == {"dead_stock_total": 1, "ai_blocker_total": 1,
+                                        "reorder_urgent_total": 0, "clear_dead_stock_list_total": 1}
+    assert data["dead_stock_rule"] == {"window_days": 30, "min_age_days": 21}
+    [row] = data["priority_queue"]  # one row per product, even with two risks
+    assert row["at_risk_kind"] == "inventory_retail_value" and row["at_risk_minor"] == 25000
+    assert row["score_breakdown"]["total_score"] == row["productivity_score"]
+
+
+def test_revenue_at_stake_is_only_for_a_product_that_sells(store_client):
+    sid = _store(store_client)
+    pid = _product(store_client, sid, stock=1)
+    _age(pid)
+    _paid(sid, pid, qty=6)
+    [row] = sp.summary("tenant-a", sid, 30)["priority_queue"]
+    assert row["recommended_action"] == "REORDER_URGENT" and row["at_risk_kind"] == "revenue_at_stake"
+    assert row["at_risk_minor"] == 6000
+
+
+def test_an_unplaced_product_is_one_uncategorized_row_and_an_empty_category_has_no_skus(store_client):
+    sid = _store(store_client)
+    pid = _product(store_client, sid, stock=5, profile=False)
+    _age(pid)
+    empty = store_client.post(f"{API}/stores/{sid}/categories", json={"name": "Empty", "slug": "empty"}).json()["id"]
+    data = sp.category_tree("tenant-a", sid, 30)
+    by_id = {n["id"]: n for n in data["tree"]}
+    assert by_id[empty]["subtree"]["active_skus"] == 0 and by_id[empty]["subtree"]["ai_ready_pct"] is None
+    loose = by_id[sp.UNCATEGORIZED]
+    assert loose["is_uncategorized"] and loose["name"] == "Uncategorized"
+    assert loose["subtree"]["active_skus"] == 1 and loose["subtree"]["dead_stock_value_minor"] == 25000
+    assert loose["subtree"]["ai_ready_pct"] == 0.0
+    assert data["store_totals"]["active_skus"] == 1
+    assert [r["product_id"] for r in sp.products("tenant-a", sid, 30, category_id=sp.UNCATEGORIZED)["products"]] == [pid]
+    categories.members(sid, empty, "tenant-a", categories.MembersIn(action="assign", product_ids=[pid]))
+    after = sp.category_tree("tenant-a", sid, 30)
+    assert sp.UNCATEGORIZED not in {n["id"] for n in after["tree"]}  # nothing left over: no row
+    assert sp.products("tenant-a", sid, 30, category_id=sp.UNCATEGORIZED)["products"] == []

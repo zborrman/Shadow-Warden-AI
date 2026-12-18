@@ -10,7 +10,21 @@ function delta(now: number, before: number): string {
   return `${pct > 0 ? '+' : ''}${pct}% vs previous period`
 }
 
-export function OverviewTab({ data, onAction, onJump }: { data: Summary; onAction: (a: Action) => void; onJump: Jump }) {
+export function OverviewTab({ data, onAction, onClear, onJump }: {
+  data: Summary; onAction: (a: Action) => void; onClear: () => void; onJump: Jump
+}) {
+  // Each tile counts what its click opens. Clear dead stock opens the Replenishment list, which also holds
+  // dead products whose first action is another one; those are named, not hidden.
+  const flags = data.risk_flag_counts
+  const tile = (a: Action) => {
+    const primary = data.primary_action_counts[a]
+    if (a === 'CLEAR_DEAD_STOCK') {
+      const listed = flags.clear_dead_stock_list_total
+      return { count: listed, extra: listed > primary ? `${listed - primary} also queued under another action` : '' }
+    }
+    const flagged = a === 'FIX_AI_BLOCKER' ? flags.ai_blocker_total : a === 'REORDER_URGENT' ? flags.reorder_urgent_total : primary
+    return { count: primary, extra: flagged > primary ? `+${flagged - primary} overlapping` : '' }
+  }
   return (
     <div className="space-y-5">
       {Object.entries(data.money).map(([c, m]) => {
@@ -36,9 +50,11 @@ export function OverviewTab({ data, onAction, onJump }: { data: Summary; onActio
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {ACTIONS.map(a => (
-          <button key={a} type="button" onClick={() => onAction(a)} className={`${card} p-4 text-left hover:border-brand-500/60`}>
-            <span className="block text-2xl font-semibold text-white">{data.action_counts[a]}</span>
+          <button key={a} type="button" onClick={() => (a === 'CLEAR_DEAD_STOCK' ? onClear() : onAction(a))}
+                  className={`${card} p-4 text-left hover:border-brand-500/60`}>
+            <span className="block text-2xl font-semibold text-white">{tile(a).count}</span>
             <span className="block text-sm text-slate-300">{ACTION_LABEL[a]}</span>
+            {tile(a).extra && <span className="mt-1 block text-xs text-slate-400">{tile(a).extra}</span>}
           </button>
         ))}
       </div>
@@ -55,7 +71,11 @@ export function OverviewTab({ data, onAction, onJump }: { data: Summary; onActio
                     <span className="block truncate text-sm font-medium text-slate-100">{r.title}</span>
                     <span className="block text-xs text-slate-400">{ACTION_LABEL[r.recommended_action]} · {r.action_reason}</span>
                   </span>
-                  <span className="text-xs tabular-nums text-slate-400">At stake: {money(r.at_risk_minor, r.currency)}</span>
+                  {r.at_risk_kind === 'revenue_at_stake'
+                    ? <span className="text-xs tabular-nums text-slate-400">At stake: {money(r.at_risk_minor, r.currency)}</span>
+                    : <span className="text-xs tabular-nums text-slate-400" title="Retail value of current stock on hand; not projected lost revenue">
+                        Inventory value: {money(r.at_risk_minor, r.currency)}
+                      </span>}
                   {r.recommended_action === 'FIX_AI_BLOCKER' && <button type="button" className={quiet} onClick={() => onJump('profile', r)}>Fix Profile →</button>}
                   {r.recommended_action === 'CLEAR_DEAD_STOCK' && <button type="button" className={quiet} onClick={() => onJump('category', r)}>Open Category →</button>}
                   <button type="button" className={quiet} onClick={() => onJump('economics', r)}>Edit Economics</button>
