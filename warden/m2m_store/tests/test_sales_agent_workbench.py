@@ -138,11 +138,11 @@ def test_a_failing_hourly_counter_keeps_the_event_and_export_has_the_hourly_coun
     def boom(*_a, **_k):
         raise RuntimeError("hourly")
 
-    monkeypatch.setattr(sales_telemetry, "bump", boom)
-    sales_workbench.sales_agent.record_event(store, "search", "0" * 32)
+    with monkeypatch.context() as patch:  # only this patch is undone, not the fixture's database path
+        patch.setattr(sales_telemetry, "bump", boom)
+        sales_workbench.sales_agent.record_event(store, "search", "0" * 32)
     with _db_lock, _conn() as con:
         assert con.execute("SELECT COUNT(*) FROM m2m_agent_events").fetchone()[0] == 1
-    monkeypatch.undo()
     sales_workbench.sales_agent.record_event(store, "search", "0" * 32)
     out = sales_telemetry.export_store(sid, "tenant-a")
     assert [(r["kind"], r["count"]) for r in out["agent_hourly_counts"]] == [("search", 1)]
