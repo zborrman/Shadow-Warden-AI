@@ -7,6 +7,7 @@ import { Loader2, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { errorMessage, formatMoney, orderCurrencies, storeApi, toMinor, type Store } from '@/lib/storeApi'
 import { EmptyState, SelectInput, TextInput } from './fields'
+import { WarehousesPanel } from './WarehousesPanel'
 
 export function ShippingTab({ store }: { store: Store }) {
   const qc = useQueryClient()
@@ -123,6 +124,7 @@ export function ShippingTab({ store }: { store: Store }) {
           ))}
         </ul>
       )}
+      <WarehousesPanel store={store} />
     </div>
   )
 }
