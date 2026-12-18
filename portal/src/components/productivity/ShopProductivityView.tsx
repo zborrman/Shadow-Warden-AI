@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { errorMessage, storeApi } from '@/lib/storeApi'
 import { slackError } from '@/lib/slackApi'
-import { PRODUCTIVITY_KEY, WINDOWS, productivityApi, type Action, type WindowDays } from '@/lib/productivityApi'
+import { PRODUCTIVITY_KEY, UNCATEGORIZED, WINDOWS, productivityApi, type Action, type WindowDays } from '@/lib/productivityApi'
 import { CategoriesTree } from './CategoriesTree'
 import { OverviewTab } from './OverviewTab'
 import { ProductsMatrix } from './ProductsMatrix'
@@ -19,13 +19,14 @@ export type StoreTarget = 'products' | 'categories'
 
 /** `lockedStoreId` is set inside the store editor; `onOpenStore` leaves this view for a store screen. */
 export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
-  lockedStoreId?: string; onOpenStore: (storeId: string, target: StoreTarget) => void
+  lockedStoreId?: string; onOpenStore: (storeId: string, target: StoreTarget, productId?: string) => void
 }) {
   const [picked, setPicked] = useState('')
   const [days, setDays] = useState<WindowDays>(30)
   const [tab, setTab] = useState<Tab>('overview')
   const [action, setAction] = useState<Action | ''>('')
   const [search, setSearch] = useState('')
+  const [preset, setPreset] = useState('')  // a category the products table opens on
   const stores = useQuery({ queryKey: ['m2m-stores'], queryFn: storeApi.listStores, enabled: !lockedStoreId })
   // The overview may span every store; the other tabs and the exports need one.
   const chosen = lockedStoreId ?? picked
@@ -55,7 +56,7 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
     onError: e => toast.error(slackError(e)),
   })
 
-  const show = (next: Tab, filter: Action | '' = '') => { setAction(filter); setSearch(''); setTab(next) }
+  const show = (next: Tab, filter: Action | '' = '', category = '') => { setAction(filter); setSearch(''); setPreset(category); setTab(next) }
 
   return (
     <div className="space-y-4">
@@ -91,8 +92,9 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
           : summary.isError || !summary.data ? <Failed error={summary.error} />
             : <OverviewTab data={summary.data}
                 onAction={a => show('products', a)}
+                onClear={() => show('replenish')}
                 onJump={(to, row) => {
-                  if (to === 'profile') return onOpenStore(row.store_id, 'products')
+                  if (to === 'profile') return onOpenStore(row.store_id, 'products', row.product_id)
                   if (to === 'category') return onOpenStore(row.store_id, 'categories')
                   setPicked(row.store_id)
                   show('products')
@@ -106,13 +108,18 @@ export function ShopProductivityView({ lockedStoreId, onOpenStore }: {
               : action ? 'That count covers all your stores. Choose a store to see its products.' : 'Choose a store.'}</p>
       )}
       {tab === 'products' && storeId && (
-        <ProductsMatrix key={storeId} storeId={storeId} days={days} action={action} onAction={setAction}
+        <ProductsMatrix key={`${storeId}:${preset}`} storeId={storeId} initialCategory={preset} days={days} action={action} onAction={setAction}
           search={search} onSearch={setSearch}
-          onFix={() => onOpenStore(storeId, 'products')} onCategory={() => onOpenStore(storeId, 'categories')}
+          onFix={id => onOpenStore(storeId, 'products', id)} onCategory={() => onOpenStore(storeId, 'categories')}
           onReorder={() => show('replenish')} />
       )}
-      {tab === 'categories' && storeId && <CategoriesTree key={storeId} storeId={storeId} days={days} onEdit={() => onOpenStore(storeId, 'categories')} />}
-      {tab === 'replenish' && storeId && <ReplenishTab key={storeId} storeId={storeId} days={days} />}
+      {tab === 'categories' && storeId && (
+        <CategoriesTree key={storeId} storeId={storeId} days={days} onEdit={() => onOpenStore(storeId, 'categories')}
+          onAssign={() => show('products', '', UNCATEGORIZED)} />
+      )}
+      {tab === 'replenish' && storeId && (
+        <ReplenishTab key={storeId} storeId={storeId} days={days} onOpenProducts={id => onOpenStore(storeId, 'products', id)} />
+      )}
 
       <p className="text-xs text-slate-400">
         Estimates from your own store data. Refunds made in your payment provider are not seen. Returns and per-product agent conversion are not recorded.

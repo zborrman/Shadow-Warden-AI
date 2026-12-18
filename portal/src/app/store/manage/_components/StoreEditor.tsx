@@ -42,8 +42,11 @@ const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.El
   ] },
 ]
 
-export function StoreEditor({ store, onBack, initialTab = 'products' }: { store: Store; onBack: () => void; initialTab?: TabId }) {
+export function StoreEditor({ store, onBack, initialTab = 'products', initialProduct = '' }: {
+  store: Store; onBack: () => void; initialTab?: TabId; initialProduct?: string
+}) {
   const [tab, setTab] = useState<TabId>(initialTab)
+  const [openProduct, setOpenProduct] = useState(initialProduct)  // a product a link asked to open, once
   const { t } = useUi()
   const title = GROUPS.flatMap(g => g.items).find(i => i.id === tab)?.label
 
@@ -68,8 +71,8 @@ export function StoreEditor({ store, onBack, initialTab = 'products' }: { store:
         <SectionNav label="Store sections" groups={GROUPS} current={tab} onSelect={setTab} />
         <div className="min-w-0 flex-1 space-y-4">
           <h2 className="text-lg font-semibold text-slate-100">{title && t(title)}</h2>
-          {tab === 'products'   && <ProductsTab store={store} />}
-          {tab === 'productivity' && <ShopProductivityView lockedStoreId={store.id} onOpenStore={(_, target) => setTab(target)} />}
+          {tab === 'products'   && <ProductsTab store={store} openProductId={openProduct} onOpened={() => setOpenProduct('')} />}
+          {tab === 'productivity' && <ShopProductivityView lockedStoreId={store.id} onOpenStore={(_, target, product) => { setOpenProduct(product ?? ''); setTab(target) }} />}
           {tab === 'orders'     && <OrdersTab store={store} />}
           {tab === 'customers'  && <CustomersTab store={store} />}
           {tab === 'payments'   && <PaymentsTab store={store} />}

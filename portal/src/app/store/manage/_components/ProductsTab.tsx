@@ -20,12 +20,19 @@ import { AgenticDrawer, ReadinessBadge } from './AgenticDrawer'
 
 const ACCEPT = 'image/jpeg,image/png,image/webp'
 
-export function ProductsTab({ store }: { store: Store }) {
+export function ProductsTab({ store, openProductId = '', onOpened }: { store: Store; openProductId?: string; onOpened?: () => void }) {
   const { t } = useUi()
   const products = useQuery({ queryKey: ['m2m-products', store.id], queryFn: () => storeApi.products(store.id) })
   const [editing, setEditing] = useState<StoreProduct | 'new' | null>(null)
   const [labels, setLabels] = useState(false)
   const [profileFor, setProfileFor] = useState<StoreProduct | null>(null)
+  // A link from Shop Productivity names a product: open it once the list is here.
+  useEffect(() => {
+    if (!openProductId || !products.data) return
+    const wanted = products.data.find(p => p.id === openProductId)
+    if (wanted) setEditing(wanted)
+    onOpened?.()
+  }, [openProductId, products.data, onOpened])
 
   if (editing) {
     const current = editing === 'new' ? null

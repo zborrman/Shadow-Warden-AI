@@ -1,7 +1,8 @@
 'use client'
+import { useRef, useState } from 'react'
 import clsx from 'clsx'
 import { errorMessage } from '@/lib/storeApi'
-import type { ProductRow } from '@/lib/productivityApi'
+import type { ProductRow, ScoreBreakdown } from '@/lib/productivityApi'
 
 export const card = 'rounded-xl border border-white/10 bg-dark-800'
 export const quiet = 'rounded-lg border border-white/10 px-3 py-1.5 text-xs font-medium text-slate-300 ' +
@@ -39,9 +40,9 @@ export function Meter({ pct, label }: { pct: number | null; label: string }) {
   )
 }
 
-export function Cover({ row }: { row: ProductRow }) {
+export function Cover({ row, windowDays }: { row: ProductRow; windowDays: number }) {
   const days = row.days_of_inventory
-  if (days === null) return <span className="text-slate-400">No sales</span>
+  if (days === null) return <span className="whitespace-nowrap text-slate-400">No sales ({windowDays}d)</span>
   return (
     <span className={clsx('whitespace-nowrap rounded-full border px-2 py-0.5 text-xs tabular-nums',
       days <= row.supplier_lead_time_days ? 'border-amber-400/40 bg-amber-400/10 text-amber-300' : 'border-white/10 text-slate-300')}>
@@ -56,6 +57,61 @@ export function Ring({ score }: { score: number }) {
           style={{ background: `conic-gradient(#6366f1 ${score * 3.6}deg, rgba(127,127,127,0.25) 0deg)` }}
           role="img" aria-label={`AI readiness ${score} of 100`}>
       <span className="flex h-7 w-7 items-center justify-center rounded-full bg-dark-800 text-[11px] tabular-nums text-slate-200">{score}</span>
+    </span>
+  )
+}
+
+/** A product with no SKU: a muted amber pill that opens the product. */
+export function NoSku({ onOpen }: { onOpen: () => void }) {
+  return (
+    <button type="button" onClick={onOpen} aria-label="No SKU: open the product to add one"
+            className="rounded-full border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-amber-400/20">
+      No SKU
+    </button>
+  )
+}
+
+// English catalog rule: the title should be English. A letter outside Latin script is the tell;
+// symbols and punctuation (arrows, currency, trademark signs) are not.
+const LETTER = new RegExp('\\p{L}', 'u')
+const LATIN = new RegExp('\\p{Script=Latin}', 'u')
+export const notEnglish = (title: string) => Array.from(title).some(ch => LETTER.test(ch) && !LATIN.test(ch))
+
+/** The score's four parts, in a popover that opens on click and does not scroll away with a table. */
+export function ScorePop({ score, parts }: { score: number; parts: ScoreBreakdown }) {
+  const [at, setAt] = useState<{ top: number; left: number } | null>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const rows: [string, number, number][] = [
+    ['Sell-through (velocity)', parts.velocity_pts, 40], ['AI readiness', parts.ai_readiness_pts, 30],
+    ['Stock health', parts.stock_health_pts, 20], ['Quality', parts.quality_pts, 10],
+  ]
+  const open = () => {
+    const r = button.current?.getBoundingClientRect()
+    const h = 190  // the panel's height, close enough to decide whether it fits below
+    if (r) setAt({ top: r.bottom + 6 + h > window.innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - 300)) })
+  }
+  return (
+    <span onKeyDown={e => { if (e.key === 'Escape') { setAt(null); button.current?.focus() } }}>
+      <button ref={button} type="button" aria-expanded={at !== null} aria-haspopup="dialog"
+              aria-label={`Score ${score} of 100: show how it is made up`}
+              className="tabular-nums underline decoration-dotted underline-offset-4"
+              onClick={() => (at ? setAt(null) : open())} onBlur={e => { if (!e.currentTarget.parentElement?.contains(e.relatedTarget)) setAt(null) }}>
+        {score}
+      </button>
+      {at && (
+        <div role="dialog" aria-label="Score breakdown" style={{ top: at.top, left: at.left }}
+             className="fixed z-50 w-72 rounded-lg border border-white/15 bg-dark-800 p-3 text-xs text-slate-300 shadow-xl">
+          <dl className="space-y-1">
+            {rows.map(([label, pts, max]) => (
+              <div key={label} className="flex justify-between gap-3"><dt>{label}</dt><dd className="tabular-nums">{pts} / {max}</dd></div>
+            ))}
+            <div className="flex justify-between gap-3 border-t border-white/10 pt-1 font-semibold text-slate-100">
+              <dt>Total</dt><dd className="tabular-nums">{parts.total_score} / 100</dd>
+            </div>
+          </dl>
+          {!parts.returns_tracked && <p className="mt-2 text-slate-400">Quality: 10/10 default (returns not tracked yet)</p>}
+        </div>
+      )}
     </span>
   )
 }
