@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from warden.db.ddl_registry import register
 from warden.observability import Reason, record_failopen
 
-from . import ai_feeds, fulfillment_3pl, native_checkout, slack_connect, telemetry
+from . import ai_feeds, fulfillment_3pl, native_checkout, sales_telemetry, slack_connect, telemetry
 from . import connected_sites as csites
 from .inventory import _conn, _db_lock
 from .scoped_keys_and_billing import count_activity
@@ -91,7 +91,7 @@ _DDL = """
 register("m2m_store", "sales_agent", _DDL)
 
 PURGE_SQL = {"agent_events": "DELETE FROM m2m_agent_events WHERE tenant_id=?"}
-EVENT_KINDS = ("session", "search", "handoff", "native_quote", "mcp")
+EVENT_KINDS = ("session", "search", "handoff", "native_quote", "mcp", "mcp_error")
 EVENT_KEEP_SECONDS = 48 * 3600
 
 
@@ -545,7 +545,16 @@ def record_event(store: dict[str, Any], kind: str, session_id: str = "") -> None
             con.execute("INSERT INTO m2m_agent_events(store_id, tenant_id, kind, session, ts)"
                         " VALUES(?,?,?,?,?)",
                         (store["id"], store["tenant_id"], kind, _digest(store["id"], session_id.lower()), now))
-            count_activity(con, store["tenant_id"], kind)
+            try:  # a failing hourly counter must not drop the event row or the plan count
+                con.execute("SAVEPOINT hourly_count")
+                sales_telemetry.bump(con, store, kind, now)
+                con.execute("RELEASE hourly_count")
+            except Exception:
+                con.execute("ROLLBACK TO hourly_count")
+                con.execute("RELEASE hourly_count")
+                record_failopen("sales_agent", Reason.BACKEND_ERROR, RuntimeError("hourly"))
+            if kind != "mcp_error":  # not a plan meter
+                count_activity(con, store["tenant_id"], kind)
             if now % 50 == 0:
                 con.execute("DELETE FROM m2m_agent_events WHERE ts < ?", (now - EVENT_KEEP_SECONDS,))
     except Exception:  # counters are telemetry: they never stop an answer
@@ -626,11 +635,16 @@ def _spec_answer(message: str, item: SalesCatalogItem) -> str | None:
 def respond(
     store: dict[str, Any], message: str, session_id: str, *, currency: str | None = None,
     max_price: float | None = None, hmac_secret: bytes | None = None, source_id: str | None = None,
+    preview: bool = False,
 ) -> dict[str, Any]:
-    """One buyer turn. Closed world: every sentence is built from retrieved catalog rows."""
+    """One buyer turn. Closed world: every sentence is built from retrieved catalog rows.
+
+    ``preview`` is the owner's own test: same answers, nothing counted or reported.
+    """
     clean, injected = sanitize_buyer_query(message)
-    telemetry.agent_action(store.get("slug"), "embed_widget" if source_id else "storefront_chat", "chat_turn")
-    if injected:
+    if not preview:
+        telemetry.agent_action(store.get("slug"), "embed_widget" if source_id else "storefront_chat", "chat_turn")
+    if injected and not preview:
         telemetry.security_event(store.get("slug"), "prompt_injection")
     base: dict[str, Any] = {"session_id": session_id, "recommended_items": [], "comparison": None,
                             "checkout_plan": None}
@@ -644,7 +658,10 @@ def respond(
         return base | {"reply_text": "This store has no products I can recommend right now."}
     hits = hybrid_search_catalog(items, CatalogSearchFilter(
         query=clean, max_price=max_price, currency=currency, limit=5))
-    record_event(store, "search", session_id)
+    if not preview:
+        record_event(store, "search", session_id)
+        if not source_id:
+            sales_telemetry.note_search(store, set(_tokenize(clean)) - _STOP, bool(hits))
     if not hits:
         return base | {"reply_text": "I could not find a product that matches that in this store's "
                                      "listed catalog. Try different words, or ask about a product by name."}
@@ -679,10 +696,11 @@ def respond(
                 store_id=store["id"], session_id=session_id, hmac_secret=secret,
                 native_checkout_enabled=native_checkout_enabled(),
                 hosted_checkout=native_checkout.enabled(store["id"]))
-            if plan.action_type == "NATIVE_CHECKOUT_RESERVATION":
+            if plan.action_type == "NATIVE_CHECKOUT_RESERVATION" and not preview:
                 hold_stock(store["slug"], session_id, plan)
             out["checkout_plan"] = plan.model_dump()
-            note_plan(store, plan, session_id)
+            if not preview:
+                note_plan(store, plan, session_id)
             reply.append("I prepared this for the first match. The price comes from the seller's data; "
                          + ("you can pay on the seller's secure checkout page."
                             if plan.action_type == "NATIVE_CHECKOUT" else "nothing is bought here."))
@@ -868,6 +886,9 @@ def handle_mcp(store: dict[str, Any], body: Any, *, channel: str = "mcp_jsonrpc"
         if isinstance(parsed, _McpSearch):
             telemetry.agent_action(store.get("slug"), channel, "search_catalog")
             hits = hybrid_search_catalog(load_catalog(store), CatalogSearchFilter(**parsed.model_dump()))
+            clean, injected = sanitize_buyer_query(parsed.query)
+            if not injected:
+                sales_telemetry.note_search(store, set(_tokenize(clean)) - _STOP, bool(hits))
             result = _tool_result({"results": [h.model_dump() for h in hits]})
         elif isinstance(parsed, _McpCompare):
             telemetry.agent_action(store.get("slug"), channel, "compare_products")
@@ -893,4 +914,6 @@ def handle_mcp(store: dict[str, Any], body: Any, *, channel: str = "mcp_jsonrpc"
         result = _tool_result({"error": "Cart links are not available right now."}, error=True)
     except ValueError as exc:
         result = _tool_result({"error": ai_feeds.plain(str(exc), 200)}, error=True)
+    if result["isError"]:
+        record_event(store, "mcp_error")
     return {"jsonrpc": "2.0", "id": rid, "result": result}

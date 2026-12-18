@@ -34,6 +34,8 @@ from . import (
     fulfillment_3pl,
     native_checkout,
     sales_agent,
+    sales_telemetry,
+    sales_workbench,
     shop_productivity,
     slack_connect,
     variants,
@@ -93,6 +95,8 @@ def export_tenant(tenant_id: str) -> dict[str, Any]:
         | ai_feeds.export_store(sid, tenant_id)
         | native_checkout.export_store(sid, tenant_id) | variants.export_store(sid, tenant_id)
         | sales_agent.export_store(sid, tenant_id)
+        | sales_telemetry.export_store(sid, tenant_id)
+        | sales_workbench.export_store(sid, tenant_id)
         | attribution.export_store(sid, tenant_id)
         | fulfillment_3pl.export_store(sid, tenant_id)
         | shop_productivity.export_store(sid, tenant_id)
@@ -132,6 +136,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
 
         for kind, sql in (_BY_TENANT | tm.PURGE_SQL | agentic.PURGE_SQL | csites.PURGE_SQL | ai_feeds.PURGE_SQL
                      | sales_agent.PURGE_SQL | attribution.PURGE_SQL
+                     | sales_telemetry.PURGE_SQL | sales_workbench.PURGE_SQL
                      | doc_reg.PURGE_SQL | scoped.PURGE_SQL
                      | slack_connect.PURGE_SQL | native_checkout.PURGE_SQL | variants.PURGE_SQL
                      | fulfillment_3pl.PURGE_SQL | shop_productivity.PURGE_SQL).items():
