@@ -367,6 +367,7 @@ SecurityEvent = Literal[
     "apikey.created", "apikey.rolled", "apikey.revoked",
     "slack.workspace_connected", "slack.workspace_disconnected", "slack.deal_room_approved",
     "store.payment_config_updated", "store.payment_config_removed",
+    "store.sales_agent_config_updated",
 ]
 _EVENTS = frozenset(get_args(SecurityEvent))
 AUDIT_KEEP = 200

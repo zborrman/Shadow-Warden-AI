@@ -35,7 +35,7 @@ from .scoped_keys_and_billing import count_activity
 MAX_AGE_SECONDS = 7 * 86400
 FUTURE_SKEW_SECONDS = 300
 SEEN_KEEP_SECONDS = 8 * 86400
-BUCKET_KEEP_SECONDS = 48 * 3600
+BUCKET_KEEP_SECONDS = 31 * 24 * 3600
 MAX_ORDER_TOTAL = Decimal("10000000")
 
 _DDL = """
@@ -178,9 +178,10 @@ def record(store: dict[str, Any], *, token: str, session_id: str, external_id: s
     return {"recorded": True, "already_recorded": False}
 
 
-def summary(store_id: str, tenant_id: str, source_id: str | None = None) -> dict[str, Any]:
-    """Aggregate counters for the last 24 hours (optionally one source)."""
-    since = (int(time.time()) - 24 * 3600) // 3600
+def summary(store_id: str, tenant_id: str, source_id: str | None = None,
+            hours: int = 24) -> dict[str, Any]:
+    """Aggregate counters for the last ``hours`` (optionally one source)."""
+    since = (int(time.time()) - hours * 3600) // 3600
     sql = ("SELECT currency, SUM(conversions) AS n, SUM(amount_minor) AS minor FROM m2m_attribution"
            " WHERE tenant_id=? AND store_id=? AND hour>=?")
     args: list[Any] = [tenant_id, store_id, since]

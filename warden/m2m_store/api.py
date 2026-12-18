@@ -68,6 +68,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from warden.admin_guard import require_admin_key
+from warden.auth import account_security
 from warden.auth_guard import AuthResult, require_api_key
 from warden.limiter import limiter as _limiter
 from warden.m2m_store import agentic_profile as agentic
@@ -79,6 +80,7 @@ from warden.m2m_store import (
     native_checkout,
     plans,
     sales_agent,
+    sales_workbench,
     slack_optin,
     store_quota,
     telemetry,
@@ -1934,7 +1936,8 @@ async def _attribution_confirm(request: Request, slug: str, store: dict[str, Any
 
 
 @router.get("/stores/{store_id}/agent-sales/summary", response_model=dict)
-async def agent_sales_summary(store_id: str, request: Request, auth: AuthResult = OwnerDep):
+async def agent_sales_summary(store_id: str, request: Request, auth: AuthResult = OwnerDep,
+                              window: Literal["24h", "7d", "30d"] | None = Query(None)):
     # Order counts follow the order list's scope: a read-only catalog key does not get them.
     scopes = getattr(request.state, "key_scopes", None)  # None: a portal session or gateway key
     orders = scopes is None or "store:write" in scopes
@@ -1948,8 +1951,95 @@ async def agent_sales_summary(store_id: str, request: Request, auth: AuthResult 
         series = [{"hour_start_unix": h * 3600,
                    **{k: events.get(h, {}).get(k, 0) for k in ("search", "handoff", "native_quote", "mcp")},
                    "conversions": conversions.get(h, 0)} for h in range(last - 24, last + 1)]
-        return (sales_agent.summary(store_id, tenant) | attribution.summary(store_id, tenant)
-                | (orq.live_counts(store_id, tenant) if orders else {}) | {"hourly": series})
+        out = (sales_agent.summary(store_id, tenant) | attribution.summary(store_id, tenant)
+               | (orq.live_counts(store_id, tenant) if orders else {}) | {"hourly": series})
+        if window:  # the Sales Agent workbench: readiness, funnel, attribution and demand gaps
+            workbench = sales_workbench.window_figures(store_id, tenant, window)
+            if not orders:  # a read-only catalog key gets no order figures
+                for key in ("native_checkout_sessions", "paid_agent_orders", "paid_agent_volume_minor"):
+                    workbench["funnel"].pop(key)
+            out["workbench"] = workbench
+        return out
+    with _store_errors():
+        return await asyncio.to_thread(_go)
+
+
+# ── Sales Agent workbench: a signed-in owner or admin only, never an API key ─
+
+def _agent_owner(user: Any, *, write: bool = False) -> str:
+    if write and user.role not in _WRITER_ROLES:
+        raise HTTPException(status_code=403, detail="The sales agent settings need an owner or admin")
+    return user.tenant_id
+
+
+@router.get("/stores/{store_id}/sales-agent/config", response_model=dict)
+async def get_sales_agent_config(store_id: str, user: Any = Depends(require_portal_session)):
+    with _store_errors():
+        return await asyncio.to_thread(sales_workbench.get_config, store_id, _agent_owner(user))
+
+
+@router.put("/stores/{store_id}/sales-agent/config", response_model=dict)
+async def put_sales_agent_config(store_id: str, body: sales_workbench.SalesAgentConfig, request: Request,
+                                 user: Any = Depends(require_portal_session)):
+    from warden.client_ip import get_client_ip
+
+    tenant = _agent_owner(user, write=True)
+
+    def _go() -> dict[str, Any]:
+        sf.get_store(store_id, tenant)  # 404 before anything is counted
+        store_quota.enforce("agent_config", tenant, store_id, ((60, 20),))
+        out = sales_workbench.put_config(store_id, tenant, body)
+        account_security.record_event(tenant, user.user_id, "store.sales_agent_config_updated",
+                                      account_security.Client(
+            device_label=account_security.device_label(request.headers.get("User-Agent", "")),
+            masked_ip=account_security.mask_ip(get_client_ip(request))))
+        return out
+    with _store_errors():
+        return await asyncio.to_thread(_go)
+
+
+@router.post("/stores/{store_id}/sales-agent/mcp-probe", response_model=dict)
+async def sales_agent_mcp_probe(store_id: str, user: Any = Depends(require_portal_session)):
+    tenant = _agent_owner(user, write=True)
+
+    def _go() -> dict[str, Any]:
+        sf.get_store(store_id, tenant)
+        store_quota.enforce("agent_probe", tenant, store_id, ((60, 20),))
+        return sales_workbench.mcp_probe(store_id, tenant)
+    with _store_errors():
+        return await asyncio.to_thread(_go)
+
+
+@router.post("/stores/{store_id}/sales-agent/attribution-dry-run", response_model=dict)
+async def sales_agent_attribution_dry_run(store_id: str, payload: dict[str, Any],
+                                          user: Any = Depends(require_portal_session)):
+    """Check a sample confirm body against the live schema. The signature is not checked and nothing
+    is counted, so a real handoff token is not used up."""
+    tenant = _agent_owner(user, write=True)
+
+    def _go() -> dict[str, Any]:
+        sf.get_store(store_id, tenant)
+        store_quota.enforce("agent_dry_run", tenant, store_id, ((60, 20),))
+        try:
+            AttributionIn.model_validate(payload)
+        except ValueError as exc:  # field and reason only, never the value sent
+            errors = [{"field": ".".join(str(x) for x in e["loc"]), "problem": e["msg"]}
+                      for e in getattr(exc, "errors", list)()]
+            return {"valid": False, "errors": errors[:20], "signature_checked": False}
+        return {"valid": True, "errors": [], "signature_checked": False}
+    with _store_errors():
+        return await asyncio.to_thread(_go)
+
+
+@router.post("/stores/{store_id}/sales-agent/sandbox-turn", response_model=dict)
+async def sales_agent_sandbox_turn(store_id: str, body: sales_workbench.SandboxIn,
+                                   user: Any = Depends(require_portal_session)):
+    tenant = _agent_owner(user, write=True)
+
+    def _go() -> dict[str, Any]:
+        sf.get_store(store_id, tenant)
+        store_quota.enforce("agent_sandbox", tenant, store_id, ((60, 30),))
+        return sales_workbench.sandbox_turn(store_id, tenant, body)
     with _store_errors():
         return await asyncio.to_thread(_go)
 

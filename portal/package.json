@@ -9,9 +9,9 @@
     "lint": "next lint"
   },
   "dependencies": {
-    "@ai-sdk/react": "^4.0.200",
-    "@hookform/resolvers": "^7.0.13",
-    "@sentry/nextjs": "^11.26.0",
+    "@ai-sdk/react": "^4.0.201",
+    "@hookform/resolvers": "^7.0.16",
+    "@sentry/nextjs": "^11.27.0",
     "@tanstack/react-query": "^5.108.7",
     "ai": "^7.0.181",
     "axios": "^1.22.0",

@@ -389,6 +389,16 @@ export const storeApi = {
   setAiFeeds: (storeId: string, enabled: boolean) =>
     send<AiFeedsStatus>('put', `/stores/${storeId}/ai-feeds`, { ai_feeds_enabled: enabled }),
   agentSalesSummary: (storeId: string) => get<AgentSalesSummary>(`/stores/${storeId}/agent-sales/summary`),
+  agentWorkbench: (storeId: string, window: AgentWindow) =>
+    get<AgentSalesSummary & { workbench: AgentWorkbench }>(`/stores/${storeId}/agent-sales/summary?window=${window}`),
+  salesAgentConfig: (storeId: string) => get<SalesAgentConfig>(`/stores/${storeId}/sales-agent/config`),
+  saveSalesAgentConfig: (storeId: string, body: SalesAgentConfig) =>
+    send<SalesAgentConfig>('put', `/stores/${storeId}/sales-agent/config`, body),
+  salesAgentProbe: (storeId: string) => send<McpProbe>('post', `/stores/${storeId}/sales-agent/mcp-probe`, {}),
+  salesAgentDryRun: (storeId: string, body: unknown) =>
+    send<AttributionDryRun>('post', `/stores/${storeId}/sales-agent/attribution-dry-run`, body),
+  salesAgentSandbox: (storeId: string, body: { message: string; simulated_country: string }) =>
+    send<SandboxTurn>('post', `/stores/${storeId}/sales-agent/sandbox-turn`, body),
   agentChat: (slug: string, body: AgentChatInput) =>
     send<AgentChatReply>('post', `/storefront/${slug}/agent/chat`, body),
   connectedSites: (storeId: string) => get<ConnectedSite[]>(`/stores/${storeId}/connected-sites`),
@@ -495,6 +505,73 @@ export interface AgentSalesSummary {
   attributed_orders_24h: number
   attributed_revenue_by_currency: Record<string, string>
   reported_by_client: boolean
+}
+
+/** Sales Agent 2.0 workbench (mirrors warden/m2m_store/sales_workbench.py). */
+export type AgentWindow = '24h' | '7d' | '30d'
+
+export interface AgentReadiness {
+  visible_to_buyers: boolean
+  public_ai_feeds_enabled: boolean
+  is_publicly_live: boolean
+  checkout_mode: 'QUOTE_ONLY' | 'NATIVE_CHECKOUT' | 'HYBRID'
+  active_mcp_tools: string[]
+  ai_ready_skus: number
+  total_skus: number
+  ready_score: number
+  has_shipping_zone: boolean
+  has_active_warehouse: boolean
+  connected_verified_sites: number
+}
+
+export interface DemandSku { product_id: string; sku: string; title: string; hit_count: number; ai_score?: number }
+
+export interface AgentWorkbench {
+  window: AgentWindow
+  counted_since_unix: number | null
+  readiness: AgentReadiness
+  funnel: {
+    searches: number
+    mcp_calls: number
+    mcp_error_calls: number
+    handoff_links: number
+    native_quotes: number
+    native_checkout_sessions?: number
+    paid_agent_orders?: number
+    paid_agent_volume_minor?: Record<string, number>
+  }
+  attribution: { confirmed_conversions: number; attributed_volume_by_currency: Record<string, string> }
+  demand_gaps: { zero_result_searches: number; low_ai_score_skus: DemandSku[]; out_of_stock_skus: DemandSku[] }
+}
+
+export interface SalesAgentConfig { agent_display_name: string; welcome_message: string; starter_prompts: string[] }
+
+export interface McpProbe {
+  public_endpoint_expected: number
+  is_live: boolean
+  protocol_version: string
+  tools: string[]
+  blocking_reasons: string[]
+  in_process_latency_ms: number
+}
+
+export interface AttributionDryRun { valid: boolean; errors: { field: string; problem: string }[]; signature_checked: boolean }
+
+export interface SandboxTurn {
+  reply: string
+  checkout_plan: AgentChatReply['checkout_plan']
+  recommended_items: AgentHit[]
+  trace: {
+    simulated_country: string
+    checkout_mode: string
+    draft_preview: boolean
+    tools_invoked: string[]
+    products: { product_id: string; title: string; ai_score: number; disposition: string }[]
+    delivery: { shipping_zone: boolean; warehouse: Record<string, unknown> | null }
+    checkout_action: string
+    unlisted_fact_refused: boolean
+    latency_ms: number
+  }
 }
 
 export interface AgentChatInput { session_id: string; message: string; currency?: string; max_price?: number }
