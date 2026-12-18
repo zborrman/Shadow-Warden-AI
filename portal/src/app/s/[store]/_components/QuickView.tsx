@@ -63,7 +63,6 @@ export function QuickView({ product, onClose }: { product: FeedProduct; onClose:
   const name = nameOf(product)
   const img = product.images[0]
   const room = Math.max(0, Math.min(product.available, MAX_QTY) - cart.qtyOf(product.id))
-  const quote = store.checkout_mode === 'QUOTE_ONLY'
 
   useEffect(() => {
     ref.current?.focus({ preventScroll: true })
@@ -119,7 +118,7 @@ export function QuickView({ product, onClose }: { product: FeedProduct; onClose:
                              transition-[filter,transform] hover:brightness-110 active:scale-[.97]
                              disabled:cursor-not-allowed disabled:opacity-40">
             {added ? <Check className="h-4 w-4" aria-hidden /> : <Plus className="h-4 w-4" aria-hidden />}
-            {added ? t.addedToCart : quote ? CARD_COPY.requestQuote : CARD_COPY.addToCart}
+            {added ? t.addedToCart : t.addToCart}
           </button>
           <Link href={`${base}/p/${product.id}/`} className="text-sm text-brand-300 hover:underline">{CARD_COPY.openFullPage}</Link>
         </div>

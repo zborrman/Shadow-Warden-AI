@@ -23,7 +23,6 @@ export function ProductView({ product }: { product: FeedProduct }) {
   const room = Math.max(0, Math.min(product.available, MAX_QTY) - inCart)
   const img = product.images[shown]
   const trail = categoryTrail(store.categories, product.category_id)
-  const quote = store.checkout_mode === 'QUOTE_ONLY'
   const [variant, setVariant] = useState(product.variant_cards?.[0]?.id ?? '')
 
   return (
@@ -107,7 +106,7 @@ export function ProductView({ product }: { product: FeedProduct }) {
                                text-dark-950 transition-[filter,transform] hover:brightness-110
                                active:scale-[.97] disabled:cursor-not-allowed disabled:opacity-40">
               {added ? <Check className="h-4 w-4" aria-hidden /> : <Plus className="h-4 w-4" aria-hidden />}
-              {added ? t.addedToCart : quote ? CARD_COPY.requestQuote : t.addToCart}
+              {added ? t.addedToCart : t.addToCart}
             </button>
             <span className="text-xs text-brand-300" aria-live="polite">
               {inCart > 0 ? fmt(t.inCart, { n: inCart }) : ''}

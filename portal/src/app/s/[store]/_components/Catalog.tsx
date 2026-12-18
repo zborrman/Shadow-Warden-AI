@@ -43,7 +43,6 @@ export function ProductCard({ product, onQuickView, open }: {
   const img = product.images[0]
   const inCart = cart.qtyOf(product.id)
   const soldOut = product.available <= 0
-  const quote = store.checkout_mode === 'QUOTE_ONLY'
   const price = priceOf(product)
   const low = lowestVariant(product.variant_cards, price?.currency ?? '')
   const options = product.variant_cards?.length ?? 0
@@ -103,7 +102,7 @@ export function ProductCard({ product, onQuickView, open }: {
                 className="flex h-8 items-center gap-1 whitespace-nowrap rounded-lg bg-brand-500 px-3 text-xs font-bold
                            text-dark-950 transition-[filter,transform] hover:brightness-110 active:scale-[.97]
                            disabled:cursor-not-allowed disabled:opacity-40">
-          <Plus className="h-3.5 w-3.5" aria-hidden />{quote ? CARD_COPY.requestQuote : t.addToCart}
+          <Plus className="h-3.5 w-3.5" aria-hidden />{t.addToCart}
         </button>
       </div>
     </li>
