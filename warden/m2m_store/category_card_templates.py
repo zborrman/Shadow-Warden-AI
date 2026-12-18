@@ -256,13 +256,14 @@ def resolve_archetype(categories: list[dict[str, Any]], category_id: str) -> dic
 
 # ── Grounding ────────────────────────────────────────────────────────────────
 
-# What the seller must back with their own text before it is shown to a buyer.
-_NEEDS_BACKING = re.compile(
-    r"(\d[\d.,]*\s?(%|x\b|×|years?|yrs?|months?|hours?|hrs?|k?m\b|dB|W\b|lumens?|bar\b|psi))"
-    r"|military|medical[- ]grade|clinically|certified|approved|guarantee|warranty|award|patented|"
-    r"\b(iso|fda|ce|ul|rohs|reach|ip)\s?-?\d*\b|#\s?1\b|best[- ]selling|number one|world'?s",
+# Words that claim a standard, an award or a superlative. Each one a highlight uses must also
+# appear in the seller's own facts; every number in a highlight must too (a unit is not required).
+_CERT = re.compile(
+    r"military|medical[- ]grade|clinically|certified|approved|guarantee[sd]?|warranty|award|patented|"
+    r"\b(?:iso|fda|ce|ul|rohs|reach|ip)\s?-?\d*\b|#\s?1\b|best[- ]selling|number one|world'?s",
     re.I)
 _NUMBER = re.compile(r"\d[\d.,]*")
+_NUMBER_UNIT = re.compile(r"\d[\d.,]*\s?(?:%|[A-Za-z]{1,4}\b)?")
 # Only the seller commits these; a draft that names one has it dropped.
 FORBIDDEN_KEYS = frozenset({"hs_code", "gtin", "price", "price_minor", "cogs", "cogs_minor", "compare_at_price",
                             "compare_at_minor", "ean", "upc", "barcode"})
@@ -277,18 +278,34 @@ def _numbers(text: str) -> set[str]:
 
 
 def claim_needs_backing(text: str) -> bool:
-    return bool(_NEEDS_BACKING.search(text or ""))
+    return bool(_NUMBER.search(text or "") or _CERT.search(text or ""))
+
+
+def _cert_words(text: str) -> set[str]:
+    return {re.sub(r"[\s-]+", "", m.group(0)).casefold() for m in _CERT.finditer(text or "")}
 
 
 def highlight_is_backed(highlight: str, facts_text: str) -> bool:
-    """A claim with a number or certification word is backed when its numbers occur in the facts."""
-    if not claim_needs_backing(highlight):
-        return True
-    wanted = _numbers(highlight)
-    if not wanted:  # a certification word with no number: backed only if the facts say the same word
-        hit = _NEEDS_BACKING.search(highlight)
-        return bool(hit) and _norm(hit.group(0)) in _norm(facts_text)
-    return wanted <= _numbers(facts_text)
+    """A claim is backed when every number and every certification word in it is in the facts."""
+    return _numbers(highlight) <= _numbers(facts_text) and _cert_words(highlight) <= _cert_words(facts_text)
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[^\W_]{3,}", str(text or "").casefold()))
+
+
+def _value_text(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        return " ".join(map(str, value))
+    return "" if isinstance(value, bool) else str(value)
+
+
+def _value_supported(value: Any, excerpt: str) -> bool:
+    """The excerpt must say what the value says: its numbers and its words are in it."""
+    text = _value_text(value)
+    if isinstance(value, bool) or not text.strip():
+        return bool(excerpt)  # a yes/no has nothing to compare; the excerpt itself is the evidence
+    return _numbers(text) <= _numbers(excerpt) and _words(text) <= _words(excerpt)
 
 
 def screen_draft(draft: AiProductDraft, source_text: str) -> AiProductDraft:
@@ -306,22 +323,19 @@ def screen_draft(draft: AiProductDraft, source_text: str) -> AiProductDraft:
             kept[item.key] = ExtractedFieldValue(key=item.key, evidence_status="MISSING_NEEDS_FACT")
             continue
         excerpt = (item.source_excerpt or "").strip()
-        if item.evidence_status == "SOURCE_VERIFIED":
-            if not excerpt or _norm(excerpt) not in source:
-                # Claimed from the text, but the text does not say it: the seller must supply it.
-                if claim_needs_backing(str(item.value)):
-                    rejected.append(str(item.value)[:200])
-                kept[item.key] = ExtractedFieldValue(key=item.key, evidence_status="MISSING_NEEDS_FACT")
-                continue
-        elif item.evidence_status == "MERCHANT_CONFIRMED":
-            excerpt = ""
+        # The model chooses the status, so it proves nothing: a value counts only when an excerpt
+        # that really occurs in the pasted text says it. Seller confirmation happens when the
+        # seller saves, never in a draft.
+        if not excerpt or _norm(excerpt) not in source or not _value_supported(item.value, excerpt):
+            if claim_needs_backing(_value_text(item.value)):
+                rejected.append(_value_text(item.value)[:200])
+            kept[item.key] = ExtractedFieldValue(key=item.key, evidence_status="MISSING_NEEDS_FACT")
+            continue
         kept[item.key] = ExtractedFieldValue(
-            key=item.key, value=item.value, evidence_status=item.evidence_status,
-            source_excerpt=excerpt[:MAX_EXCERPT] or None)
+            key=item.key, value=item.value, evidence_status="SOURCE_VERIFIED", source_excerpt=excerpt[:MAX_EXCERPT])
     fields = [kept.get(f.key) or ExtractedFieldValue(key=f.key, evidence_status="MISSING_NEEDS_FACT")
               for f in template.fields]
-    facts = source_text + " " + " ".join(
-        str(f.value) for f in fields if f.evidence_status == "MERCHANT_CONFIRMED" and f.value not in (None, ""))
+    facts = source_text  # a claim is backed only by what the seller wrote
     highlights: list[str] = []
     for h in draft.highlights:
         text = str(h).strip()
@@ -334,7 +348,10 @@ def screen_draft(draft: AiProductDraft, source_text: str) -> AiProductDraft:
     title = draft.english_title
     if claim_needs_backing(title) and not highlight_is_backed(title, facts):
         rejected.append(title[:200])
-        title = re.sub(r"\s+", " ", _NEEDS_BACKING.sub("", title)).strip(" -–,") or "Untitled product"
+        known_numbers, known_words = _numbers(facts), _cert_words(facts)
+        title = _CERT.sub(lambda m: m.group(0) if _cert_words(m.group(0)) <= known_words else "", title)
+        title = _NUMBER_UNIT.sub(lambda m: m.group(0) if _numbers(m.group(0)) <= known_numbers else "", title)
+        title = re.sub(r"\s+", " ", title).strip(" -–,")
         if len(title) < 5:
             title = "Untitled product"
     subtitle = draft.english_subtitle
@@ -389,11 +406,17 @@ def three_pl_warnings(archetype: str) -> list[dict[str, str]]:
     return out
 
 
+_OK = ("SOURCE_VERIFIED", "MERCHANT_CONFIRMED")
+
+
 def verified_highlights(highlights: list[str], specs: dict[str, Any], evidence: dict[str, Any]) -> list[str]:
-    """What a buyer sees: stored highlights whose numbers the seller's own facts also carry."""
-    facts = " ".join(str(v) for k, v in specs.items()
-                     if (evidence.get(k) or {}).get("evidence_status") in ("SOURCE_VERIFIED", "MERCHANT_CONFIRMED"))
-    facts += " " + " ".join(str((e or {}).get("source_excerpt") or "") for e in evidence.values())
+    """What a buyer sees: stored highlights whose numbers and claim words the seller's verified facts carry."""
+    parts: list[str] = []
+    for key, value in specs.items():
+        entry = evidence.get(key) or {}
+        if entry.get("evidence_status") in _OK:
+            parts += [_value_text(value), str(entry.get("source_excerpt") or "")]
+    facts = " ".join(parts)
     return [h for h in highlights if highlight_is_backed(h, facts)][:MAX_HIGHLIGHTS]
 
 

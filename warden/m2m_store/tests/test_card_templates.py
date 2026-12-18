@@ -126,6 +126,46 @@ def test_a_number_the_text_does_state_keeps_its_highlight():
     assert cct.highlight_is_backed("Natural rubber blade", "")
 
 
+def test_any_number_and_any_certification_word_must_be_in_the_sellers_text():
+    assert not cct.highlight_is_backed("Contains 60 gummies", "Berry gummies")          # no unit needed to be a claim
+    assert not cct.highlight_is_backed("500 GB", "A drive")
+    assert cct.highlight_is_backed("500 GB", "A 500 GB drive")
+    assert not cct.highlight_is_backed("FDA approved, 98% effective", "98% effective")  # the number alone is not enough
+    assert cct.highlight_is_backed("FDA approved, 98% effective", "FDA approved. 98% effective")
+
+
+def test_an_unbacked_title_is_cleaned_not_published():
+    d = cct.AiProductDraft(archetype="GENERAL_MERCHANDISE", english_title="Acme Mug 98% FDA approved",
+                           english_subtitle="Holds 500 ml", fields=[])
+    out = cct.screen_draft(d, "Acme Mug\nBrand: Acme")
+    assert out.english_title == "Acme Mug" and out.english_subtitle is None
+    assert "Acme Mug 98% FDA approved" in out.rejected_unverified_claims
+
+
+def test_the_value_must_match_its_excerpt_and_the_models_status_proves_nothing():
+    src = "Acme Wiper\nBrand: Acme\nWeight: 300 g"
+    draft = cct.AiProductDraft(
+        archetype="AUTOMOTIVE_FITMENT", english_title="Acme Wiper",
+        fields=[_fv("brand", "Other", excerpt="Brand: Acme"),                      # excerpt says another value
+                _fv("material", "steel", "MERCHANT_CONFIRMED"),                    # the model cannot confirm
+                _fv("part_number", "500 mAh", "MERCHANT_CONFIRMED", "Weight: 300 g")])
+    got = {f.key: f for f in cct.screen_draft(draft, src).fields}
+    assert got["brand"].evidence_status == "MISSING_NEEDS_FACT" and got["brand"].value is None
+    assert got["material"].evidence_status == "MISSING_NEEDS_FACT"
+    assert got["part_number"].value is None
+    ok = cct.screen_draft(cct.AiProductDraft(archetype="AUTOMOTIVE_FITMENT", english_title="Acme Wiper",
+                                             fields=[_fv("brand", "Acme", excerpt="Brand: Acme")]), src)
+    assert {f.key: f for f in ok.fields}["brand"].evidence_status == "SOURCE_VERIFIED"
+
+
+def test_an_unverified_spec_never_backs_a_public_highlight_or_the_badge():
+    specs = {"brand": "Acme", "iso": "ISO 9001 certified"}
+    ev = {"brand": {"evidence_status": "SOURCE_VERIFIED", "source_excerpt": "Brand: Acme"},
+          "iso": {"evidence_status": "MISSING_NEEDS_FACT", "source_excerpt": "ISO 9001 certified"}}
+    assert cct.verified_highlights(["ISO 9001 certified"], specs, ev) == []
+    assert cct.verified_highlights(["Brand Acme"], specs, ev) == ["Brand Acme"]
+
+
 def test_readiness_counts_only_supplied_required_facts():
     t = cct.get_template("FOOD_SUPPLEMENTS")
     need = [f.key for f in t.fields if f.required_for_ai_ready]

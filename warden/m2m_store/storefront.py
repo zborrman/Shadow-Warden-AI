@@ -692,8 +692,10 @@ def _card_payloads(store: dict[str, Any], tenant_id: str, products: list[Any],
         found = cct.resolve_archetype(cats, mine[0] if mine else "")
         t = cct.get_template(found["archetype"])
         evidence = p.spec_evidence or {}
-        verified = any((e or {}).get("evidence_status") in ("SOURCE_VERIFIED", "MERCHANT_CONFIRMED")
-                       for e in evidence.values())
+        public_specs = {k: v for k, v in p.structured_specs.items()
+                        if v not in (None, "", [], {})
+                        and (evidence.get(k) or {}).get("evidence_status") in ("SOURCE_VERIFIED", "MERCHANT_CONFIRMED")}
+        verified = bool(public_specs)
         cards = [{"id": v["id"], "option_summary": v["option_summary"], "attributes": v["attributes"],
                   "price_minor": v["price_minor"], "currency": v["currency"],
                   "stock_status": "IN_STOCK" if v["in_stock"] else "OUT_OF_STOCK"}
@@ -705,8 +707,7 @@ def _card_payloads(store: dict[str, Any], tenant_id: str, products: list[Any],
                               "requires_safety_or_compliance_block": t.requires_safety_or_compliance_block},
             "subtitle": p.subtitle_en,
             "highlights": cct.verified_highlights(p.highlights, p.structured_specs, evidence),
-            "specs": {k: v for k, v in p.structured_specs.items()
-                      if (evidence.get(k) or {}).get("evidence_status") in ("SOURCE_VERIFIED", "MERCHANT_CONFIRMED")},
+            "specs": public_specs,
             "sales_sheet_chips": cct.sales_sheet_chips(t.archetype, p.structured_specs, evidence),
             "badges": badges,
             "variant_cards": cards,
