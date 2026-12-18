@@ -127,6 +127,8 @@ digest adds one seller-clicked message of counts and amounts under the Slack exe
 is an estimate from the seller's own data; what has no source is shown as unknown, never zero
 (per-product agent funnel and returns are not recorded). `cogs_minor` is seller-private.
 
+**Task 22 card templates exemption (owner, 2026-12-18).** Eight product-card archetypes and an AI card draft, inside `warden/m2m_store/` (`category_card_templates.py`, `card_studio.py`), the existing store router and screens; no new router prefix, frontend, provider or integration. The card fields live in the product record (`structured_specs`, `highlights`, `subtitle_en`, `spec_evidence`), the archetype on the category (`card_archetype`, empty = inherit). A draft is never saved by the route, is made with no tools and no URL fetch, and anything its pasted text does not back (a value, or a claim with a number) is quarantined, never shown. HS code, GTIN, price and COGS are never taken from a draft. Public output shows only facts (stock, verified specs): no rating, review or sales count. Without a model key the seller gets the template and the questions still open.
+
 **Executive Agent exemption (owner, 2026-12-15).** A seller-facing operations assistant, in four
 stages only: (1) a deterministic daily pulse, read-only, no model (`warden/m2m_store/executive_pulse.py`,
 `GET /portal/executive/pulse`, owner/admin); (2) a model explains that JSON, through the `assist.py`

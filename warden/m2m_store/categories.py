@@ -21,6 +21,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import agentic_profile as agentic
+from . import category_card_templates as cct
 from . import storefront as sf
 from . import taxonomy
 from .documents import engine as doc_eng
@@ -64,6 +65,7 @@ class CategoryEdit(BaseModel):
     collection_mode: Mode | None = None
     smart_rules: SmartRules | None = None
     is_visible: bool | None = None
+    card_archetype: str | None = Field(default=None, max_length=40)  # "" = inherit
 
 
 class Move(BaseModel):
@@ -97,6 +99,7 @@ def rows(store_id: str) -> list[dict[str, Any]]:
         "name": r["name"], "sort_order": r["position"], "description": r["description"],
         "ai_buying_guide": r["ai_buying_guide"], "standard_taxonomy_path": r["standard_taxonomy_path"],
         "collection_mode": r["collection_mode"], "is_visible": bool(r["is_visible"]),
+        "card_archetype": r["card_archetype"],
         "smart_rules": json.loads(r["smart_rules_json"] or "{}")} for r in found]
 
 
@@ -311,6 +314,8 @@ def edit(store_id: str, category_id: str, tenant_id: str, body: CategoryEdit) ->
         if r.min_price is not None and r.max_price is not None and r.min_price > r.max_price:
             raise sf.StoreInvalidError("The minimum price is above the maximum price.")
         given["smart_rules_json"] = r.model_dump_json(exclude_none=True)
+    if given.get("card_archetype") and given["card_archetype"] not in cct.TEMPLATES:
+        raise sf.StoreInvalidError("Pick a card archetype from the list.")
     if "sort_order" in given:
         given["position"] = given.pop("sort_order")
     if "is_visible" in given:

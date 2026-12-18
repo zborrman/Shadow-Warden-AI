@@ -129,4 +129,5 @@ def test_an_old_category_table_gains_the_catalog_columns(tmp_path, monkeypatch):
     monkeypatch.setattr(storefront, "_get_db_path", lambda: path)
     row = categories.rows("s")[0]
     assert row["collection_mode"] == "MANUAL" and row["is_visible"] is True
+    assert row["card_archetype"] == ""  # an old category inherits, and so resolves to the default
     assert categories.links("s") == []
