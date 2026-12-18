@@ -118,10 +118,12 @@ function AddWarehouse({ store, onCreated }: { store: Store; onCreated: (w: Creat
 }
 
 function WarehouseCard({ store, w, onChanged }: { store: Store; w: Warehouse; onChanged: () => void }) {
-  const run = <T,>(fn: () => Promise<T>, done: (r: T) => string) => useMutation({
-    mutationFn: fn, onSuccess: r => { toast.success(done(r)); onChanged() }, onError: e => toast.error(errorMessage(e)),
+  const run = <T,>(fn: () => Promise<T>, done: (r: T) => string, failed?: (r: T) => boolean) => useMutation({
+    mutationFn: fn,
+    onSuccess: r => { (failed?.(r) ? toast.error : toast.success)(done(r)); onChanged() },
+    onError: e => toast.error(errorMessage(e)),
   })
-  const catalog = run(() => fulfillmentApi.syncCatalog(store.id, w.id), r => r.error ? `Catalog: ${r.error}` : `Catalog sent: ${r.pushed} pushed, ${r.skipped} skipped`)
+  const catalog = run(() => fulfillmentApi.syncCatalog(store.id, w.id), r => r.error ? `Catalog sync stopped after ${r.pushed} pushed, ${r.skipped} skipped: ${r.error}` : `Catalog sent: ${r.pushed} pushed, ${r.skipped} skipped`, r => Boolean(r.error))
   const stock = run(() => fulfillmentApi.syncInventory(store.id, w.id), r => `Stock updated for ${r.updated} products (${r.unknown_skus} unknown SKUs)`)
   const active = run(() => fulfillmentApi.setActive(store.id, w.id, !w.is_active), () => (w.is_active ? 'Paused' : 'Activated'))
   const remove = run(() => fulfillmentApi.deleteWarehouse(store.id, w.id), () => 'Warehouse removed')
@@ -156,8 +158,10 @@ function Shipments({ store, warehouses }: { store: Store; warehouses: Warehouse[
   const list = useQuery({ queryKey: [...KEY(store.id), 'shipments'], queryFn: () => fulfillmentApi.shipments(store.id) })
   const [target, setTarget] = useState('')
   const done = () => qc.invalidateQueries({ queryKey: KEY(store.id) })
-  const retry = useMutation({ mutationFn: (s: Shipment) => fulfillmentApi.retry(store.id, s.id, target), onSuccess: () => { toast.success('Sent again'); done() }, onError: e => toast.error(errorMessage(e)) })
+  const retry = useMutation({ mutationFn: (s: Shipment) => fulfillmentApi.retry(store.id, s.id, effective), onSuccess: () => { toast.success('Sent again'); done() }, onError: e => toast.error(errorMessage(e)) })
   const cancel = useMutation({ mutationFn: (s: Shipment) => fulfillmentApi.cancel(store.id, s.id), onSuccess: () => { toast.success('Shipment stopped'); done() }, onError: e => toast.error(errorMessage(e)) })
+  const active = warehouses.filter(w => w.is_active)
+  const effective = active.some(w => w.id === target) ? target : ''
   const name = (id: string) => warehouses.find(w => w.id === id)?.name ?? 'Unknown warehouse'
   return (
     <section className={`${card} space-y-3`} aria-label="Shipments">
@@ -166,9 +170,9 @@ function Shipments({ store, warehouses }: { store: Store; warehouses: Warehouse[
       {list.isError && <p role="alert" className="text-sm text-red-300">{errorMessage(list.error)}</p>}
       {list.data && list.data.length === 0 && <p className="text-sm text-slate-400">No shipments yet. Paid orders from a store with an active warehouse appear here.</p>}
       {warehouses.length > 1 && (
-        <SelectInput label="Send again to" value={target} onChange={e => setTarget(e.target.value)}>
+        <SelectInput label="Send again to" value={effective} onChange={e => setTarget(e.target.value)}>
           <option value="">The same warehouse</option>
-          {warehouses.filter(w => w.is_active).map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+          {active.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
         </SelectInput>
       )}
       <ul className="divide-y divide-white/[0.06]">
@@ -182,7 +186,7 @@ function Shipments({ store, warehouses }: { store: Store; warehouses: Warehouse[
               </span>
               {s.hold_or_exception_reason && <span className="block text-xs text-amber-300">{s.hold_or_exception_reason}</span>}
             </span>
-            <Button variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(s)}>{target ? 'Reroute' : 'Send again'}</Button>
+            <Button variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(s)}>{effective ? 'Reroute' : 'Send again'}</Button>
             <Button variant="outline" disabled={cancel.isPending}
                     onClick={() => { if (window.confirm('Stop this shipment at the warehouse? The buyer is not refunded by this.')) cancel.mutate(s) }}>Cancel</Button>
           </li>
