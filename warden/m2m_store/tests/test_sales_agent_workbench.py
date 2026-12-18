@@ -122,3 +122,35 @@ def test_the_sandbox_quotes_from_the_catalog_while_the_store_is_hidden(store_cli
     assert body["checkout_plan"]["subtotal_amount"] == 100.0, body["reply"]
     with _db_lock, _conn() as con:
         assert con.execute("SELECT COUNT(*) FROM m2m_agent_events").fetchone()[0] == 0
+
+
+def test_a_blank_sandbox_message_is_refused_before_anything_runs(store_client):
+    sid = _store(store_client)
+    for blank in ("   ", "\u0007\u0007"):
+        r = store_client.post(_url(sid, "sandbox-turn"), headers=_as(), json={"message": blank})
+        assert r.status_code == 422, blank
+
+
+def test_a_failing_hourly_counter_keeps_the_event_and_export_has_the_hourly_counts(store_client, monkeypatch):
+    sid = _store(store_client)
+    store = sales_workbench._store(sid, "tenant-a")
+
+    def boom(*_a, **_k):
+        raise RuntimeError("hourly")
+
+    monkeypatch.setattr(sales_telemetry, "bump", boom)
+    sales_workbench.sales_agent.record_event(store, "search", "0" * 32)
+    with _db_lock, _conn() as con:
+        assert con.execute("SELECT COUNT(*) FROM m2m_agent_events").fetchone()[0] == 1
+    monkeypatch.undo()
+    sales_workbench.sales_agent.record_event(store, "search", "0" * 32)
+    out = sales_telemetry.export_store(sid, "tenant-a")
+    assert [(r["kind"], r["count"]) for r in out["agent_hourly_counts"]] == [("search", 1)]
+
+
+def test_an_unknown_store_is_a_404_before_any_counter_is_written(store_client):
+    for tail, method, body in (("config", "put", {}), ("mcp-probe", "post", None),
+                               ("sandbox-turn", "post", {"message": "paint"}),
+                               ("attribution-dry-run", "post", {})):
+        r = getattr(store_client, method)(_url("no-such-store", tail), headers=_as(), json=body)
+        assert r.status_code == 404, tail

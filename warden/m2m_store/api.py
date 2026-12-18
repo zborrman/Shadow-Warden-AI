@@ -1986,6 +1986,7 @@ async def put_sales_agent_config(store_id: str, body: sales_workbench.SalesAgent
     tenant = _agent_owner(user, write=True)
 
     def _go() -> dict[str, Any]:
+        sf.get_store(store_id, tenant)  # 404 before anything is counted
         store_quota.enforce("agent_config", tenant, store_id, ((60, 20),))
         out = sales_workbench.put_config(store_id, tenant, body)
         account_security.record_event(tenant, user.user_id, "store.sales_agent_config_updated",
@@ -2002,6 +2003,7 @@ async def sales_agent_mcp_probe(store_id: str, user: Any = Depends(require_porta
     tenant = _agent_owner(user, write=True)
 
     def _go() -> dict[str, Any]:
+        sf.get_store(store_id, tenant)
         store_quota.enforce("agent_probe", tenant, store_id, ((60, 20),))
         return sales_workbench.mcp_probe(store_id, tenant)
     with _store_errors():
@@ -2016,8 +2018,8 @@ async def sales_agent_attribution_dry_run(store_id: str, payload: dict[str, Any]
     tenant = _agent_owner(user, write=True)
 
     def _go() -> dict[str, Any]:
-        store_quota.enforce("agent_dry_run", tenant, store_id, ((60, 20),))
         sf.get_store(store_id, tenant)
+        store_quota.enforce("agent_dry_run", tenant, store_id, ((60, 20),))
         try:
             AttributionIn.model_validate(payload)
         except ValueError as exc:  # field and reason only, never the value sent
@@ -2035,6 +2037,7 @@ async def sales_agent_sandbox_turn(store_id: str, body: sales_workbench.SandboxI
     tenant = _agent_owner(user, write=True)
 
     def _go() -> dict[str, Any]:
+        sf.get_store(store_id, tenant)
         store_quota.enforce("agent_sandbox", tenant, store_id, ((60, 30),))
         return sales_workbench.sandbox_turn(store_id, tenant, body)
     with _store_errors():

@@ -545,7 +545,14 @@ def record_event(store: dict[str, Any], kind: str, session_id: str = "") -> None
             con.execute("INSERT INTO m2m_agent_events(store_id, tenant_id, kind, session, ts)"
                         " VALUES(?,?,?,?,?)",
                         (store["id"], store["tenant_id"], kind, _digest(store["id"], session_id.lower()), now))
-            sales_telemetry.bump(con, store, kind, now)
+            try:  # a failing hourly counter must not drop the event row or the plan count
+                con.execute("SAVEPOINT hourly_count")
+                sales_telemetry.bump(con, store, kind, now)
+                con.execute("RELEASE hourly_count")
+            except Exception:
+                con.execute("ROLLBACK TO hourly_count")
+                con.execute("RELEASE hourly_count")
+                record_failopen("sales_agent", Reason.BACKEND_ERROR, RuntimeError("hourly"))
             if kind != "mcp_error":  # not a plan meter
                 count_activity(con, store["tenant_id"], kind)
             if now % 50 == 0:

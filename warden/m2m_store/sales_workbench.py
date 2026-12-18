@@ -82,6 +82,13 @@ class SandboxIn(BaseModel):
     message: str = Field(..., min_length=1, max_length=500)
     simulated_country: str = Field(default="US", pattern=r"^[A-Z]{2}$")
 
+    @field_validator("message")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not sales_agent.sanitize_buyer_query(value)[0]:  # whitespace or control characters only
+            raise ValueError("The message is empty")
+        return value
+
 
 def _store(store_id: str, tenant_id: str) -> dict[str, Any]:
     return sf.get_store(store_id, tenant_id) | {"tenant_id": tenant_id}  # 404 for another tenant
@@ -257,8 +264,8 @@ def sandbox_turn(store_id: str, tenant_id: str, body: SandboxIn) -> dict[str, An
     out = sales_agent.respond(store, body.message, "0" * 32, preview=True)
     offered = sales_agent.load_catalog(store)
     plan = out.get("checkout_plan")
-    _, injected = sales_agent.sanitize_buyer_query(body.message)
-    searched = bool(offered) and not injected  # respond() refuses before searching otherwise
+    clean, injected = sales_agent.sanitize_buyer_query(body.message)
+    searched = bool(offered) and not injected and bool(clean)  # respond() refuses before searching otherwise
     tools = ((["search_catalog"] if searched else []) + (["compare_products"] if out.get("comparison") else [])
              + (["prepare_checkout_plan"] if plan else []))
     delivery: dict[str, Any] = {

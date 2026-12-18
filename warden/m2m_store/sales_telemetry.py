@@ -40,6 +40,8 @@ _DDL = """
         n           INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (store_id, hour, signal_kind, target_id)
     );
+    CREATE INDEX IF NOT EXISTS ix_agent_hourly_hour ON m2m_agent_hourly(hour);
+    CREATE INDEX IF NOT EXISTS ix_agent_gaps_hour ON m2m_agent_demand_gaps(hour);
 """
 register("m2m_store", "sales_telemetry", _DDL)
 
@@ -141,5 +143,11 @@ def gaps(store_id: str, tenant_id: str, since_hour: int) -> list[tuple[str, str,
 
 
 def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
-    return {"agent_demand_gaps": [
-        {"signal_kind": k, "target_id": t, "hits": n} for k, t, n in gaps(store_id, tenant_id, 0)]}
+    with _db_lock, _conn() as con:
+        hourly = con.execute(
+            "SELECT hour, kind, n FROM m2m_agent_hourly WHERE tenant_id=? AND store_id=? ORDER BY hour, kind",
+            (tenant_id, store_id)).fetchall()
+    return {"agent_hourly_counts": [{"hour_start_unix": r["hour"] * 3600, "kind": r["kind"], "count": r["n"]}
+                                    for r in hourly],
+            "agent_demand_gaps": [
+                {"signal_kind": k, "target_id": t, "hits": n} for k, t, n in gaps(store_id, tenant_id, 0)]}
