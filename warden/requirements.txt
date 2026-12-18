@@ -4,7 +4,7 @@
 # into app.routes — runtime serving is unaffected (both include patterns return
 # 200), only route-inventory introspection needed teaching to expand that node
 # (done: warden/tests/test_route_inventory.py). The old <0.136 / <1.0 cap is lifted.
-fastapi>=0.167.0
+fastapi>=0.168.0
 starlette>=1.10.0
 uvicorn[standard]>=0.56.0
 pydantic>=2.14.4
