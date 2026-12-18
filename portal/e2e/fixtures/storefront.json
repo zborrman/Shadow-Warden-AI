@@ -2,7 +2,7 @@
   "_comment": "Recorded by scripts/storefront_fixture.py from the real m2m_store router. Do not edit by hand.",
   "slug": "alpine",
   "store": {
-    "id": "c3d9b9c1-b9e5-4230-9cf7-f35706b5ca63",
+    "id": "199c32ff-886b-45e2-ac2d-00ec6a1aadb4",
     "slug": "alpine",
     "name": "Alpine Pantry",
     "description": "Cheese, honey and tea from the Alps.",
@@ -20,20 +20,20 @@
       "it"
     ],
     "active": true,
-    "created_at": "2026-12-13T10:31:35.958527+00:00",
+    "created_at": "2026-12-18T17:01:28.564670+00:00",
     "categories": [
       {
-        "id": "912f990c-d227-4d3f-ac1e-7f527cef70ea",
-        "store_id": "c3d9b9c1-b9e5-4230-9cf7-f35706b5ca63",
+        "id": "040db893-c290-41c5-b2ea-04726900244a",
+        "store_id": "199c32ff-886b-45e2-ac2d-00ec6a1aadb4",
         "parent_id": "",
         "slug": "cheese",
         "name": "Cheese",
         "position": 0,
         "children": [
           {
-            "id": "273c2585-418c-4af2-a6da-3ca4a42a3a43",
-            "store_id": "c3d9b9c1-b9e5-4230-9cf7-f35706b5ca63",
-            "parent_id": "912f990c-d227-4d3f-ac1e-7f527cef70ea",
+            "id": "fe6422f0-cb4b-4d95-87af-21d473620a23",
+            "store_id": "199c32ff-886b-45e2-ac2d-00ec6a1aadb4",
+            "parent_id": "040db893-c290-41c5-b2ea-04726900244a",
             "slug": "hard",
             "name": "Hard cheese",
             "position": 0,
@@ -42,8 +42,8 @@
         ]
       },
       {
-        "id": "0d4973d7-762d-4c32-83c3-bd9ab5c9fa5b",
-        "store_id": "c3d9b9c1-b9e5-4230-9cf7-f35706b5ca63",
+        "id": "99cfa161-129e-4d7e-bedc-f3ac4309d30f",
+        "store_id": "199c32ff-886b-45e2-ac2d-00ec6a1aadb4",
         "parent_id": "",
         "slug": "tea",
         "name": "Tea",
@@ -71,17 +71,17 @@
     ],
     "categories": [
       {
-        "id": "912f990c-d227-4d3f-ac1e-7f527cef70ea",
-        "store_id": "c3d9b9c1-b9e5-4230-9cf7-f35706b5ca63",
+        "id": "040db893-c290-41c5-b2ea-04726900244a",
+        "store_id": "199c32ff-886b-45e2-ac2d-00ec6a1aadb4",
         "parent_id": "",
         "slug": "cheese",
         "name": "Cheese",
         "position": 0,
         "children": [
           {
-            "id": "273c2585-418c-4af2-a6da-3ca4a42a3a43",
-            "store_id": "c3d9b9c1-b9e5-4230-9cf7-f35706b5ca63",
-            "parent_id": "912f990c-d227-4d3f-ac1e-7f527cef70ea",
+            "id": "fe6422f0-cb4b-4d95-87af-21d473620a23",
+            "store_id": "199c32ff-886b-45e2-ac2d-00ec6a1aadb4",
+            "parent_id": "040db893-c290-41c5-b2ea-04726900244a",
             "slug": "hard",
             "name": "Hard cheese",
             "position": 0,
@@ -90,8 +90,8 @@
         ]
       },
       {
-        "id": "0d4973d7-762d-4c32-83c3-bd9ab5c9fa5b",
-        "store_id": "c3d9b9c1-b9e5-4230-9cf7-f35706b5ca63",
+        "id": "99cfa161-129e-4d7e-bedc-f3ac4309d30f",
+        "store_id": "199c32ff-886b-45e2-ac2d-00ec6a1aadb4",
         "parent_id": "",
         "slug": "tea",
         "name": "Tea",
@@ -101,12 +101,12 @@
     ],
     "products": [
       {
-        "id": "b4c63ed2-e92d-4afc-8b9d-686b13675277",
+        "id": "a6f40509-d216-451f-b8ff-ad49039e559b",
         "name": "Gruyère AOP",
         "description": "Gruyère AOP, made in the Alps.",
-        "category_id": "273c2585-418c-4af2-a6da-3ca4a42a3a43",
+        "category_id": "fe6422f0-cb4b-4d95-87af-21d473620a23",
         "category_ids": [
-          "273c2585-418c-4af2-a6da-3ca4a42a3a43"
+          "fe6422f0-cb4b-4d95-87af-21d473620a23"
         ],
         "unit": "kg",
         "gtin": "",
@@ -130,23 +130,46 @@
         },
         "images": [
           {
-            "id": "aac49cacfd2c4ccd9cd8102321aced9b",
-            "url": "/m2m-store/storefront/alpine/images/aac49cacfd2c4ccd9cd8102321aced9b",
+            "id": "851bc3711cb7444582b937d2aee496ac",
+            "url": "/m2m-store/storefront/alpine/images/851bc3711cb7444582b937d2aee496ac",
             "content_type": "image/png",
             "bytes": 138,
             "width": 64,
             "height": 64,
-            "created_at": "2026-12-13T10:31:36.180983+00:00"
+            "created_at": "2026-12-18T17:01:29.013772+00:00"
           }
+        ],
+        "card_template": {
+          "archetype": "GENERAL_MERCHANDISE",
+          "display_name": "General merchandise",
+          "variation_axes": [
+            "size",
+            "color"
+          ],
+          "compatibility_banner": null,
+          "requires_safety_or_compliance_block": false
+        },
+        "subtitle": "",
+        "highlights": [],
+        "specs": {},
+        "sales_sheet_chips": [],
+        "badges": [
+          "In stock"
+        ],
+        "variant_cards": [],
+        "quick_prompts": [
+          "What is it made of?",
+          "What are the dimensions?",
+          "What is in the box?"
         ]
       },
       {
-        "id": "6e776f09-9b76-4f25-8550-b26550f279d5",
+        "id": "96b20918-b6b0-4ca5-9995-8ea5b5b493f3",
         "name": "Alpine herb tea",
         "description": "Alpine herb tea, made in the Alps.",
-        "category_id": "0d4973d7-762d-4c32-83c3-bd9ab5c9fa5b",
+        "category_id": "99cfa161-129e-4d7e-bedc-f3ac4309d30f",
         "category_ids": [
-          "0d4973d7-762d-4c32-83c3-bd9ab5c9fa5b"
+          "99cfa161-129e-4d7e-bedc-f3ac4309d30f"
         ],
         "unit": "piece",
         "gtin": "",
@@ -170,21 +193,44 @@
         },
         "images": [
           {
-            "id": "10ae6e24f75544b0b5ab9c757f127169",
-            "url": "/m2m-store/storefront/alpine/images/10ae6e24f75544b0b5ab9c757f127169",
+            "id": "8ddd71f66b3d45ada137e435ee8b5c9f",
+            "url": "/m2m-store/storefront/alpine/images/8ddd71f66b3d45ada137e435ee8b5c9f",
             "content_type": "image/png",
             "bytes": 138,
             "width": 64,
             "height": 64,
-            "created_at": "2026-12-13T10:31:36.271776+00:00"
+            "created_at": "2026-12-18T17:01:29.135882+00:00"
           }
+        ],
+        "card_template": {
+          "archetype": "GENERAL_MERCHANDISE",
+          "display_name": "General merchandise",
+          "variation_axes": [
+            "size",
+            "color"
+          ],
+          "compatibility_banner": null,
+          "requires_safety_or_compliance_block": false
+        },
+        "subtitle": "",
+        "highlights": [],
+        "specs": {},
+        "sales_sheet_chips": [],
+        "badges": [
+          "In stock"
+        ],
+        "variant_cards": [],
+        "quick_prompts": [
+          "What is it made of?",
+          "What are the dimensions?",
+          "What is in the box?"
         ]
       }
     ],
     "count": 2
   },
   "quote": {
-    "zone_id": "3d9c55ad-52dc-43a6-be9c-2b2ae7a02b3d",
+    "zone_id": "83781d71-cee6-4cc1-a670-77ee44498ca7",
     "zone": "DACH",
     "country": "DE",
     "currency": "EUR",
@@ -195,7 +241,7 @@
     "max_days": 5
   },
   "order_request": {
-    "id": "4a307fc5e5b04dfd92084d390d7ef11b",
+    "id": "cc9aecc04a6e4caa8c0e598f4f112ebe",
     "status": "PENDING_MERCHANT",
     "currency": "EUR",
     "subtotal_minor": 6500,
@@ -208,7 +254,7 @@
     "buyer_tz": "Europe/Berlin",
     "items": [
       {
-        "product_id": "b4c63ed2-e92d-4afc-8b9d-686b13675277",
+        "product_id": "a6f40509-d216-451f-b8ff-ad49039e559b",
         "name": "Gruyère AOP",
         "unit": "kg",
         "qty": 2,
@@ -219,13 +265,13 @@
     "history": [
       {
         "status": "PENDING_MERCHANT",
-        "at": "2026-12-13T10:31:36.435596+00:00",
+        "at": "2026-12-18T17:01:29.424613+00:00",
         "by": "buyer"
       }
     ],
     "payment_url": "",
-    "created_at": "2026-12-13T10:31:36.435596+00:00",
-    "updated_at": "2026-12-13T10:31:36.435596+00:00",
+    "created_at": "2026-12-18T17:01:29.424613+00:00",
+    "updated_at": "2026-12-18T17:01:29.424613+00:00",
     "store": "alpine"
   }
 }
