@@ -8,6 +8,7 @@ import {
   errorMessage, storeApi, toMinor,
   type CardDraftResult, type CardFact, type EvidenceStatus, type Store, type StoreProduct,
 } from '@/lib/storeApi'
+import { mergeCardSpecs, mergeHighlights } from '@/lib/cardMerge'
 import { checkGtin } from '@/lib/gtin'
 import { flatten, useCategories } from './CategoriesTab'
 import { SelectInput, TextArea, TextInput } from './fields'
@@ -39,10 +40,13 @@ export function CardStudio({ store, product, onClose, onSaved }: {
   const [categoryId, setCategoryId] = useState(product?.category_id ?? '')
   const [archetype, setArchetype] = useState('')
   const [result, setResult] = useState<CardDraftResult | null>(null)
-  const [title, setTitle] = useState('')
-  const [subtitle, setSubtitle] = useState('')
+  const [title, setTitle] = useState(product?.name ?? '')
+  const [suggested, setSuggested] = useState('')
+  const [subtitle, setSubtitle] = useState(product?.subtitle_en ?? '')
+  const [removedFacts, setRemovedFacts] = useState<string[]>([])
+  const [removedHighlights, setRemovedHighlights] = useState<string[]>([])
   const [facts, setFacts] = useState<Record<string, CardFact>>({})
-  const [highlights, setHighlights] = useState<string[]>([])
+  const [highlights, setHighlights] = useState<string[]>(product?.highlights ?? [])
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [price, setPrice] = useState('')
   const [stock, setStock] = useState('0')
@@ -57,13 +61,15 @@ export function CardStudio({ store, product, onClose, onSaved }: {
     }),
     onSuccess: r => {
       setResult(r)
-      setTitle(r.draft.english_title)
-      setSubtitle(r.draft.english_subtitle ?? '')
-      setHighlights(r.draft.highlights)
+      // An existing product keeps its own name and subtitle; the draft's wording is offered, not applied.
+      if (product) setSuggested(r.draft.english_title)
+      else setTitle(r.draft.english_title)
+      setSubtitle(cur => cur || (r.draft.english_subtitle ?? ''))
+      setHighlights(mergeHighlights(product?.highlights ?? [], r.draft.highlights, removedHighlights))
       setFacts(Object.fromEntries(r.draft.fields.filter(f => f.evidence_status !== 'MISSING_NEEDS_FACT' && f.value !== null && f.value !== '')
         .map(f => [f.key, f])))
       setAnswers({})
-      setStep(1)
+      setStep(2)
     },
     onError: e => toast.error(errorMessage(e)),
   })
@@ -73,20 +79,12 @@ export function CardStudio({ store, product, onClose, onSaved }: {
     [result, facts])
 
   // What would be stored: verified facts and the seller's own answers, each with where it came from.
-  const specs = useMemo(() => {
-    const structured: Record<string, unknown> = {}
-    const evidence: Record<string, { evidence_status: EvidenceStatus; source_excerpt?: string | null }> = {}
-    for (const f of Object.values(facts)) {
-      structured[f.key] = f.value
-      evidence[f.key] = { evidence_status: f.evidence_status, source_excerpt: f.source_excerpt }
-    }
-    for (const [k, v] of Object.entries(answers)) {
-      if (!v.trim()) continue
-      structured[k] = v.trim()
-      evidence[k] = { evidence_status: 'MERCHANT_CONFIRMED', source_excerpt: null }
-    }
-    return { structured, evidence }
-  }, [facts, answers])
+  const specs = useMemo(() => mergeCardSpecs({
+    existingSpecs: product?.structured_specs, existingEvidence: product?.spec_evidence,
+    drafted: Object.fromEntries(Object.values(facts).map(f => [f.key, f])),
+    answers, removed: removedFacts,
+  }) as { structured: Record<string, unknown>; evidence: Record<string, { evidence_status: EvidenceStatus; source_excerpt?: string | null }> },
+  [facts, answers, removedFacts, product])
 
   const priceMinor = toMinor(price, 'USD')
   const canSave = title.trim().length >= 5 && (product ? true : priceMinor !== null) && !gtin.error
@@ -173,6 +171,10 @@ export function CardStudio({ store, product, onClose, onSaved }: {
       {result && step === 2 && (
         <div className="space-y-4 rounded-xl border border-white/10 bg-dark-800 p-4">
           <TextInput label="Title" value={title} maxLength={150} onChange={e => setTitle(e.target.value)} />
+          {suggested && suggested !== title && (
+            <p className="text-xs text-slate-400">Suggested English title: <span className="text-slate-200">{suggested}</span>{' '}
+              <button type="button" className="text-brand-300 hover:underline" onClick={() => setTitle(suggested)}>Use it</button></p>
+          )}
           <TextInput label="Subtitle" value={subtitle} maxLength={160} onChange={e => setSubtitle(e.target.value)} />
           <div>
             <h3 className="mb-1 text-xs font-semibold text-slate-400">Facts the draft could verify</h3>
@@ -184,7 +186,7 @@ export function CardStudio({ store, product, onClose, onSaved }: {
                     <span className="block text-slate-100">{result.template.fields.find(x => x.key === f.key)?.label ?? f.key}: {show(f.value)}</span>
                     {f.source_excerpt && <span className="block truncate text-xs text-slate-400">&ldquo;{f.source_excerpt}&rdquo;</span>}
                   </span>
-                  <button type="button" onClick={() => setFacts(p => { const n = { ...p }; delete n[f.key]; return n })}
+                  <button type="button" onClick={() => { setRemovedFacts(r => [...r, f.key]); setFacts(p => { const n = { ...p }; delete n[f.key]; return n }) }}
                           className="shrink-0 text-xs text-slate-400 hover:text-red-400">Remove</button>
                 </li>
               ))}
@@ -196,7 +198,7 @@ export function CardStudio({ store, product, onClose, onSaved }: {
               <ul className="space-y-1 text-sm text-slate-200">
                 {highlights.map(h => (
                   <li key={h} className="flex justify-between gap-3"><span>{h}</span>
-                    <button type="button" onClick={() => setHighlights(p => p.filter(x => x !== h))} className="text-xs text-slate-400 hover:text-red-400">Remove</button></li>
+                    <button type="button" onClick={() => { setRemovedHighlights(r => [...r, h]); setHighlights(p => p.filter(x => x !== h)) }} className="text-xs text-slate-400 hover:text-red-400">Remove</button></li>
                 ))}
               </ul>
             </div>

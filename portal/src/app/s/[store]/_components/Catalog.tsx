@@ -3,7 +3,7 @@ import { Fragment, useCallback, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Package, Plus, Search, SlidersHorizontal } from 'lucide-react'
-import { buildFacets, CARD_COPY, lowestVariant, productFacetValues, useColumns } from '@/lib/storefront/card'
+import { buildFacets, CARD_COPY, fromPrice, productFacetValues, useColumns } from '@/lib/storefront/card'
 import { useCart } from '@/lib/storefront/cart'
 import { fmt } from '@/lib/storefront/i18n'
 import { cn } from '@/lib/utils'
@@ -44,7 +44,7 @@ export function ProductCard({ product, onQuickView, open }: {
   const inCart = cart.qtyOf(product.id)
   const soldOut = product.available <= 0
   const price = priceOf(product)
-  const low = lowestVariant(product.variant_cards, price?.currency ?? '')
+  const low = price ? fromPrice(price.amountMinor, product.variant_cards, price.currency) : null
   const options = product.variant_cards?.length ?? 0
   const chips = (product.sales_sheet_chips ?? []).slice(0, 3)
   return (
@@ -72,7 +72,7 @@ export function ProductCard({ product, onQuickView, open }: {
               ))}
             </ul>
           )}
-          {low !== null && price && low < price.amountMinor ? (
+          {low !== null && price ? (
             <p className="font-mono text-base font-bold text-slate-100">
               <span className="me-1 font-sans text-xs font-normal text-slate-400">{CARD_COPY.from}</span>
               {money(low, price.currency)}

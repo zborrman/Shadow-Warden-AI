@@ -64,7 +64,7 @@ export function SalesSheetView({ store, products, onEdit, onStudio }: {
                     <button type="button" onClick={() => onEdit(p)} className="flex min-w-0 items-start gap-3 text-start">
                       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-dark-700 text-slate-500"><Package className="h-4 w-4" aria-hidden /></span>
                       <span className="min-w-0">
-                        <span className="block truncate text-sm font-semibold text-slate-100">{p.name}</span>
+                        <span className="line-clamp-2 text-sm font-semibold text-slate-100">{p.name}</span>
                         <span className="block truncate text-xs text-slate-400">{p.prices.map(pr => formatMoney(pr.amount_minor, pr.currency)).join(' · ')}</span>
                       </span>
                     </button>

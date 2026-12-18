@@ -43,7 +43,7 @@ def test_studio_never_takes_money_or_codes_from_the_draft() -> None:
 
 
 def test_studio_marks_seller_answers_as_confirmed_not_verified() -> None:
-    src = _text(STUDIO)
+    src = _text(ROOT / "portal/src/lib/cardMerge.ts")
     assert "evidence_status: 'MERCHANT_CONFIRMED', source_excerpt: null" in src
 
 

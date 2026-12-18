@@ -79,10 +79,13 @@ export function productFacetValues(p: FeedProduct, key: string): string[] {
   return vals.map(v => (typeof v === 'object' ? null : specText(v))).filter((x): x is string => x !== null)
 }
 
-/** The lowest option price in the display currency, or null when the product has no priced options. */
-export function lowestVariant(cards: VariantCard[] | undefined, currency: string): number | null {
-  const prices = (cards ?? []).filter(c => c.currency === currency).map(c => c.price_minor)
-  return prices.length ? Math.min(...prices) : null
+/**
+ * The "From" amount: the lowest price among the product and its options in one currency, but only
+ * when they differ. One price everywhere is shown as that price, with no "From".
+ */
+export function fromPrice(base: number, cards: VariantCard[] | undefined, currency: string): number | null {
+  const prices = [base, ...(cards ?? []).filter(c => c.currency === currency).map(c => c.price_minor)]
+  return new Set(prices).size > 1 ? Math.min(...prices) : null
 }
 
 /** Grid columns at the current width; mirrors the tailwind breakpoints of the grid classes. */
