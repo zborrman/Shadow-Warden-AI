@@ -279,6 +279,9 @@ def test_the_summary_keeps_primary_counts_apart_from_the_risk_flags(store_client
     assert data["risk_flag_counts"] == {"dead_stock_total": 1, "ai_blocker_total": 1,
                                         "reorder_urgent_total": 0, "clear_dead_stock_list_total": 1}
     assert data["dead_stock_rule"] == {"window_days": 30, "min_age_days": 21}
+    for days in sp.WINDOWS:  # the caption quotes the window the backend counted
+        assert sp.summary("tenant-a", sid, days)["dead_stock_rule"]["window_days"] == days
+        assert sp.products("tenant-a", sid, days)["dead_stock_rule"]["window_days"] == days
     [row] = data["priority_queue"]  # one row per product, even with two risks
     assert row["at_risk_kind"] == "inventory_retail_value" and row["at_risk_minor"] == 25000
     assert row["score_breakdown"]["total_score"] == row["productivity_score"]

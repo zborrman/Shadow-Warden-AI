@@ -1,4 +1,5 @@
 'use client'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { errorMessage } from '@/lib/storeApi'
@@ -12,9 +13,15 @@ const trapped = (r: ProductRow) => r.inventory_cost_value_minor ?? r.inventory_r
 export function ReplenishTab({ storeId, days, onOpenProducts }: { storeId: string; days: WindowDays; onOpenProducts: () => void }) {
   const client = useQueryClient()
   const data = useQuery({ queryKey: [PRODUCTIVITY_KEY, 'products', storeId, days, ''], queryFn: () => productivityApi.products(storeId, days) })
+  // Excluding twice is harmless on the server; the button just says it is done.
+  const [excluded, setExcluded] = useState<Set<string>>(new Set())
   const exclude = useMutation({
-    mutationFn: (productId: string) => productivityApi.excludeFromFeed(storeId, productId),
-    onSuccess: () => { toast.success('Left out of the AI feeds'); client.invalidateQueries({ queryKey: [PRODUCTIVITY_KEY] }) },
+    mutationFn: (productId: string) => productivityApi.excludeFromFeed(storeId, productId).then(() => productId),
+    onSuccess: id => {
+      setExcluded(s => new Set(s).add(id))
+      toast.success('Left out of the AI feeds')
+      client.invalidateQueries({ queryKey: [PRODUCTIVITY_KEY] })  // overview, products and this list refetch
+    },
     onError: e => toast.error(errorMessage(e)),
   })
   if (data.isLoading) return <Loading />
@@ -66,8 +73,8 @@ export function ReplenishTab({ storeId, days, onOpenProducts }: { storeId: strin
           <span className="flex flex-wrap gap-1.5">
             {r.flag_ai_blocker && <button type="button" className={quiet} onClick={onOpenProducts}>Fix Profile</button>}
             <button type="button" className={quiet} onClick={onOpenProducts}>Open Product</button>
-            <button type="button" className={quiet} disabled={exclude.isPending} onClick={() => exclude.mutate(r.product_id)}
-                    title="Takes the product out of the AI feeds. It stays in your catalog.">Exclude from Feed</button>
+            <button type="button" className={quiet} disabled={exclude.isPending || excluded.has(r.product_id)} onClick={() => exclude.mutate(r.product_id)}
+                    title="Takes the product out of the AI feeds. It stays in your catalog.">{excluded.has(r.product_id) ? 'Excluded from feeds' : 'Exclude from Feed'}</button>
           </span>
         ))}
     </div>
