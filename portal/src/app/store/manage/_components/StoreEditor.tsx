@@ -76,7 +76,7 @@ export function StoreEditor({ store, onBack, initialTab = 'products' }: { store:
           {tab === 'categories' && <CategoriesTab store={store} />}
           {tab === 'sites'      && <ConnectedSitesTab store={store} />}
           {tab === 'feeds'      && <AiFeedsTab store={store} />}
-          {tab === 'agent'      && <SalesAgentTab store={store} />}
+          {tab === 'agent'      && <SalesAgentTab store={store} onOpenTab={setTab} />}
           {tab === 'live'       && <LiveTab store={store} />}
           {tab === 'shipping'   && <ShippingTab store={store} />}
           {tab === 'documents'  && <DocumentsTab store={store} />}
