@@ -85,6 +85,64 @@ export interface StoreProduct {
   images: ProductImage[]
   /** Saved readiness score for AI shopping agents; null until a profile is saved. Seller-side only. */
   agentic?: { score: number; tier: AgenticTier } | null
+  /** Product card facts (Task 22); the seller's own, with the evidence each came from. */
+  structured_specs?: Record<string, unknown>
+  highlights?: string[]
+  subtitle_en?: string
+  spec_evidence?: Record<string, { evidence_status: EvidenceStatus; source_excerpt?: string | null }>
+}
+
+export type EvidenceStatus = 'SOURCE_VERIFIED' | 'MERCHANT_CONFIRMED' | 'MISSING_NEEDS_FACT'
+
+export interface CardFieldSpec {
+  key: string
+  label: string
+  widget: string
+  required_for_ai_ready: boolean
+  show_on_sales_sheet: boolean
+  show_in_pdp_highlights: boolean
+  allowed_values: string[] | null
+  unit_hint: string | null
+}
+
+export interface CardTemplate {
+  archetype: string
+  display_name: string
+  variation_axes: string[]
+  compatibility_banner: string | null
+  requires_safety_or_compliance_block: boolean
+  default_dg_hazmat_warning: string | null
+  default_fefo_required: boolean
+  sales_sheet_badges: string[]
+  sales_agent_quick_prompts: string[]
+  fields: CardFieldSpec[]
+}
+
+export interface CardFact { key: string; value: unknown; evidence_status: EvidenceStatus; source_excerpt: string | null }
+
+export interface CardDraftResult {
+  mode: 'ai' | 'template_only'
+  note: string
+  archetype_source: string
+  gtin_entered: string
+  draft: {
+    archetype: string
+    english_title: string
+    english_subtitle: string | null
+    highlights: string[]
+    fields: CardFact[]
+    rejected_unverified_claims: string[]
+  }
+  readiness: {
+    required_total: number
+    required_confirmed: number
+    template_completeness_pct: number
+    missing_questions: { key: string; label: string; widget: string; allowed_values: string[] | null; question: string }[]
+    unverified_claims_quarantined: number
+  }
+  three_pl_warnings: { field: string; message: string }[]
+  template: CardTemplate
+  saved: false
 }
 
 export interface ShippingZone {
@@ -336,7 +394,15 @@ export const storeApi = {
   saveProduct:   (body: {
     id?: string; store_id: string; category_id: string; name: string; description: string
     price_minor: number; stock: number; unit: string; gtin: string; fnsku: string; gpsr: Record<string, string>; active: boolean
+    structured_specs?: Record<string, unknown>; highlights?: string[]; subtitle_en?: string
+    spec_evidence?: Record<string, { evidence_status: EvidenceStatus; source_excerpt?: string | null }>
   }) => send<{ id: string; name: string }>('post', '/products', body),
+  cardTemplates: () => get<{ default: string; templates: CardTemplate[] }>('/card-templates'),
+  categoryCardTemplate: (storeId: string, categoryId: string) =>
+    get<{ archetype: string; source: string }>(`/stores/${storeId}/categories/${categoryId}/card-template`),
+  aiCardDraft: (storeId: string, body: {
+    raw_text: string; source_hint?: string; gtin?: string; selected_category_id?: string; preferred_archetype?: string
+  }) => send<CardDraftResult>('post', `/stores/${storeId}/products/ai-card-draft`, body),
   deleteProduct: (id: string) => del(`/products/${id}`),
   setPrices:     (id: string, prices: Price[]) => send<Price[]>('put', `/products/${id}/prices`, prices),
   setTranslation: (id: string, locale: string, body: { name: string; description: string }) =>
