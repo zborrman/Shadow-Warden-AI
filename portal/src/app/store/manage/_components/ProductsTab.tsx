@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
-import { ImagePlus, Languages, Loader2, Package, Plus, Save, Tags, Trash2, X } from 'lucide-react'
+import { ImagePlus, Languages, LayoutGrid, List, Loader2, Package, Plus, Save, Sparkles, Tags, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui'
 import {
   LOCALES, MAX_IMAGE_BYTES, SETTLEMENT_CURRENCY, orderCurrencies, errorMessage, formatMoney, fromMinor, storeApi, toMinor,
@@ -17,6 +17,8 @@ import { flatten, useCategories } from './CategoriesTab'
 import { LabelsPanel } from './LabelsPanel'
 import { ListingCheck } from './ListingCheck'
 import { AgenticDrawer, ReadinessBadge } from './AgenticDrawer'
+import { CardStudio } from './CardStudio'
+import { SalesSheetView } from './SalesSheetView'
 
 const ACCEPT = 'image/jpeg,image/png,image/webp'
 
@@ -26,6 +28,8 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
   const [editing, setEditing] = useState<StoreProduct | 'new' | null>(null)
   const [labels, setLabels] = useState(false)
   const [profileFor, setProfileFor] = useState<StoreProduct | null>(null)
+  const [view, setView] = useState<'table' | 'sheet'>('table')
+  const [studio, setStudio] = useState<StoreProduct | 'new' | null>(null)
   // A link from Shop Productivity names a product: open it once the list is here.
   useEffect(() => {
     if (!openProductId || !products.data) return
@@ -33,6 +37,11 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
     if (wanted) setEditing(wanted)
     onOpened?.()
   }, [openProductId, products.data, onOpened])
+
+  if (studio) {
+    return <CardStudio store={store} product={studio === 'new' ? undefined : studio} onClose={() => setStudio(null)}
+                       onSaved={() => setStudio(null)} />
+  }
 
   if (editing) {
     const current = editing === 'new' ? null
@@ -43,7 +52,20 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
+        {Boolean(products.data?.length) && (
+          <div role="group" aria-label="View" className="me-auto flex overflow-hidden rounded-lg border border-white/10">
+            <button type="button" aria-pressed={view === 'table'} onClick={() => setView('table')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 text-xs ${view === 'table' ? 'bg-white/10 text-slate-100' : 'text-slate-400'}`}>
+              <List className="h-3.5 w-3.5" aria-hidden />Table
+            </button>
+            <button type="button" aria-pressed={view === 'sheet'} onClick={() => setView('sheet')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 text-xs ${view === 'sheet' ? 'bg-white/10 text-slate-100' : 'text-slate-400'}`}>
+              <LayoutGrid className="h-3.5 w-3.5" aria-hidden />Sales sheet
+            </button>
+          </div>
+        )}
+        <Button variant="outline" onClick={() => setStudio('new')}><Sparkles /> New with AI</Button>
         {Boolean(products.data?.length) && (
           <Button variant="outline" onClick={() => setLabels(v => !v)} aria-expanded={labels}><Tags /> {t('Print labels')}</Button>
         )}
@@ -58,7 +80,10 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
         <EmptyState title={t('No products')} body={t('Add a product with a USD price; other currencies are optional.')}
                     action={<Button onClick={() => setEditing('new')}><Plus /> {t('New product')}</Button>} />
       )}
-      {products.data && products.data.length > 0 && (
+      {products.data && products.data.length > 0 && view === 'sheet' && (
+        <SalesSheetView store={store} products={products.data} onEdit={setEditing} onStudio={setStudio} />
+      )}
+      {products.data && products.data.length > 0 && view === 'table' && (
         <ul className="divide-y divide-white/[0.06] rounded-xl border border-white/10 bg-dark-800">
           {products.data.map(p => (
             <li key={p.id} className="flex items-center hover:bg-white/[0.03] transition-colors">

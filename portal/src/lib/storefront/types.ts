@@ -35,6 +35,23 @@ export interface PublicImage {
   height: number
 }
 
+export interface VariantCard {
+  id: string
+  option_summary: string
+  attributes: Record<string, string>
+  price_minor: number
+  currency: string
+  stock_status: 'IN_STOCK' | 'OUT_OF_STOCK'
+}
+
+export interface CardTemplateInfo {
+  archetype: string
+  display_name: string
+  variation_axes: string[]
+  compatibility_banner: string | null
+  requires_safety_or_compliance_block: boolean
+}
+
 export interface FeedProduct {
   id: string
   name: string
@@ -49,6 +66,16 @@ export interface FeedProduct {
   prices: Price[]
   translations: Record<string, { name: string; description: string }>
   images: PublicImage[]
+  /** Card fields; only facts the seller saved and the catalog can show. English, never a rating. */
+  category_ids?: string[]
+  card_template?: CardTemplateInfo
+  subtitle?: string
+  highlights?: string[]
+  specs?: Record<string, unknown>
+  sales_sheet_chips?: string[]
+  badges?: string[]
+  variant_cards?: VariantCard[]
+  quick_prompts?: string[]
 }
 
 export interface Feed {

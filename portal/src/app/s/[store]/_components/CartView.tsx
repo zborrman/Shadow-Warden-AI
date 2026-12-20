@@ -203,6 +203,7 @@ export function CartView({ feed }: { feed: Feed }) {
           )}
 
           <div className="border-t border-white/[0.06] pt-4">
+            {!canPay && <p className="mb-3 text-xs text-slate-400">{t.requestIntro}</p>}
             {quote.kind === 'ok' && subtotal !== null ? (
               <div className="space-y-3">
                 {canPay && (

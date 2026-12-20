@@ -1,12 +1,15 @@
 'use client'
-import { useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { Package, Plus, Search } from 'lucide-react'
+import { Package, Plus, Search, SlidersHorizontal } from 'lucide-react'
+import { buildFacets, CARD_COPY, fromPrice, productFacetValues, useColumns } from '@/lib/storefront/card'
 import { useCart } from '@/lib/storefront/cart'
 import { fmt } from '@/lib/storefront/i18n'
+import { cn } from '@/lib/utils'
 import type { Feed, FeedProduct, PublicCategory } from '@/lib/storefront/types'
 import { imageSrc, Price } from './Price'
+import { QuickView } from './QuickView'
 import { useStorefront } from './StorefrontProvider'
 
 /** Every category id under (and including) each category. */
@@ -31,16 +34,22 @@ function findCategory(cats: PublicCategory[], id: string): PublicCategory | null
   return null
 }
 
-export function ProductCard({ product }: { product: FeedProduct }) {
-  const { t, base, store, nameOf } = useStorefront()
+export function ProductCard({ product, onQuickView, open }: {
+  product: FeedProduct; onQuickView?: (id: string) => void; open?: boolean
+}) {
+  const { t, base, store, nameOf, money, priceOf } = useStorefront()
   const cart = useCart(store.slug)
   const name = nameOf(product)
   const img = product.images[0]
   const inCart = cart.qtyOf(product.id)
   const soldOut = product.available <= 0
+  const price = priceOf(product)
+  const low = price ? fromPrice(price.amountMinor, product.variant_cards, price.currency) : null
+  const options = product.variant_cards?.length ?? 0
+  const chips = (product.sales_sheet_chips ?? []).slice(0, 3)
   return (
-    <li className="group flex flex-col overflow-hidden rounded-xl border border-white/10 bg-dark-800
-                   transition-colors hover:border-brand-400/40">
+    <li className={cn('group flex flex-col overflow-hidden rounded-xl border bg-dark-800 transition-colors hover:border-brand-400/40',
+                      open ? 'border-brand-400/60' : 'border-white/10')}>
       <Link href={`${base}/p/${product.id}/`} className="flex flex-1 flex-col focus-visible:outline-none
                                                         focus-visible:ring-2 focus-visible:ring-brand-400">
         <div className="aspect-square bg-dark-700">
@@ -56,19 +65,36 @@ export function ProductCard({ product }: { product: FeedProduct }) {
         </div>
         <div className="flex flex-1 flex-col gap-1.5 p-3">
           <h2 className="line-clamp-2 text-sm font-semibold text-slate-100">{name}</h2>
-          <Price product={product} />
-          <p className={soldOut ? 'text-xs text-red-400' : 'text-xs text-slate-400'}>
-            {soldOut ? t.outOfStock : fmt(t.available, { n: product.available })}
-          </p>
+          {chips.length > 0 && (
+            <ul className="flex flex-wrap gap-1">
+              {chips.map(c => (
+                <li key={c} className="max-w-full truncate rounded bg-white/[0.06] px-1.5 py-0.5 text-[11px] text-slate-300">{c}</li>
+              ))}
+            </ul>
+          )}
+          <Price product={product} from={low ?? undefined} />
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+            <span className={soldOut ? 'text-red-400' : 'text-slate-400'}>
+              {soldOut ? t.outOfStock : fmt(t.available, { n: product.available })}
+            </span>
+            {options > 1 && <span className="rounded-full border border-white/10 px-1.5 text-[11px] text-slate-300">{CARD_COPY.variantsCount(options)}</span>}
+            {product.badges?.includes('Verified specs') && <span className="text-emerald-400">Verified specs</span>}
+          </div>
         </div>
       </Link>
-      <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] px-3 py-2">
-        <span className="text-xs text-brand-300" aria-live="polite">
-          {inCart > 0 ? fmt(t.inCart, { n: inCart }) : ''}
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-white/[0.06] px-3 py-2">
+        {onQuickView ? (
+          <button type="button" onClick={() => onQuickView(product.id)} aria-expanded={!!open}
+                  className="whitespace-nowrap text-xs text-brand-300 hover:underline focus-visible:outline-none focus-visible:ring-2
+                             focus-visible:ring-brand-400">
+            {CARD_COPY.quickView}
+          </button>
+        ) : (
+          <span className="text-xs text-brand-300" aria-live="polite">{inCart > 0 ? fmt(t.inCart, { n: inCart }) : ''}</span>
+        )}
         <button type="button" disabled={soldOut || inCart >= product.available}
                 onClick={() => cart.add(product.id, 1, product.available)}
-                className="flex h-8 items-center gap-1 rounded-lg bg-brand-500 px-3 text-xs font-bold
+                className="flex h-8 items-center gap-1 whitespace-nowrap rounded-lg bg-brand-500 px-3 text-xs font-bold
                            text-dark-950 transition-[filter,transform] hover:brightness-110 active:scale-[.97]
                            disabled:cursor-not-allowed disabled:opacity-40">
           <Plus className="h-3.5 w-3.5" aria-hidden />{t.addToCart}
@@ -84,18 +110,31 @@ export function Catalog({ feed }: { feed: Feed }) {
   const categoryId = params.get('c') ?? ''
   const [query, setQuery] = useState('')
   const [inStock, setInStock] = useState(false)
+  const [picked, setPicked] = useState<Record<string, string[]>>({})
+  const [openId, setOpenId] = useState<string | null>(null)
+  const cols = useColumns()
+  const closeView = useCallback(() => setOpenId(null), [])
+  // Filters and an open preview belong to the category they were set in.
+  useEffect(() => { setPicked({}); setOpenId(null) }, [categoryId])
 
   const trees = useMemo(() => subtrees(feed.categories), [feed.categories])
   const category = categoryId ? findCategory(feed.categories, categoryId) : null
 
+  const inCategory = useMemo(() => {
+    const allowed = category ? trees.get(category.id) : null
+    return feed.products.filter(p => !allowed || allowed.has(p.category_id) || (p.category_ids ?? []).some(id => allowed.has(id)))
+  }, [feed.products, category, trees])
+  const facets = useMemo(() => buildFacets(inCategory), [inCategory])
+  const activeFilters = Object.values(picked).reduce((n, v) => n + v.length, 0)
+
   const shown = useMemo(() => {
     const q = query.trim().toLocaleLowerCase()
-    const allowed = category ? trees.get(category.id) : null
-    return feed.products.filter(p =>
-      (!allowed || allowed.has(p.category_id))
-      && (!inStock || p.available > 0)
-      && (!q || `${nameOf(p)} ${descriptionOf(p)} ${p.name}`.toLocaleLowerCase().includes(q)))
-  }, [feed.products, category, trees, inStock, query, nameOf, descriptionOf])
+    return inCategory.filter(p =>
+      (!inStock || p.available > 0)
+      && (!q || `${nameOf(p)} ${descriptionOf(p)} ${p.name}`.toLocaleLowerCase().includes(q))
+      && Object.entries(picked).every(([k, vals]) =>
+        vals.length === 0 || productFacetValues(p, k).some(v => vals.includes(v))))
+  }, [inCategory, inStock, query, picked, nameOf, descriptionOf])
 
   return (
     <div className="space-y-5">
@@ -123,15 +162,72 @@ export function Catalog({ feed }: { feed: Feed }) {
         </label>
       </div>
 
-      {shown.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-white/10 px-4 py-10 text-center text-sm text-slate-400">
-          {t.noProducts}
-        </p>
-      ) : (
-        <ul className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3 2xl:grid-cols-4">
-          {shown.map(p => <ProductCard key={p.id} product={p} />)}
-        </ul>
-      )}
+      <div className="lg:flex lg:items-start lg:gap-6">
+        {facets.length > 0 && (
+          <details className="mb-4 rounded-xl border border-white/10 bg-dark-800 p-3 lg:sticky lg:top-4 lg:mb-0 lg:w-56
+                              lg:shrink-0 lg:[&>summary]:pointer-events-none" open>
+            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-slate-100">
+              <SlidersHorizontal className="h-4 w-4" aria-hidden />{CARD_COPY.filters}
+              {activeFilters > 0 && <span className="rounded-full bg-brand-500 px-1.5 text-xs text-dark-950">{activeFilters}</span>}
+            </summary>
+            <div className="mt-3 space-y-4">
+              {facets.map(f => (
+                <fieldset key={f.key} className="space-y-1.5">
+                  <legend className="text-xs font-semibold uppercase tracking-wide text-slate-400">{f.label}</legend>
+                  {f.values.map(v => (
+                    <label key={v} className="flex items-center gap-2 text-sm text-slate-300">
+                      <input type="checkbox" className="h-4 w-4 accent-sky-500"
+                             checked={(picked[f.key] ?? []).includes(v)}
+                             onChange={e => setPicked(prev => {
+                               const cur = new Set(prev[f.key] ?? [])
+                               if (e.target.checked) cur.add(v); else cur.delete(v)
+                               return { ...prev, [f.key]: [...cur] }
+                             })} />
+                      <span className="truncate">{v}</span>
+                    </label>
+                  ))}
+                </fieldset>
+              ))}
+              {activeFilters > 0 && (
+                <button type="button" onClick={() => setPicked({})} className="text-xs text-brand-300 hover:underline">
+                  {CARD_COPY.clearFilters}
+                </button>
+              )}
+            </div>
+          </details>
+        )}
+
+        <div className="min-w-0 flex-1">
+          {shown.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-white/10 px-4 py-10 text-center text-sm text-slate-400">
+              <p>{t.noProducts}</p>
+              {activeFilters > 0 && (
+                <button type="button" onClick={() => setPicked({})} className="mt-2 text-brand-300 hover:underline">
+                  {CARD_COPY.clearFilters}
+                </button>
+              )}
+            </div>
+          ) : (
+            <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-4 2xl:grid-cols-5">
+              {shown.map((p, i) => {
+                const openIdx = openId ? shown.findIndex(x => x.id === openId) : -1
+                const showDrawer = openIdx >= 0 && i === Math.min(Math.ceil((openIdx + 1) / cols) * cols, shown.length) - 1
+                return (
+                  <Fragment key={p.id}>
+                    <ProductCard product={p} open={openId === p.id}
+                                 onQuickView={id => setOpenId(cur => (cur === id ? null : id))} />
+                    {showDrawer && (
+                      <li className="col-span-full">
+                        <QuickView key={shown[openIdx].id} product={shown[openIdx]} onClose={closeView} />
+                      </li>
+                    )}
+                  </Fragment>
+                )
+              })}
+            </ul>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

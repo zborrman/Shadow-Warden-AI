@@ -336,3 +336,41 @@ def test_the_public_catalog_shows_only_verified_highlights_and_no_social_proof(c
     text = json.dumps(p).lower()
     assert not any(w in text for w in ("rating", "review", "best seller", "bestseller", "units sold"))
     assert "spec_evidence" not in p and "source_excerpt" not in text         # the excerpts stay with the seller
+
+
+def test_saving_from_the_studio_body_keeps_price_codes_stock_cogs_and_translations(client):
+    """The studio's save for an existing product sends only what the form sends; nothing else moves."""
+    from warden.m2m_store import shop_productivity as sp
+    sid = client.post(f"{API}/stores", json={"slug": "gear-shop", "name": "Gear", "locales": ["en", "fr"]},
+                      headers=A).json()["id"]
+    cid = _cat(client, sid, "gear")
+    pid = client.post(f"{API}/products", headers=A, json={
+        "name": "Local name", "store_id": sid, "category_id": cid, "price_minor": 1999, "stock": 7, "unit": "pack",
+        "gtin": "4006381333931", "sku": "SKU-1", "hs_code": "853650", "country_of_origin": "DE",
+        "structured_specs": {"brand": "Acme"},
+        "spec_evidence": {"brand": {"evidence_status": "MERCHANT_CONFIRMED"}}}).json()["id"]
+    sp.set_unit_economics(sid, pid, "tenant-a", sp.UnitEconomicsPatch(cogs_minor=800))
+    assert client.put(f"{API}/products/{pid}/translations/fr", headers=A,
+                      json={"name": "Nom local", "description": "Texte"}).status_code in (200, 201)
+    # exactly the keys the portal's studio sends for an existing product
+    r = client.post(f"{API}/products", headers=A, json={
+        "id": pid, "store_id": sid, "category_id": cid, "name": "Local name", "description": "",
+        "price_minor": 1999, "stock": 7, "unit": "pack", "gtin": "4006381333931", "fnsku": "", "gpsr": {},
+        "active": True, "structured_specs": {"brand": "Acme", "color": "Black"}, "highlights": [],
+        "subtitle_en": "Driver", "spec_evidence": {"brand": {"evidence_status": "MERCHANT_CONFIRMED"},
+                                                   "color": {"evidence_status": "MERCHANT_CONFIRMED"}}})
+    assert r.status_code in (200, 201), r.text
+    owner = next(p for p in client.get(f"{API}/stores/{sid}/products", headers=A).json() if p["id"] == pid)
+    assert (owner["price_minor"], owner["stock"], owner["unit"], owner["gtin"]) == (1999, 7, "pack", "4006381333931")
+    assert owner["name"] == "Local name" and owner["translations"]["fr"]["name"] == "Nom local"
+    assert owner["structured_specs"]["color"] == "Black"
+    assert owner["spec_evidence"]["brand"]["evidence_status"] == "MERCHANT_CONFIRMED"
+    inv = get_inventory_product(pid)
+    assert (inv.hs_code, inv.sku, inv.country_of_origin) == ("853650", "SKU-1", "DE")
+    row = sp.set_unit_economics(sid, pid, "tenant-a", sp.UnitEconomicsPatch())
+    assert row is not None and row.get("cogs_minor") == 800
+
+
+def get_inventory_product(pid):
+    from warden.m2m_store.inventory import get_inventory
+    return get_inventory().get_product(pid)
