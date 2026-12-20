@@ -5,35 +5,28 @@ import { Check, Package, Plus, X } from 'lucide-react'
 import { CARD_COPY, specText, humanize } from '@/lib/storefront/card'
 import { MAX_QTY, useCart } from '@/lib/storefront/cart'
 import type { FeedProduct, VariantCard } from '@/lib/storefront/types'
-import { cn } from '@/lib/utils'
 import { AskAgent } from './AskAgent'
 import { imageSrc, Price } from './Price'
 import { useStorefront } from './StorefrontProvider'
 
-/** Price cards for the product's options. Buying still happens on the product itself (see the note). */
-export function VariantPicker({ cards, selected, onSelect }: {
-  cards: VariantCard[]; selected: string; onSelect: (id: string) => void
-}) {
-  const { money } = useStorefront()
-  if (cards.length === 0) return null
+/**
+ * The product's options, by name only. Checkout, order requests and stock reservation work on the
+ * parent product (CLAUDE.md, Task 19A), so an option is not picked here and shows no price or stock
+ * of its own: the cart line is this product at the price shown above it.
+ */
+export function VariantList({ cards }: { cards: VariantCard[] }) {
+  const names = [...new Set(cards.map(c => c.option_summary.trim()).filter(Boolean))]
+  if (names.length === 0) return null
   return (
-    <fieldset className="space-y-2">
-      <legend className="text-xs font-semibold uppercase tracking-wide text-slate-400">{CARD_COPY.variants}</legend>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-        {cards.map(c => {
-          const out = c.stock_status === 'OUT_OF_STOCK'
-          return (
-            <button key={c.id} type="button" onClick={() => onSelect(c.id)} aria-pressed={selected === c.id}
-                    className={cn('rounded-lg border p-2 text-start text-xs transition-colors',
-                      selected === c.id ? 'border-brand-400 bg-brand-500/10' : 'border-white/10 hover:border-white/25')}>
-              <span className="block truncate font-medium text-slate-100">{c.option_summary || 'Option'}</span>
-              <span className="block font-mono text-slate-200">{money(c.price_minor, c.currency)}</span>
-              <span className={out ? 'text-red-400' : 'text-slate-400'}>{out ? 'Out of stock' : 'In stock'}</span>
-            </button>
-          )
-        })}
-      </div>
-    </fieldset>
+    <section aria-label={CARD_COPY.variants} className="space-y-1.5">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">{CARD_COPY.variants}</h3>
+      <ul className="flex flex-wrap gap-1.5">
+        {names.map(n => (
+          <li key={n} className="max-w-full truncate rounded-md border border-white/10 px-2 py-1 text-xs text-slate-200">{n}</li>
+        ))}
+      </ul>
+      <p className="text-xs text-slate-400">{CARD_COPY.variantsNote}</p>
+    </section>
   )
 }
 
@@ -58,7 +51,6 @@ export function QuickView({ product, onClose }: { product: FeedProduct; onClose:
   const { base, store, nameOf, t } = useStorefront()
   const cart = useCart(store.slug)
   const ref = useRef<HTMLElement>(null)
-  const [variant, setVariant] = useState(product.variant_cards?.[0]?.id ?? '')
   const [added, setAdded] = useState(false)
   const name = nameOf(product)
   const img = product.images[0]
@@ -100,10 +92,7 @@ export function QuickView({ product, onClose }: { product: FeedProduct; onClose:
           {product.subtitle && <p className="text-sm text-slate-400">{product.subtitle}</p>}
         </div>
         <Price product={product} size="lg" />
-        <VariantPicker cards={product.variant_cards ?? []} selected={variant} onSelect={setVariant} />
-        {(product.variant_cards?.length ?? 0) > 0 && (
-          <p className="text-xs text-slate-400">Options show their own price; they are ordered through this product.</p>
-        )}
+        <VariantList cards={product.variant_cards ?? []} />
         <Highlights product={product} />
         {specs.length > 0 && !(product.highlights?.length) && (
           <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">

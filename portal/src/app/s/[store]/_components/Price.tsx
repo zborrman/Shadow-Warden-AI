@@ -10,17 +10,14 @@ export { PUBLIC_API }
 export const imageSrc = (url: string) => `${PUBLIC_API}${url}`
 
 /** The seller's price per unit, plus the other unit system marked approximate. */
-export function Price({ product, size = 'md', from }: { product: FeedProduct; size?: 'md' | 'lg'; from?: number }) {
+export function Price({ product, size = 'md' }: { product: FeedProduct; size?: 'md' | 'lg' }) {
   const { t, money, priceOf, units } = useStorefront()
-  const base = priceOf(product)
-  if (!base) return null
-  // "From" keeps every qualifier of the price: the unit, the other unit system and the currency note.
-  const price = from === undefined ? base : { ...base, amountMinor: from }
+  const price = priceOf(product)
+  if (!price) return null
   const other = convertUnitPrice(price.amountMinor, product.unit, units)
   return (
     <div>
       <p className={cn('font-mono font-bold text-slate-100', size === 'lg' ? 'text-2xl' : 'text-base')}>
-        {from !== undefined && <span className="me-1 font-sans text-xs font-normal text-slate-400">From</span>}
         {money(price.amountMinor, price.currency)}
         {product.unit && (
           <span className="ms-1 font-sans text-xs font-normal text-slate-400">

@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Package, Plus, Search, SlidersHorizontal } from 'lucide-react'
-import { buildFacets, CARD_COPY, fromPrice, productFacetValues, useColumns } from '@/lib/storefront/card'
+import { buildFacets, CARD_COPY, productFacetValues, useColumns } from '@/lib/storefront/card'
 import { useCart } from '@/lib/storefront/cart'
 import { fmt } from '@/lib/storefront/i18n'
 import { cn } from '@/lib/utils'
@@ -37,14 +37,12 @@ function findCategory(cats: PublicCategory[], id: string): PublicCategory | null
 export function ProductCard({ product, onQuickView, open }: {
   product: FeedProduct; onQuickView?: (id: string) => void; open?: boolean
 }) {
-  const { t, base, store, nameOf, money, priceOf } = useStorefront()
+  const { t, base, store, nameOf } = useStorefront()
   const cart = useCart(store.slug)
   const name = nameOf(product)
   const img = product.images[0]
   const inCart = cart.qtyOf(product.id)
   const soldOut = product.available <= 0
-  const price = priceOf(product)
-  const low = price ? fromPrice(price.amountMinor, product.variant_cards, price.currency) : null
   const options = product.variant_cards?.length ?? 0
   const chips = (product.sales_sheet_chips ?? []).slice(0, 3)
   return (
@@ -72,7 +70,7 @@ export function ProductCard({ product, onQuickView, open }: {
               ))}
             </ul>
           )}
-          <Price product={product} from={low ?? undefined} />
+          <Price product={product} />
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
             <span className={soldOut ? 'text-red-400' : 'text-slate-400'}>
               {soldOut ? t.outOfStock : fmt(t.available, { n: product.available })}
