@@ -1,5 +1,5 @@
 'use client'
-import { Fragment, useCallback, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Package, Plus, Search, SlidersHorizontal } from 'lucide-react'
@@ -72,12 +72,7 @@ export function ProductCard({ product, onQuickView, open }: {
               ))}
             </ul>
           )}
-          {low !== null && price ? (
-            <p className="font-mono text-base font-bold text-slate-100">
-              <span className="me-1 font-sans text-xs font-normal text-slate-400">{CARD_COPY.from}</span>
-              {money(low, price.currency)}
-            </p>
-          ) : <Price product={product} />}
+          <Price product={product} from={low ?? undefined} />
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
             <span className={soldOut ? 'text-red-400' : 'text-slate-400'}>
               {soldOut ? t.outOfStock : fmt(t.available, { n: product.available })}
@@ -119,6 +114,8 @@ export function Catalog({ feed }: { feed: Feed }) {
   const [openId, setOpenId] = useState<string | null>(null)
   const cols = useColumns()
   const closeView = useCallback(() => setOpenId(null), [])
+  // Filters and an open preview belong to the category they were set in.
+  useEffect(() => { setPicked({}); setOpenId(null) }, [categoryId])
 
   const trees = useMemo(() => subtrees(feed.categories), [feed.categories])
   const category = categoryId ? findCategory(feed.categories, categoryId) : null
@@ -202,9 +199,14 @@ export function Catalog({ feed }: { feed: Feed }) {
 
         <div className="min-w-0 flex-1">
           {shown.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-white/10 px-4 py-10 text-center text-sm text-slate-400">
-              {t.noProducts}
-            </p>
+            <div className="rounded-xl border border-dashed border-white/10 px-4 py-10 text-center text-sm text-slate-400">
+              <p>{t.noProducts}</p>
+              {activeFilters > 0 && (
+                <button type="button" onClick={() => setPicked({})} className="mt-2 text-brand-300 hover:underline">
+                  {CARD_COPY.clearFilters}
+                </button>
+              )}
+            </div>
           ) : (
             <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-4 2xl:grid-cols-5">
               {shown.map((p, i) => {
@@ -216,7 +218,7 @@ export function Catalog({ feed }: { feed: Feed }) {
                                  onQuickView={id => setOpenId(cur => (cur === id ? null : id))} />
                     {showDrawer && (
                       <li className="col-span-full">
-                        <QuickView product={shown[openIdx]} onClose={closeView} />
+                        <QuickView key={shown[openIdx].id} product={shown[openIdx]} onClose={closeView} />
                       </li>
                     )}
                   </Fragment>

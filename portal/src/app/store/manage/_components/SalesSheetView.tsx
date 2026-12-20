@@ -42,8 +42,13 @@ export function SalesSheetView({ store, products, onEdit, onStudio }: {
     const byCat = new Map<string, StoreProduct[]>()
     for (const p of products) byCat.set(p.category_id, [...(byCat.get(p.category_id) ?? []), p])
     const named = cats.filter(([c]) => byCat.has(c.id)).map(([c]) => ({ id: c.id, name: c.name, items: byCat.get(c.id)! }))
-    const none = byCat.get('') ?? []
-    return none.length ? [...named, { id: '', name: 'No category', items: none }] : named
+    const known = new Set(cats.map(([c]) => c.id))
+    // Every product stays on the sheet: unplaced ones, and ones whose category is not loaded (yet).
+    const none = products.filter(p => !p.category_id)
+    const other = products.filter(p => p.category_id && !known.has(p.category_id))
+    return [...named,
+      ...(other.length ? [{ id: '__other__', name: 'Other categories', items: other }] : []),
+      ...(none.length ? [{ id: '', name: 'No category', items: none }] : [])]
   }, [products, cats])
 
   return (

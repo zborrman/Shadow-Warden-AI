@@ -51,22 +51,22 @@ export interface Facet { key: string; label: string; values: string[] }
 /** Filters built from values the products really carry: 2-12 distinct short values on at least two products. */
 export function buildFacets(products: FeedProduct[]): Facet[] {
   const seen = new Map<string, Map<string, number>>()
+  const carriers = new Map<string, Set<string>>()   // products that carry the key at all
   for (const p of products) {
     for (const [k, raw] of Object.entries(p.specs ?? {})) {
       const vals = Array.isArray(raw) ? raw : [raw]
-      for (const v of vals) {
-        const t = typeof v === 'object' ? null : specText(v)
-        if (!t || t.length > 32) continue
+      for (const v of new Set(vals.map(x => (typeof x === 'object' ? null : specText(x))))) {
+        if (!v || v.length > 32) continue
         const m = seen.get(k) ?? new Map<string, number>()
-        m.set(t, (m.get(t) ?? 0) + 1)
+        m.set(v, (m.get(v) ?? 0) + 1)
         seen.set(k, m)
+        carriers.set(k, (carriers.get(k) ?? new Set<string>()).add(p.id))
       }
     }
   }
   const out: Facet[] = []
   for (const [k, m] of seen) {
-    const total = [...m.values()].reduce((a, b) => a + b, 0)
-    if (m.size >= 2 && m.size <= 12 && total >= 2) {
+    if (m.size >= 2 && m.size <= 12 && (carriers.get(k)?.size ?? 0) >= 2) {
       out.push({ key: k, label: humanize(k), values: [...m.keys()].sort() })
     }
   }

@@ -1,5 +1,5 @@
 'use client'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import Link from 'next/link'
 import { Check, ChevronRight, Package, Plus, Truck } from 'lucide-react'
 import { CARD_COPY, humanize, specText } from '@/lib/storefront/card'
@@ -197,17 +197,21 @@ function DeliveryCheck({ slug, product }: { slug: string; product: FeedProduct }
   const [state, setState] = useState<'idle' | 'loading' | 'none' | 'error' | ShippingQuote>('idle')
   const price = priceOf(product)
   const ok = /^[A-Za-z]{2}$/.test(country.trim())
+  const seq = useRef(0)
   if (!price) return null
   async function check() {
     if (!price || !ok) return
+    const mine = ++seq.current
     setState('loading')
     const qs = new URLSearchParams({ country: country.trim().toUpperCase(), currency: price.currency, subtotal_minor: String(price.amountMinor) })
     try {
       const res = await fetch(`${PUBLIC_API}/m2m-store/storefront/${slug}/shipping/quote?${qs}`)
+      if (mine !== seq.current) return            // the country changed while this was in flight
       if (res.status === 404) return setState('none')
       if (!res.ok) return setState('error')
-      setState(await res.json() as ShippingQuote)
-    } catch { setState('error') }
+      const body = await res.json() as ShippingQuote
+      if (mine === seq.current) setState(body)
+    } catch { if (mine === seq.current) setState('error') }
   }
   return (
     <div className="space-y-2 rounded-lg border border-white/10 p-3 text-sm">
@@ -215,7 +219,7 @@ function DeliveryCheck({ slug, product }: { slug: string; product: FeedProduct }
       <form className="flex items-end gap-2" onSubmit={e => { e.preventDefault(); void check() }}>
         <label className="text-xs text-slate-400">
           <span className="mb-1 block">{CARD_COPY.shipTo} (2-letter code)</span>
-          <input value={country} onChange={e => { setCountry(e.target.value.slice(0, 2)); setState('idle') }} maxLength={2}
+          <input value={country} onChange={e => { seq.current++; setCountry(e.target.value.slice(0, 2)); setState('idle') }} maxLength={2}
                  className="h-9 w-20 rounded-lg border border-white/10 bg-dark-800 px-2 font-mono text-sm uppercase text-slate-100
                             focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400" />
         </label>

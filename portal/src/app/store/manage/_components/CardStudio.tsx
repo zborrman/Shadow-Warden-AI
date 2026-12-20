@@ -222,7 +222,7 @@ export function CardStudio({ store, product, onClose, onSaved }: {
           {missing.length === 0 ? <p className="text-sm text-slate-300">Every required fact is filled.</p> : (
             <>
               <p className="text-sm text-slate-300">{missing.length} required {missing.length === 1 ? 'fact is' : 'facts are'} missing. Answer only what you know; what you type is saved as confirmed by you.</p>
-              {missing.slice(0, 4).map(f => {
+              {missing.map(f => {
                 const q = result.readiness.missing_questions.find(m => m.key === f.key)
                 return f.allowed_values?.length ? (
                   <SelectInput key={f.key} label={q?.question ?? f.label} value={answers[f.key] ?? ''}
@@ -236,7 +236,6 @@ export function CardStudio({ store, product, onClose, onSaved }: {
                              onChange={e => setAnswers(a => ({ ...a, [f.key]: e.target.value }))} />
                 )
               })}
-              {missing.length > 4 && <p className="text-xs text-slate-400">{missing.length - 4} more can be added from the product form after saving.</p>}
             </>
           )}
           <div className="flex justify-between">
