@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,7 +15,7 @@ MODULE = (ROOT / "portal/src/lib/cardMerge.ts").as_posix()
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 
 
-def _run(expr: str) -> object:
+def _run(expr: str) -> Any:
     code = f"import({json.dumps('file:///' + MODULE)}).then(m => console.log(JSON.stringify({expr})))"
     out = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=60, check=True)
     return json.loads(out.stdout.strip().splitlines()[-1])

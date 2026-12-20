@@ -59,11 +59,11 @@ export function SalesSheetView({ store, products, onEdit, onStudio }: {
           <section key={g.id || 'none'} aria-label={g.name} className="space-y-2">
             <h3 className="flex flex-wrap items-baseline gap-2 text-sm font-bold text-slate-100">
               {g.name}
-              <span className="text-xs font-normal text-slate-400">{g.items.length} · {t?.display_name ?? 'General merchandise'}</span>
+              <span className="text-xs font-normal text-slate-400">{g.items.length}{g.id === '__other__' ? '' : ` · ${t?.display_name ?? 'General merchandise'}`}</span>
             </h3>
             <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {g.items.map(p => {
-                const pct = completeness(p, t)
+                const pct = completeness(p, tpl(p.category_id))   // the product's own template, also in a fallback group
                 return (
                   <li key={p.id} className="flex flex-col gap-2 rounded-xl border border-white/10 bg-dark-800 p-3">
                     <button type="button" onClick={() => onEdit(p)} className="flex min-w-0 items-start gap-3 text-start">
