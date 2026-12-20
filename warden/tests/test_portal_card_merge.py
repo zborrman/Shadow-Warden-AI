@@ -10,6 +10,7 @@ import functools
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -29,10 +30,15 @@ def _import(expr: str) -> str:
 
 @functools.cache
 def _why_not() -> str | None:
+    # Probe type stripping on a module of our own, not on cardMerge.ts: a broken cardMerge.ts must
+    # fail the tests below, never turn into a skip.
     if shutil.which("node") is None:
         return "node is not installed"
-    probe = _node(_import("typeof m.mergeCardSpecs"))
-    if probe.returncode != 0 or '"function"' not in probe.stdout:
+    with tempfile.TemporaryDirectory() as tmp:
+        probe_ts = Path(tmp) / "probe.ts"
+        probe_ts.write_text("const n: number = 1\nexport const ok = n === 1\n", encoding="utf-8")
+        probe = _node(f"import({json.dumps(probe_ts.as_uri())}).then(m => console.log(JSON.stringify(m.ok)))")
+    if probe.returncode != 0 or probe.stdout.strip() != "true":
         return "this Node cannot load TypeScript modules (needs Node 22.18+, or 22.6+ with --experimental-strip-types)"
     return None
 
