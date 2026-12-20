@@ -2,7 +2,7 @@
 
 The module is TypeScript and is loaded by Node itself, which needs type stripping: on by default
 from Node 22.18 / 23.6, behind ``--experimental-strip-types`` from 22.6. Where the Node on PATH
-cannot load it (Node 20, the floor in docs/developer-guide.md), the tests skip and say why.
+cannot load TypeScript (Node 20, the floor in docs/developer-guide.md), the tests skip and say why.
 """
 from __future__ import annotations
 
@@ -31,9 +31,9 @@ def _import(expr: str) -> str:
 def _why_not() -> str | None:
     if shutil.which("node") is None:
         return "node is not installed"
-    probe = _node(_import("typeof m.mergeCardSpecs"))
-    if probe.returncode != 0 or '"function"' not in probe.stdout:
-        return "this Node cannot load TypeScript modules (needs Node 22.18+, or 22.6+ with --experimental-strip-types)"
+    # Ask Node itself, not cardMerge.ts: a broken module must fail the tests, not skip them.
+    if _node("process.exit(process.features.typescript ? 0 : 1)").returncode != 0:
+        return "this Node cannot load TypeScript modules (needs Node 22.18+ or 23.6+)"
     return None
 
 
