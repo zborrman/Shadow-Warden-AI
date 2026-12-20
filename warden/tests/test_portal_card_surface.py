@@ -51,3 +51,16 @@ def test_agent_chips_call_the_store_agent_not_a_model() -> None:
     src = _text(ROOT / "portal/src/app/s/[store]/_components/AskAgent.tsx")
     assert "/agent/chat" in src
     assert "anthropic" not in src.lower() and "streamText" not in src
+
+
+def test_options_are_never_offered_as_something_to_buy() -> None:
+    # CLAUDE.md, Task 19A: checkout, order requests and stock work on the parent product, so the
+    # storefront neither lets a shopper pick an option nor shows an option's own price or stock.
+    quick = _text(ROOT / "portal/src/app/s/[store]/_components/QuickView.tsx")
+    body = quick[quick.index("export function VariantList"):quick.index("export function Highlights")]
+    for banned in ("price_minor", "stock_status", "onClick", "aria-pressed", "money("):
+        assert banned not in body, banned
+    for path in PUBLIC:
+        src = _text(path)
+        assert "VariantPicker" not in src and "fromPrice" not in src, path.name
+        assert "ordered through this product" not in src, path.name

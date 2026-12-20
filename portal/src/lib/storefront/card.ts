@@ -5,7 +5,7 @@
  * policy of 2026-12-05, and every fact on it comes from the gateway's card payload.
  */
 import { useEffect, useState } from 'react'
-import type { FeedProduct, VariantCard } from './types'
+import type { FeedProduct } from './types'
 
 export const CARD_COPY = {
   quickView: 'Quick view',
@@ -18,7 +18,7 @@ export const CARD_COPY = {
   askAgentNote: 'Answers come from this store\u2019s own product data.',
   variants: 'Options',
   variantsCount: (n: number) => `${n} options`,
-  from: 'From',
+  variantsNote: 'Options cannot be picked here: the cart and the order are for this product at the price shown.',
   filters: 'Filters',
   clearFilters: 'Clear filters',
   shipTo: 'Ship to',
@@ -77,15 +77,6 @@ export function productFacetValues(p: FeedProduct, key: string): string[] {
   const raw = p.specs?.[key]
   const vals = Array.isArray(raw) ? raw : [raw]
   return vals.map(v => (typeof v === 'object' ? null : specText(v))).filter((x): x is string => x !== null)
-}
-
-/**
- * The "From" amount: the lowest price among the product and its options in one currency, but only
- * when they differ. One price everywhere is shown as that price, with no "From".
- */
-export function fromPrice(base: number, cards: VariantCard[] | undefined, currency: string): number | null {
-  const prices = [base, ...(cards ?? []).filter(c => c.currency === currency).map(c => c.price_minor)]
-  return new Set(prices).size > 1 ? Math.min(...prices) : null
 }
 
 /** Grid columns at the current width; mirrors the tailwind breakpoints of the grid classes. */

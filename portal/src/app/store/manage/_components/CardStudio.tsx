@@ -66,8 +66,10 @@ export function CardStudio({ store, product, onClose, onSaved }: {
       else setTitle(r.draft.english_title)
       setSubtitle(cur => cur || (r.draft.english_subtitle ?? ''))
       setHighlights(mergeHighlights(product?.highlights ?? [], r.draft.highlights, removedHighlights))
-      setFacts(Object.fromEntries(r.draft.fields.filter(f => f.evidence_status !== 'MISSING_NEEDS_FACT' && f.value !== null && f.value !== '')
-        .map(f => [f.key, f])))
+      const kept = r.draft.fields.filter(f => f.evidence_status !== 'MISSING_NEEDS_FACT' && f.value !== null && f.value !== '')
+      setFacts(Object.fromEntries(kept.map(f => [f.key, f])))
+      // A fact the new draft shows again is on screen, so it is saved; the seller can remove it again.
+      setRemovedFacts(cur => cur.filter(k => !kept.some(f => f.key === k)))
       setAnswers({})
       setStep(2)
     },

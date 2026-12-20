@@ -9,7 +9,7 @@ import type { FeedProduct, PublicCategory, ShippingQuote } from '@/lib/storefron
 import { cn } from '@/lib/utils'
 import { AskAgent } from './AskAgent'
 import { imageSrc, PUBLIC_API, Price } from './Price'
-import { Highlights, VariantPicker } from './QuickView'
+import { Highlights, VariantList } from './QuickView'
 import { useStorefront } from './StorefrontProvider'
 
 export function ProductView({ product }: { product: FeedProduct }) {
@@ -23,7 +23,6 @@ export function ProductView({ product }: { product: FeedProduct }) {
   const room = Math.max(0, Math.min(product.available, MAX_QTY) - inCart)
   const img = product.images[shown]
   const trail = categoryTrail(store.categories, product.category_id)
-  const [variant, setVariant] = useState(product.variant_cards?.[0]?.id ?? '')
 
   return (
     <div className="space-y-5">
@@ -113,10 +112,7 @@ export function ProductView({ product }: { product: FeedProduct }) {
             </span>
           </form>
 
-          <VariantPicker cards={product.variant_cards ?? []} selected={variant} onSelect={setVariant} />
-          {(product.variant_cards?.length ?? 0) > 0 && (
-            <p className="text-xs text-slate-400">Options show their own price; they are ordered through this product.</p>
-          )}
+          <VariantList cards={product.variant_cards ?? []} />
           <DeliveryCheck slug={store.slug} product={product} />
           <Highlights product={product} />
           {descriptionOf(product) && (
