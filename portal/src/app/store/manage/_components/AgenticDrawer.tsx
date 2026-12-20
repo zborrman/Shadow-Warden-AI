@@ -107,7 +107,9 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
   })
 
   const tier = result ? TIER[result.tier] : null
-  const preview = result ? previewScore(body(), {
+  // The estimate needs the store's return policy: without it, an empty fallback would show a
+  // drop the seller never made. Until the settings are here the saved score stands alone.
+  const preview = result && settings.isSuccess ? previewScore(body(), {
     productName: product.name, photos: product.images.length, storeReturnUrl,
     wordingPoints: result.flags.length ? 0 : 10,
   }) : null
@@ -141,6 +143,9 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
                   </span>
                   <span className="ml-auto text-xs text-slate-500">Complete at {result.threshold}+ with no flagged wording. Last saved result.</span>
                 </div>
+                {settings.isError && (
+                  <p className="text-xs text-slate-400" role="status">The preview before saving is unavailable: the store settings did not load.</p>
+                )}
                 {delta !== 0 && (
                   <p className="text-xs text-sky-300" role="status">
                     Preview before saving: {preview} / 100 ({delta > 0 ? '+' : ''}{delta}). An estimate; wording is checked when you save.

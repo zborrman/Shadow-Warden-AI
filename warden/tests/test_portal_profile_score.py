@@ -29,8 +29,8 @@ FULL = {
 CASES = [
     ("Bottle", 0, {}),
     ("Bottle", 1, FULL),
-    ("Бутылка", 1, FULL | {"english_title": "", "english_summary": ""}),
-    ("Бутылка", 2, FULL),
+    ("\u0411\u0443\u0442\u044b\u043b\u043a\u0430", 1, FULL | {"english_title": "", "english_summary": ""}),
+    ("\u0411\u0443\u0442\u044b\u043b\u043a\u0430", 2, FULL),
     ("Bottle", 1, FULL | {"brand_name": "A", "identifier_value": "ab", "return_policy_url": "",
                           "technical_attributes": {"material": "steel", "volume": "1 l"},
                           "plain_description": "x" * 60, "use_cases": ["hiking"],
@@ -45,7 +45,7 @@ def _node(code: str) -> subprocess.CompletedProcess[str]:
                           encoding="utf-8")
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def _needs_node_with_type_stripping() -> None:
     if shutil.which("node") is None:
         pytest.skip("node is not installed")
@@ -53,6 +53,7 @@ def _needs_node_with_type_stripping() -> None:
         pytest.skip("this Node cannot load TypeScript modules (needs Node 22.18+ or 23.6+)")
 
 
+@pytest.mark.usefixtures("_needs_node_with_type_stripping")
 def test_preview_matches_the_server_score() -> None:
     server, calls = [], []
     for name, photos, raw in CASES:

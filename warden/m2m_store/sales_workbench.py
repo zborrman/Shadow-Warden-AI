@@ -117,6 +117,8 @@ def get_config(store_id: str, tenant_id: str) -> dict[str, Any]:
 def put_config(store_id: str, tenant_id: str, body: SalesAgentConfig) -> dict[str, Any]:
     _store(store_id, tenant_id)
     # Buyers read these, so they pass the same screen as catalog text.
+    if "welcome_message" not in body.model_fields_set:  # left out: keep what the store shows now
+        body = body.model_copy(update={"welcome_message": saved_config(store_id).welcome_message})
     for value in (body.agent_display_name, body.welcome_message, *body.starter_prompts):
         validate_content_string(value, "sales agent text")
     with _db_lock, _conn() as con:

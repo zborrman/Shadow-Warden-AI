@@ -472,8 +472,9 @@ function Sandbox({ store, live }: { store: Store; live?: boolean }) {
   const [first, second] = (products.data ?? []).filter(p => p.active).map(p => p.name)
   const fill = (message: string) => {
     let out = message
-    if (first) out = out.replace('[product A]', first).replace('[product]', first)
-    if (second) out = out.replace('[product B]', second)
+    // Callbacks, so a name like "$& Bottle" is inserted as typed and not read as a replacement pattern.
+    if (first) out = out.replace('[product A]', () => first).replace('[product]', () => first)
+    if (second) out = out.replace('[product B]', () => second)
     return out.slice(0, 500)
   }
 

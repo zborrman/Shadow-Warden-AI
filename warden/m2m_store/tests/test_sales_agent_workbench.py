@@ -163,3 +163,14 @@ def test_the_default_greeting_follows_the_checkout_mode(store_client, monkeypatc
     assert "checkout" not in sales_workbench.QUOTE_GREETING
     monkeypatch.setattr(sales_workbench.native_checkout, "enabled", lambda _sid: True)
     assert store_client.get(url, headers=_as()).json()["welcome_message"] == sales_workbench.CHECKOUT_GREETING
+
+
+def test_a_save_without_a_greeting_keeps_the_one_the_store_shows(store_client, monkeypatch):
+    sid = _store(store_client)
+    url = _url(sid, "config")
+    monkeypatch.setattr(sales_workbench.native_checkout, "enabled", lambda _sid: True)
+    store_client.put(url, headers=_as(), json={"agent_display_name": "Paint helper"})
+    assert store_client.get(url, headers=_as()).json()["welcome_message"] == sales_workbench.CHECKOUT_GREETING
+    store_client.put(url, headers=_as(), json={"welcome_message": "Hello, ask me anything."})
+    store_client.put(url, headers=_as(), json={"agent_display_name": "Paint helper 2"})
+    assert store_client.get(url, headers=_as()).json()["welcome_message"] == "Hello, ask me anything."
