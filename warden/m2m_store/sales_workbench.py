@@ -42,6 +42,11 @@ register("m2m_store", "sales_workbench", _DDL)
 
 PURGE_SQL = {"sales_agent_config": "DELETE FROM m2m_sales_agent_configs WHERE tenant_id=?"}
 
+# The greeting never promises a payment page the store cannot open. A store that can take a
+# payment gets the second text until the seller saves their own.
+QUOTE_GREETING = "Ask about a product, compare two, or request a quote."
+CHECKOUT_GREETING = "Ask about a product, compare two, or ask for a checkout link."
+
 Prompt = Annotated[str, StringConstraints(min_length=1, max_length=80)]
 
 
@@ -60,9 +65,7 @@ class SalesAgentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     agent_display_name: str = Field(default="Product Advisor", min_length=2, max_length=40)
-    welcome_message: str = Field(
-        default="Ask about a product, compare two, or ask for a checkout link.",
-        min_length=5, max_length=240)
+    welcome_message: str = Field(default=QUOTE_GREETING, min_length=5, max_length=240)
     starter_prompts: list[Prompt] = Field(default_factory=list, max_length=4)
 
     @field_validator("agent_display_name", "welcome_message")
@@ -99,7 +102,11 @@ def saved_config(store_id: str) -> SalesAgentConfig:
     with _db_lock, _conn() as con:
         row = con.execute("SELECT data_json FROM m2m_sales_agent_configs WHERE store_id=?",
                           (store_id,)).fetchone()
-    return SalesAgentConfig.model_validate_json(row["data_json"]) if row else SalesAgentConfig()
+    if row:
+        return SalesAgentConfig.model_validate_json(row["data_json"])
+    if native_checkout.enabled(store_id):
+        return SalesAgentConfig(welcome_message=CHECKOUT_GREETING)
+    return SalesAgentConfig()
 
 
 def get_config(store_id: str, tenant_id: str) -> dict[str, Any]:

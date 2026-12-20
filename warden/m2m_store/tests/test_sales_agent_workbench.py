@@ -154,3 +154,12 @@ def test_an_unknown_store_is_a_404_before_any_counter_is_written(store_client):
                                ("attribution-dry-run", "post", {})):
         r = getattr(store_client, method)(_url("no-such-store", tail), headers=_as(), json=body)
         assert r.status_code == 404, tail
+
+
+def test_the_default_greeting_follows_the_checkout_mode(store_client, monkeypatch):
+    sid = _store(store_client)
+    url = _url(sid, "config")
+    assert store_client.get(url, headers=_as()).json()["welcome_message"] == sales_workbench.QUOTE_GREETING
+    assert "checkout" not in sales_workbench.QUOTE_GREETING
+    monkeypatch.setattr(sales_workbench.native_checkout, "enabled", lambda _sid: True)
+    assert store_client.get(url, headers=_as()).json()["welcome_message"] == sales_workbench.CHECKOUT_GREETING

@@ -20,6 +20,15 @@ import { AgenticDrawer, ReadinessBadge } from './AgenticDrawer'
 import { CardStudio } from './CardStudio'
 import { SalesSheetView } from './SalesSheetView'
 
+type Filter = 'all' | 'profile' | 'nocode' | 'out'
+const FILTERS: { id: Filter; label: string; match: (p: StoreProduct) => boolean }[] = [
+  { id: 'all', label: 'All', match: () => true },
+  // The agent offers READY profiles only, so a high score with flagged wording still needs work.
+  { id: 'profile', label: 'Needs profile', match: p => p.agentic?.tier !== 'READY' },
+  { id: 'nocode', label: 'No SKU/barcode', match: p => !p.sku && !p.gtin },
+  { id: 'out', label: 'Out of stock', match: p => p.available <= 0 },
+]
+
 const ACCEPT = 'image/jpeg,image/png,image/webp'
 
 export function ProductsTab({ store, openProductId = '', onOpened }: { store: Store; openProductId?: string; onOpened?: () => void }) {
@@ -30,6 +39,13 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
   const [profileFor, setProfileFor] = useState<StoreProduct | null>(null)
   const [view, setView] = useState<'table' | 'sheet'>('table')
   const [studio, setStudio] = useState<StoreProduct | 'new' | null>(null)
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<Filter>('all')
+  const categoryNames = new Map(flatten(useCategories(store.id).data ?? []).map(([c]) => [c.id, c.name]))
+  const q = query.trim().toLowerCase()
+  const match = FILTERS.find(x => x.id === filter)!.match
+  const shown = (products.data ?? []).filter(p => match(p)
+    && (!q || [p.name, p.sku, p.gtin].some(v => v?.toLowerCase().includes(q))))
   // A link from Shop Productivity names a product: open it once the list is here.
   useEffect(() => {
     if (!openProductId || !products.data) return
@@ -80,12 +96,31 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
         <EmptyState title={t('No products')} body={t('Add a product with a USD price; other currencies are optional.')}
                     action={<Button onClick={() => setEditing('new')}><Plus /> {t('New product')}</Button>} />
       )}
-      {products.data && products.data.length > 0 && view === 'sheet' && (
-        <SalesSheetView store={store} products={products.data} onEdit={setEditing} onStudio={setStudio} />
+      {Boolean(products.data?.length) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <input type="search" value={query} onChange={e => setQuery(e.target.value)} aria-label="Search products"
+                 placeholder="Search name, SKU or barcode"
+                 className="h-9 min-w-0 flex-1 rounded-lg border border-white/10 bg-dark-900 px-3 text-sm text-slate-100 sm:max-w-xs" />
+          <div role="group" aria-label="Filter" className="flex flex-wrap gap-1.5">
+            {FILTERS.map(x => (
+              <button key={x.id} type="button" aria-pressed={filter === x.id} onClick={() => setFilter(x.id)}
+                      className={`rounded-full border px-3 py-1 text-xs ${filter === x.id
+                        ? 'border-brand-500/60 bg-brand-500/15 text-slate-100' : 'border-white/10 text-slate-400'}`}>
+                {x.label} ({(products.data ?? []).filter(x.match).length})
+              </button>
+            ))}
+          </div>
+        </div>
       )}
-      {products.data && products.data.length > 0 && view === 'table' && (
+      {Boolean(products.data?.length) && shown.length === 0 && (
+        <p className="text-sm text-slate-400" role="status">No product matches this search and filter.</p>
+      )}
+      {shown.length > 0 && view === 'sheet' && (
+        <SalesSheetView store={store} products={shown} onEdit={setEditing} onStudio={setStudio} />
+      )}
+      {shown.length > 0 && view === 'table' && (
         <ul className="divide-y divide-white/[0.06] rounded-xl border border-white/10 bg-dark-800">
-          {products.data.map(p => (
+          {shown.map(p => (
             <li key={p.id} className="flex items-center hover:bg-white/[0.03] transition-colors">
               <button onClick={() => setEditing(p)}
                       className="flex min-w-0 flex-1 items-center gap-4 px-4 py-3 text-left">
@@ -96,6 +131,11 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
                     {p.prices.map(pr => formatMoney(pr.amount_minor, pr.currency)).join(' · ')}
                   </span>
                 </span>
+                {categoryNames.get(p.category_id) && (
+                  <span className="hidden max-w-[10rem] truncate rounded-md border border-white/10 px-2 py-0.5 text-xs text-slate-400 sm:inline">
+                    {categoryNames.get(p.category_id)}
+                  </span>
+                )}
                 <span className="text-xs text-slate-400">{fmt(t('In stock: {n}'), { n: p.available })}</span>
                 {!p.active && <span className="text-xs text-slate-500">{t('Hidden')}</span>}
               </button>

@@ -5,12 +5,13 @@ import { FileCode2, FileDown, X } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { errorMessage, formatMoney, storeApi, type Store, type StoreProduct } from '@/lib/storeApi'
 import {
-  hasNonLatin1, productLabelsPdf, productLabelsZpl, type LabelKind, type LabelLayout,
+  hasNonLatin1, MAX_SKU_LABEL, productLabelsPdf, productLabelsZpl, type LabelKind, type LabelLayout,
 } from '@/lib/labels'
 
 const KINDS: { id: LabelKind; label: string; hint: string }[] = [
   { id: 'gtin', label: 'Product barcode', hint: 'EAN / UPC (GTIN), name and price, for your shelf or shop' },
   { id: 'fnsku', label: 'Amazon FBA (FNSKU)', hint: 'Code 128 of the FNSKU, title and "New", for items you send to FBA' },
+  { id: 'sku', label: 'Internal SKU (Code 128)', hint: `Your own SKU, up to ${MAX_SKU_LABEL} characters, for items without a manufacturer barcode` },
 ]
 const LAYOUTS: { id: LabelLayout; label: string; hint: string }[] = [
   { id: 'a4-3x8', label: 'A4 sheet, 24 labels', hint: '63.5 × 33.9 mm (Avery L7159)' },
@@ -33,7 +34,10 @@ export function LabelsPanel({ store, products, onClose }: {
 }) {
   const { t } = useUi()
   const [kind, setKind] = useState<LabelKind>('gtin')
-  const code = (p: StoreProduct) => (kind === 'fnsku' ? p.fnsku : p.gtin)
+  const code = (p: StoreProduct) => (kind === 'fnsku' ? p.fnsku
+    : kind === 'sku' ? (p.sku && p.sku.length <= MAX_SKU_LABEL ? p.sku : '') : p.gtin)
+  // A GTIN label still carries the name and price; an FNSKU or SKU label without its code is useless.
+  const printableKind = (p: StoreProduct) => kind === 'gtin' || Boolean(code(p))
   // Products that have the code start at one copy; the rest start at zero.
   const [copies, setCopies] = useState<Record<string, number>>({})
   const countOf = (p: StoreProduct) => copies[`${kind}:${p.id}`] ?? (code(p) ? 1 : 0)
@@ -62,13 +66,12 @@ export function LabelsPanel({ store, products, onClose }: {
     const pr = p.prices.find(x => x.currency === store.default_currency) ?? p.prices[0]
     return pr ? formatMoney(pr.amount_minor, pr.currency) : ''
   }
-  // An FNSKU label without an FNSKU would be a label FBA cannot scan.
-  const chosen = products.filter(p => countOf(p) > 0 && (kind === 'gtin' || p.fnsku))
+  const chosen = products.filter(p => countOf(p) > 0 && printableKind(p))
   const total = chosen.reduce((s, p) => s + countOf(p), 0)
   const nonLatin = useMemo(() => chosen.some(p => hasNonLatin1(p.name)), [chosen])
   const items = () => chosen.map(p => ({
-    name: p.name, gtin: p.gtin, fnsku: p.fnsku, copies: countOf(p),
-    price: withPrice && kind === 'gtin' ? priceOf(p) : '',
+    name: p.name, gtin: p.gtin, fnsku: p.fnsku, sku: p.sku, copies: countOf(p),
+    price: withPrice && kind !== 'fnsku' ? priceOf(p) : '',
   }))
 
   return (
@@ -83,7 +86,7 @@ export function LabelsPanel({ store, products, onClose }: {
       {[{ name: 'label-kind', options: KINDS, value: kind, set: (v: string) => setKind(v as LabelKind), title: 'Label type' },
         { name: 'label-layout', options: LAYOUTS, value: layout, set: (v: string) => setLayout(v as LabelLayout), title: 'Label size' },
       ].map(group => (
-        <fieldset key={group.name} className={`grid gap-2 ${group.options.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+        <fieldset key={group.name} className={'grid gap-2 sm:grid-cols-3'}>
           <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">{t(group.title)}</legend>
           {group.options.map(o => (
             <label key={o.id} className={`cursor-pointer rounded-lg border p-3 text-sm ${group.value === o.id
@@ -97,23 +100,31 @@ export function LabelsPanel({ store, products, onClose }: {
         </fieldset>
       ))}
 
-      {kind === 'gtin' && (
+      {kind !== 'fnsku' && (
         <label className="flex items-center gap-2 text-sm text-slate-300">
           <input type="checkbox" checked={withPrice} onChange={e => setWithPrice(e.target.checked)} className="h-4 w-4 accent-sky-500" />
           {fmt(t('Print the price ({c})'), { c: store.default_currency })}
         </label>
       )}
 
+      <div className="flex justify-end">
+        <Button variant="outline" size="sm"
+                onClick={() => setCopies(c => ({ ...c, ...Object.fromEntries(products.map(p =>
+                  [`${kind}:${p.id}`, code(p) ? Math.max(0, Math.min(500, p.available)) : 0])) }))}>
+          Fill from stock
+        </Button>
+      </div>
+
       <ul className="divide-y divide-white/[0.06] rounded-lg border border-white/10">
         {products.map(p => (
           <li key={p.id} className="flex items-center gap-3 px-3 py-2 text-sm">
             <span className="min-w-0 flex-1 truncate text-slate-100">{p.name}</span>
             <span className="hidden font-mono text-xs text-slate-400 sm:inline">
-              {code(p) || (kind === 'fnsku' ? t('no FNSKU') : t('no barcode'))}
+              {code(p) || (kind === 'fnsku' ? t('no FNSKU') : kind === 'sku' ? (p.sku ? 'SKU too long' : 'no SKU') : t('no barcode'))}
             </span>
             <label className="sr-only" htmlFor={`copies-${p.id}`}>{fmt(t('Copies of {name}'), { name: p.name })}</label>
             <input id={`copies-${p.id}`} type="number" min={0} max={500} value={countOf(p)}
-                   disabled={kind === 'fnsku' && !p.fnsku}
+                   disabled={!printableKind(p)}
                    onChange={e => setCopies(c => ({ ...c, [`${kind}:${p.id}`]: Math.max(0, Math.min(500, Number(e.target.value) || 0)) }))}
                    className="h-8 w-20 rounded-md border border-white/10 bg-dark-900 px-2 text-right text-sm text-slate-100 disabled:opacity-40" />
           </li>
