@@ -187,7 +187,7 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
                 )}
                 <ul className="grid grid-cols-2 gap-2 font-mono text-xs text-slate-300 sm:grid-cols-3">
                   {PARTS.map(([k, label, max]) => (
-                    <li key={k} className="rounded border border-white/10 px-2 py-1">{label}: {result.breakdown[k]}/{max}</li>
+                    <li key={k} className="rounded border border-white/10 px-2 py-1">{label}: {k === 'photo' ? (current.images.length >= 1 ? max : 0) : result.breakdown[k]}/{max}</li>
                   ))}
                 </ul>
                 {result.flags.length > 0 && (
