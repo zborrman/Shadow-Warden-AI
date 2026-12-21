@@ -155,6 +155,11 @@ def test_the_live_report_runs_both_checklists_on_the_real_feeds(client):
     assert ucp["mcp"]["status"] == "pass"
     oa = _by_id(checks["openai_acp"])
     assert oa["rows"]["status"] == "pass" and oa["brand"]["status"] == "pass" and oa["seller_name"]["status"] == "pass"
+    # Every item-level key the checker reads is a key the generator really writes.
+    for cid in ("item_id", "title", "description", "url", "image", "price", "availability", "seller_url"):
+        assert oa[cid]["status"] == "pass", cid
+    row = _get(client, "shop-a", "openai-products").json()["items"][0]
+    assert row["seller_url"] == f"{ai_feeds.origin()}/s/shop-a/"        # the public storefront address
     assert oa["privacy"]["status"] == "warn" and oa["privacy"]["fix"]["tab"] == "documents"
     assert checks["summary"]["openai_acp"]["warn"] >= 1
 
@@ -310,3 +315,20 @@ def test_the_counters_are_in_the_export_and_gone_after_closure(client):
     assert set(export[0]) == {"hour_utc", "bot_family", "feed_kind", "status_class", "requests"}
     assert closure.purge_tenant("tenant-a")["ai_feed_crawler_hits"] >= 1
     assert [r["store_id"] for r in _rows()] == [other]                                  # the other seller keeps theirs
+
+
+def test_a_stranger_gets_404_before_the_refresh_limit_is_counted(client):
+    sid = _store(client)
+    _product(client, sid)
+    for _ in range(15):
+        assert client.post(f"{API}/stores/{sid}/ai-feeds/refresh", headers=OTHER).status_code == 404
+    # The owner's own budget was never touched by those calls.
+    assert client.post(f"{API}/stores/{sid}/ai-feeds/refresh", headers=H).status_code == 200
+
+
+def test_pruning_old_counters_uses_the_hour_index(client):
+    _store(client)
+    with _db_lock, _conn() as con:
+        plan = " ".join(r[3] for r in con.execute(
+            "EXPLAIN QUERY PLAN DELETE FROM ai_feed_crawler_hits_hourly WHERE hour < ?", (1,)))
+    assert "ix_ai_crawler_hour" in plan and "SCAN" not in plan.replace("SEARCH", "")
