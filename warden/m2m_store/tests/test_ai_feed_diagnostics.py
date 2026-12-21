@@ -332,3 +332,16 @@ def test_pruning_old_counters_uses_the_hour_index(client):
         plan = " ".join(r[3] for r in con.execute(
             "EXPLAIN QUERY PLAN DELETE FROM ai_feed_crawler_hits_hourly WHERE hour < ?", (1,)))
     assert "ix_ai_crawler_hour" in plan and "SCAN" not in plan.replace("SEARCH", "")
+
+
+def test_the_mcp_check_needs_both_the_visibility_and_the_feeds_switch_like_the_handler(client):
+    sid = _store(client)
+    _product(client, sid)
+    mcp = lambda: _by_id(_diag(client, sid).json()["checks"]["google_ucp"])["mcp"]["status"]   # noqa: E731
+    assert mcp() == "warn"                                           # feeds off
+    _enable(client, sid)
+    assert mcp() == "pass"                                           # both on: the handler answers
+    assert client.post(f"{API}/storefront/shop-a/agent/chat", json={"session_id": "0123456789abcdef", "message": "paint"}).status_code == 200
+    client.patch(f"{API}/stores/{sid}", json={"active": False}, headers=H)
+    assert mcp() == "warn"                                           # hidden from buyers: the handler is a 404
+    assert client.post(f"{API}/storefront/shop-a/agent/chat", json={"session_id": "0123456789abcdef", "message": "paint"}).status_code == 404
