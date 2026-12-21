@@ -28,11 +28,11 @@ export function Thumb({ image, size = 40 }: { image?: ProductImage; size?: numbe
   )
 }
 
-export function ImagesPanel({ store, product }: { store: Store; product: StoreProduct }) {
+export function ImagesPanel({ store, product, onChanged }: { store: Store; product: StoreProduct; onChanged?: () => void }) {
   const { t } = useUi()
   const qc = useQueryClient()
   const input = useRef<HTMLInputElement>(null)
-  const refresh = () => qc.invalidateQueries({ queryKey: ['m2m-products', store.id] })
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['m2m-products', store.id] }); onChanged?.() }
 
   const upload = useMutation({
     mutationFn: (file: File) => storeApi.uploadImage(product.id, file),

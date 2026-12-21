@@ -139,6 +139,12 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
     onError: e => toast.error(errorMessage(e)),
   })
 
+  // A photo is saved on the server at once, so the saved score changes with it: take the fresh
+  // evaluation (the form fields the seller is typing are left alone).
+  const rescore = () => {
+    storeApi.agenticProfile(product.id).then(r => setResult(r.evaluation)).catch(() => undefined)
+  }
+
   const tier = result ? TIER[result.tier] : null
   // The estimate needs the store's return policy: without it, an empty fallback would show a
   // drop the seller never made. Until the settings are here the saved score stands alone.
@@ -187,7 +193,7 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
                 )}
                 <ul className="grid grid-cols-2 gap-2 font-mono text-xs text-slate-300 sm:grid-cols-3">
                   {PARTS.map(([k, label, max]) => (
-                    <li key={k} className="rounded border border-white/10 px-2 py-1">{label}: {k === 'photo' ? (current.images.length >= 1 ? max : 0) : result.breakdown[k]}/{max}</li>
+                    <li key={k} className="rounded border border-white/10 px-2 py-1">{label}: {result.breakdown[k]}/{max}</li>
                   ))}
                 </ul>
                 {result.flags.length > 0 && (
@@ -210,7 +216,7 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
 
             <fieldset className="space-y-3">
               <legend className="text-xs font-semibold uppercase tracking-wider text-slate-500">Identity</legend>
-              <ImagesPanel store={store} product={current} />
+              <ImagesPanel store={store} product={current} onChanged={rescore} />
               <div className="grid gap-3 sm:grid-cols-3">
                 <TextInput label="Brand" value={f.brand_name} maxLength={120} onChange={e => set('brand_name', e.target.value)} placeholder="As printed on the package" />
                 <SelectInput label="Identifier type" value={f.identifier_type}
