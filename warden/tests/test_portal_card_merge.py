@@ -10,6 +10,7 @@ import functools
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -31,9 +32,18 @@ def _import(expr: str) -> str:
 def _why_not() -> str | None:
     if shutil.which("node") is None:
         return "node is not installed"
-    # Ask Node itself, not cardMerge.ts: a broken module must fail the tests, not skip them.
-    if _node("process.exit(process.features.typescript ? 0 : 1)").returncode != 0:
-        return "this Node cannot load TypeScript modules (needs Node 22.18+ or 23.6+)"
+    # Load a tiny TypeScript module of our own, not cardMerge.ts: a broken cardMerge.ts must fail
+    # the tests, not skip them. (process.features.typescript only exists from Node 22.10, so it
+    # would skip Node 22.6-22.9 even with --experimental-strip-types.)
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = Path(tmp) / "probe.ts"
+        probe.write_text("export const ok: number = 1\n", encoding="utf-8")
+        loaded = _node(f"import({json.dumps(probe.as_uri())}).then(m => process.exit(m.ok === 1 ? 0 : 1))")
+    if loaded.returncode != 0:
+        return (
+            "this Node cannot load TypeScript modules: use Node 22.18+ or 23.6+, "
+            "or set NODE_OPTIONS=--experimental-strip-types on Node 22.6+"
+        )
     return None
 
 
