@@ -169,8 +169,18 @@ def test_a_save_without_a_greeting_keeps_the_one_the_store_shows(store_client, m
     sid = _store(store_client)
     url = _url(sid, "config")
     monkeypatch.setattr(sales_workbench.native_checkout, "enabled", lambda _sid: True)
-    store_client.put(url, headers=_as(), json={"agent_display_name": "Paint helper"})
-    assert store_client.get(url, headers=_as()).json()["welcome_message"] == sales_workbench.CHECKOUT_GREETING
-    store_client.put(url, headers=_as(), json={"welcome_message": "Hello, ask me anything."})
-    store_client.put(url, headers=_as(), json={"agent_display_name": "Paint helper 2"})
-    assert store_client.get(url, headers=_as()).json()["welcome_message"] == "Hello, ask me anything."
+    r = store_client.put(url, headers=_as(), json={"agent_display_name": "Paint helper"})
+    assert r.status_code == 200
+    got = store_client.get(url, headers=_as()).json()
+    assert got["agent_display_name"] == "Paint helper"
+    assert got["welcome_message"] == sales_workbench.CHECKOUT_GREETING
+    # The seller never saved a greeting, so it follows the mode when checkout is switched off.
+    monkeypatch.setattr(sales_workbench.native_checkout, "enabled", lambda _sid: False)
+    assert store_client.get(url, headers=_as()).json()["welcome_message"] == sales_workbench.QUOTE_GREETING
+    r = store_client.put(url, headers=_as(), json={"welcome_message": "Hello, ask me anything."})
+    assert r.status_code == 200
+    r = store_client.put(url, headers=_as(), json={"agent_display_name": "Paint helper 2"})
+    assert r.status_code == 200
+    got = store_client.get(url, headers=_as()).json()
+    assert got["agent_display_name"] == "Paint helper 2"
+    assert got["welcome_message"] == "Hello, ask me anything."

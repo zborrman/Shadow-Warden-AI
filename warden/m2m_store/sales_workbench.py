@@ -97,16 +97,25 @@ def _store(store_id: str, tenant_id: str) -> dict[str, Any]:
     return sf.get_store(store_id, tenant_id) | {"tenant_id": tenant_id}  # 404 for another tenant
 
 
-def saved_config(store_id: str) -> SalesAgentConfig:
-    """The store's display texts, or the defaults. The caller has already gated the store."""
+def _stored(store_id: str) -> dict[str, Any] | None:
     with _db_lock, _conn() as con:
         row = con.execute("SELECT data_json FROM m2m_sales_agent_configs WHERE store_id=?",
                           (store_id,)).fetchone()
-    if row:
-        return SalesAgentConfig.model_validate_json(row["data_json"])
-    if native_checkout.enabled(store_id):
-        return SalesAgentConfig(welcome_message=CHECKOUT_GREETING)
-    return SalesAgentConfig()
+    return json.loads(row["data_json"]) if row else None
+
+
+def _default_greeting(store_id: str) -> str:
+    return CHECKOUT_GREETING if native_checkout.enabled(store_id) else QUOTE_GREETING
+
+
+def saved_config(store_id: str) -> SalesAgentConfig:
+    """The store's display texts, or the defaults. The caller has already gated the store.
+
+    A greeting the seller never saved follows the store's current checkout mode."""
+    raw = _stored(store_id) or {}
+    if "welcome_message" not in raw:
+        raw = raw | {"welcome_message": _default_greeting(store_id)}
+    return SalesAgentConfig.model_validate(raw)
 
 
 def get_config(store_id: str, tenant_id: str) -> dict[str, Any]:
@@ -116,18 +125,24 @@ def get_config(store_id: str, tenant_id: str) -> dict[str, Any]:
 
 def put_config(store_id: str, tenant_id: str, body: SalesAgentConfig) -> dict[str, Any]:
     _store(store_id, tenant_id)
+    raw = body.model_dump()
+    if "welcome_message" not in body.model_fields_set:
+        # Left out: keep a greeting the seller saved, otherwise store none so the default
+        # keeps following the checkout mode.
+        kept = (_stored(store_id) or {}).get("welcome_message")
+        raw.pop("welcome_message")
+        if kept is not None:
+            raw["welcome_message"] = kept
     # Buyers read these, so they pass the same screen as catalog text.
-    if "welcome_message" not in body.model_fields_set:  # left out: keep what the store shows now
-        body = body.model_copy(update={"welcome_message": saved_config(store_id).welcome_message})
-    for value in (body.agent_display_name, body.welcome_message, *body.starter_prompts):
+    for value in (raw["agent_display_name"], raw.get("welcome_message", ""), *raw["starter_prompts"]):
         validate_content_string(value, "sales agent text")
     with _db_lock, _conn() as con:
         con.execute(
             "INSERT INTO m2m_sales_agent_configs(store_id, tenant_id, data_json, updated_at) VALUES(?,?,?,?)"
             " ON CONFLICT(store_id) DO UPDATE SET data_json=excluded.data_json, updated_at=excluded.updated_at"
             " WHERE m2m_sales_agent_configs.tenant_id=excluded.tenant_id",
-            (store_id, tenant_id, body.model_dump_json(), datetime.now(UTC).isoformat()))
-    return body.model_dump()
+            (store_id, tenant_id, json.dumps(raw), datetime.now(UTC).isoformat()))
+    return saved_config(store_id).model_dump()
 
 
 def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
