@@ -129,6 +129,15 @@ is an estimate from the seller's own data; what has no source is shown as unknow
 
 **Task 22 card templates exemption (owner, 2026-12-18).** Eight product-card archetypes and an AI card draft, inside `warden/m2m_store/` (`category_card_templates.py`, `card_studio.py`), the existing store router and screens; no new router prefix, frontend, provider or integration. The card fields live in the product record (`structured_specs`, `highlights`, `subtitle_en`, `spec_evidence`), the archetype on the category (`card_archetype`, empty = inherit). A draft is never saved by the route, is made with no tools and no URL fetch, and anything its pasted text does not back (a value, or a claim with a number) is quarantined, never shown. HS code, GTIN, price and COGS are never taken from a draft. Public output shows only facts (stock, verified specs): no rating, review or sales count. Without a model key the seller gets the template and the questions still open. **UI (PR 2):** the storefront grid (facets built from values products really carry, inline quick view), the product page and the merchant Sales Sheet view and "New with AI" studio sit in the existing portal screens; the public card copy is English, its "Ask the sales agent" chips call the existing rule-based agent route (no model in the browser), and a seller's own answers are stored as `MERCHANT_CONFIRMED`, never as verified.
 
+**Catalog Pro PR-C exemption (owner, 2026-12-21).** AI Feeds diagnostics inside `warden/m2m_store/`
+(`ai_feed_diagnostics.py`), the existing store router (`/stores/{id}/ai-feeds/diagnostics|preview|refresh`) and the
+existing AI Feeds screen; no new router prefix, frontend, provider or outside integration, and nothing is fetched. The
+readiness checks are our reading of the public feed pages run on the seller's own data, never a verdict of OpenAI or
+Google. Crawler counters (`ai_feed_crawler_hits_hourly`) keep a bounded bot family, feed kind, status class and an hourly
+count - never an address, header text or query - for 31 days; they are exported and erased with the account. The OpenAI-style
+feed gains `seller_name`, `seller_url` and, only where the seller published them, `seller_privacy_policy`, `seller_tos`,
+`target_countries`, `store_country`.
+
 **Executive Agent exemption (owner, 2026-12-15).** A seller-facing operations assistant, in four
 stages only: (1) a deterministic daily pulse, read-only, no model (`warden/m2m_store/executive_pulse.py`,
 `GET /portal/executive/pulse`, owner/admin); (2) a model explains that JSON, through the `assist.py`

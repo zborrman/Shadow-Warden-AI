@@ -412,7 +412,7 @@ def preview(store_id: str, product_id: str, tenant_id: str) -> dict[str, Any]:
             published = False
             warnings.append(f"The feed is full ({MAX_ITEMS} rows): some of this product's rows are left out.")
     return {"published": published, "score": ev["readiness_score"], "tier": ev["tier"], "warnings": warnings,
-            "openai_items": _render_openai(store, rows)["items"],
+            "openai_items": _render_openai(store | {"tenant_id": tenant_id}, rows)["items"],
             "ucp_items": _render_catalog(store, rows)["items"],
             "store_hosted_return_policy_url": store_return_url or ""}
 
@@ -521,7 +521,29 @@ def _render_catalog(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[
             "items": [_catalog_item(i) for i in items]}
 
 
+def protocol_facts(store: dict[str, Any], *, with_return_url: bool = True) -> dict[str, Any]:
+    """Seller-level facts the OpenAI-style feed and the readiness checks share: who sells, where it
+    ships, and the policy pages that are really published (a hosted page, or none)."""
+    from . import native_checkout, trademarks  # late: both import this module
+    from .documents import registry as doc_registry
+    from .storefront import list_zones
+
+    u = _urls(store["slug"])
+    countries = sorted({c.upper() for z in list_zones(store["id"]) for c in z["countries"]})
+    brand = trademarks.get_brand_settings(store["id"], store["tenant_id"])["applicant_country"]
+    privacy, tos = doc_registry.feed_seller_policy_urls(store["id"])
+    mode = native_checkout.checkout_mode(store["id"])
+    return {"slug": store["slug"], "seller_name": plain(store["name"], 120),
+            "seller_url": f"{origin()}/s/{store['slug']}/", "catalog_url": u["ucp_catalog"],
+            "target_countries": countries,
+            "store_country": brand.upper() if re.fullmatch(r"[A-Za-z]{2}", brand or "") else "",
+            "seller_privacy_policy": privacy, "seller_tos": tos,
+            "return_policy_url": doc_registry.feed_return_policy_url(store["id"]) if with_return_url else "",
+            "checkout_mode": mode, "checkout_enabled": mode in native_checkout.PAYING_MODES}
+
+
 def _render_openai(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any]:
+    facts = protocol_facts(store, with_return_url=False)  # the build already read it once
     out = []
     for i in items:
         if "price" not in i:  # required by the format, and unknown for an external item
@@ -532,7 +554,15 @@ def _render_openai(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[s
             "price": f"{i['price']['amount']} {i['price']['currency']}", "availability": i["availability"],
             "brand": i["brand"], "is_eligible_search": True, "enable_search": True,
             "is_eligible_checkout": i["checkout"], "enable_checkout": i["checkout"],
+            "seller_name": facts["seller_name"] if i["source_type"] == "native" else plain(i["seller_domain"], 120),
+            "seller_url": facts["seller_url"] if i["source_type"] == "native" else f"https://{i['seller_domain']}/",
         }
+        if i["source_type"] == "native":  # these describe this store, not a connected client's shop
+            for key in ("seller_privacy_policy", "seller_tos", "store_country"):
+                if facts[key]:
+                    row[key] = facts[key]
+            if facts["target_countries"]:
+                row["target_countries"] = facts["target_countries"]
         for key in ("gtin", "sku", "item_group_id", "product_category", "disclosures"):
             if i.get(key):
                 row[key] = i[key]
@@ -576,14 +606,15 @@ def _etag(payload: Any) -> str:
     return '"sha256-' + hashlib.sha256(raw.encode()).hexdigest() + '"'
 
 
-def render(slug: str, kind: str) -> dict[str, Any]:
-    """The cached entry for one feed: body, content type, ETag. Raises StoreNotFoundError."""
+def render(slug: str, kind: str, *, fresh: bool = False) -> dict[str, Any]:
+    """The cached entry for one feed: body, content type, ETag. Raises StoreNotFoundError.
+    ``fresh`` skips the cache read: the feed is built from current data and put back."""
     if kind not in KINDS:
         raise StoreNotFoundError("feed")
     # The gate runs before the cache: hiding the store or switching the feeds off closes them
     # at once, whatever a cache or a failed invalidation still holds. One indexed row read.
     store = _store_row(slug)
-    hit = _cache_get(slug, kind)
+    hit = None if fresh else _cache_get(slug, kind)
     if hit:
         return hit | {"cache": "hit"}
     items, _counts = _eligible(store)

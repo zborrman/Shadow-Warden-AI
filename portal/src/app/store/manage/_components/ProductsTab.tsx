@@ -29,7 +29,9 @@ const FILTERS: { id: Filter; label: string; match: (p: StoreProduct) => boolean 
   { id: 'out', label: 'Out of stock', match: p => p.available <= 0 },
 ]
 
-export function ProductsTab({ store, openProductId = '', onOpened }: { store: Store; openProductId?: string; onOpened?: () => void }) {
+export function ProductsTab({ store, openProductId = '', openProfileId = '', onOpened }: {
+  store: Store; openProductId?: string; openProfileId?: string; onOpened?: () => void
+}) {
   const { t } = useUi()
   const products = useQuery({ queryKey: ['m2m-products', store.id], queryFn: () => storeApi.products(store.id) })
   const [editing, setEditing] = useState<StoreProduct | 'new' | null>(null)
@@ -38,6 +40,7 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
   const [view, setView] = useState<'table' | 'sheet'>('table')
   const [studio, setStudio] = useState<StoreProduct | 'new' | null>(null)
   const [query, setQuery] = useState('')
+  const [missing, setMissing] = useState(false)   // a link named a product that is no longer in the list
   const [filter, setFilter] = useState<Filter>('all')
   const categoryNames = new Map(flatten(useCategories(store.id).data ?? []).map(([c]) => [c.id, c.name]))
   const q = query.trim().toLowerCase()
@@ -46,11 +49,13 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
     && (!q || [p.name, p.sku, p.gtin].some(v => v?.toLowerCase().includes(q))))
   // A link from Shop Productivity names a product: open it once the list is here.
   useEffect(() => {
-    if (!openProductId || !products.data) return
-    const wanted = products.data.find(p => p.id === openProductId)
-    if (wanted) setEditing(wanted)
+    if ((!openProductId && !openProfileId) || !products.data) return
+    const wanted = products.data.find(p => p.id === (openProfileId || openProductId))
+    if (!wanted && products.isFetching) return   // the list is being re-read: keep the request until it lands
+    if (wanted) { if (openProfileId) setProfileFor(wanted); else setEditing(wanted) }
+    else setMissing(true)
     onOpened?.()
-  }, [openProductId, products.data, onOpened])
+  }, [openProductId, openProfileId, products.data, products.isFetching, onOpened])
 
   if (studio) {
     return <CardStudio store={store} product={studio === 'new' ? undefined : studio} onClose={() => setStudio(null)}
@@ -66,6 +71,12 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
 
   return (
     <div className="space-y-4">
+      {missing && (
+        <p className="text-sm text-amber-300" role="alert">
+          That product is no longer in this store's list.{' '}
+          <button type="button" className="underline" onClick={() => setMissing(false)}>Dismiss</button>
+        </p>
+      )}
       <div className="flex flex-wrap justify-end gap-2">
         {Boolean(products.data?.length) && (
           <div role="group" aria-label="View" className="me-auto flex overflow-hidden rounded-lg border border-white/10">

@@ -503,6 +503,10 @@ export const storeApi = {
   aiFeeds: (storeId: string) => get<AiFeedsStatus>(`/stores/${storeId}/ai-feeds`),
   setAiFeeds: (storeId: string, enabled: boolean) =>
     send<AiFeedsStatus>('put', `/stores/${storeId}/ai-feeds`, { ai_feeds_enabled: enabled }),
+  aiFeedDiagnostics: (storeId: string, page = 1, pageSize = 20) =>
+    get<AiFeedDiagnostics>(`/stores/${storeId}/ai-feeds/diagnostics?page=${page}&page_size=${pageSize}`),
+  aiFeedPreview: (storeId: string, kind: FeedKind) => get<AiFeedPreview>(`/stores/${storeId}/ai-feeds/preview/${kind}`),
+  refreshAiFeeds: (storeId: string) => send<AiFeedRefresh>('post', `/stores/${storeId}/ai-feeds/refresh`, {}),
   agentSalesSummary: (storeId: string) => get<AgentSalesSummary>(`/stores/${storeId}/agent-sales/summary`),
   agentWorkbench: (storeId: string, window: AgentWindow) =>
     get<AgentSalesSummary & { workbench: AgentWorkbench }>(`/stores/${storeId}/agent-sales/summary?window=${window}`),
@@ -595,6 +599,61 @@ export interface AiFeedsStatus {
   }
   urls: { ucp_profile: string; ucp_catalog: string; openai_feed: string; llms_txt: string }
   last_cache_refresh_at: string | null
+}
+
+export type FeedKind = 'ucp-profile' | 'ucp-catalog' | 'openai-products' | 'llms-txt'
+export type CheckStatus = 'pass' | 'warn' | 'fail'
+export type FixTab = 'settings' | 'products' | 'categories' | 'documents'
+
+export interface FeedCheck {
+  id: string
+  protocol: 'openai_acp' | 'google_ucp'
+  label: string
+  status: CheckStatus
+  detail: string
+  fix?: { tab: FixTab; label: string }
+  count?: number
+  examples?: string[]
+}
+
+export interface ExcludedSku {
+  product_id: string
+  title: string
+  ai_score: number | null
+  stock_qty: number
+  missing_reasons: string[]
+}
+
+export interface CrawlerRow {
+  bot_family: string
+  requests: number
+  status_2xx: number
+  status_4xx: number
+  last_seen_at: string | null
+}
+
+/** Catalog Pro PR-C: why products are left out, readiness checks, file sizes and crawler counts. */
+export interface AiFeedDiagnostics {
+  last_refreshed_at: string | null
+  public_live: boolean
+  counts: AiFeedsStatus['counts']
+  feeds: { kind: FeedKind; url: string; bytes: number; items: number }[]
+  excluded: { total: number; page: number; page_size: number; pages: number; items: ExcludedSku[] }
+  checks: {
+    openai_acp: FeedCheck[]
+    google_ucp: FeedCheck[]
+    summary: Record<'openai_acp' | 'google_ucp', Record<CheckStatus, number>>
+  }
+  crawlers: { '24h': CrawlerRow[]; '7d': CrawlerRow[]; counting_since: string | null; note: string }
+  note: string
+}
+
+export interface AiFeedPreview { kind: FeedKind; content_type: string; bytes: number; truncated: boolean; body: string }
+export interface AiFeedRefresh {
+  rebuilt: boolean
+  last_refreshed_at: string | null
+  counts: AiFeedsStatus['counts']
+  feeds: Record<FeedKind, { bytes: number; items: number }>
 }
 
 /** Task 12: the public sales agent. Counters only; no buyer text is kept. */

@@ -73,6 +73,7 @@ from warden.auth_guard import AuthResult, require_api_key
 from warden.limiter import limiter as _limiter
 from warden.m2m_store import agentic_profile as agentic
 from warden.m2m_store import (
+    ai_feed_diagnostics,
     ai_feeds,
     attribution,
     card_studio,
@@ -1676,6 +1677,43 @@ async def put_ai_feeds(store_id: str, body: AiFeedsIn, auth: AuthResult = OwnerD
         return await asyncio.to_thread(_go)
 
 
+AI_FEEDS_REFRESH_LIMITS = ((60, 10),)
+AI_FEEDS_READ_LIMITS = ((60, 60),)
+
+
+@router.get("/stores/{store_id}/ai-feeds/diagnostics", response_model=dict)
+async def get_ai_feed_diagnostics(store_id: str, page: int = Query(1, ge=1, le=1000),
+                                  page_size: int = Query(20, ge=1, le=ai_feed_diagnostics.PAGE_MAX),
+                                  auth: AuthResult = OwnerDep):
+    """Why products are left out, the readiness checks, sizes and crawler counts. Nothing is fetched."""
+    def _go() -> dict[str, Any]:
+        sf.get_store(store_id, auth.tenant_id)
+        store_quota.enforce("ai_feeds_read", auth.tenant_id, store_id, AI_FEEDS_READ_LIMITS)
+        return ai_feed_diagnostics.diagnostics(store_id, auth.tenant_id, page, page_size)
+    with _store_errors():
+        return await asyncio.to_thread(_go)
+
+
+@router.get("/stores/{store_id}/ai-feeds/preview/{kind}", response_model=dict)
+async def get_ai_feed_preview(store_id: str, kind: str, auth: AuthResult = OwnerDep):
+    def _go() -> dict[str, Any]:
+        sf.get_store(store_id, auth.tenant_id)
+        store_quota.enforce("ai_feeds_read", auth.tenant_id, store_id, AI_FEEDS_READ_LIMITS)
+        return ai_feed_diagnostics.preview(store_id, auth.tenant_id, kind)
+    with _store_errors():
+        return await asyncio.to_thread(_go)
+
+
+@router.post("/stores/{store_id}/ai-feeds/refresh", response_model=dict)
+async def post_ai_feeds_refresh(store_id: str, auth: AuthResult = OwnerDep):
+    def _go() -> dict[str, Any]:
+        sf.get_store(store_id, auth.tenant_id)
+        store_quota.enforce("ai_feeds_refresh", auth.tenant_id, store_id, AI_FEEDS_REFRESH_LIMITS)
+        return ai_feed_diagnostics.refresh(store_id, auth.tenant_id)
+    with _store_errors():
+        return await asyncio.to_thread(_go)
+
+
 def _public_feed(request: Request, slug: str, kind: str) -> Response:
     from warden.client_ip import get_client_ip
 
@@ -1691,13 +1729,16 @@ def _public_feed(request: Request, slug: str, kind: str) -> Response:
             entry = ai_feeds.render(slug, kind)
         except sf.StoreNotFoundError:
             telemetry.feed_request(None, kind, ua, "404")
+            ai_feed_diagnostics.record_hit(slug, kind, ua, 404)
             raise
         t.store(slug)
         headers = {"ETag": entry["etag"], "Cache-Control": f"public, max-age={ai_feeds.CACHE_TTL}"}
         if request.headers.get("if-none-match", "").strip() == entry["etag"]:
             telemetry.feed_request(slug, kind, ua, "304")
+            ai_feed_diagnostics.record_hit(slug, kind, ua, 304)
             return Response(status_code=304, headers=headers)
         telemetry.feed_request(slug, kind, ua, entry.get("cache", "miss"))
+        ai_feed_diagnostics.record_hit(slug, kind, ua, 200)
         return Response(content=entry["body"], media_type=entry["content_type"], headers=headers)
 
 
