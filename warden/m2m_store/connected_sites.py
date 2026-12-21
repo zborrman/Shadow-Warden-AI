@@ -26,20 +26,26 @@ What this is, and what it is not
 """
 from __future__ import annotations
 
+import csv
 import hashlib
 import hmac
 import html
+import io
 import ipaddress
 import json
 import logging
 import re
 import secrets
+import time
 import uuid
+from collections import Counter
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any, Literal
+from email.utils import format_datetime, parsedate_to_datetime
+from typing import Any, Literal, NoReturn
 from urllib.parse import urljoin, urlparse
 
 from warden import net_guard
@@ -58,7 +64,7 @@ log = logging.getLogger("warden.m2m_store.connected_sites")
 # httpx logs "HTTP Request: GET <url>" at INFO, and a feed URL may carry a token in its query.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-CONNECTOR_TYPES = ("MERCHANT_XML", "SHOPIFY_JSON", "SCHEMA_JSONLD")
+CONNECTOR_TYPES = ("MERCHANT_XML", "SHOPIFY_JSON", "SCHEMA_JSONLD", "CSV_FEED", "TSV_FEED", "JSON_FEED")
 VERIFICATION_METHODS = ("WELL_KNOWN_FILE", "DNS_TXT")
 HANDOFF_MODES = ("PRODUCT_LINK", "SHOPIFY_CART_PERMALINK", "WOOCOMMERCE_QUERY")
 STATUSES = ("PENDING_VERIFICATION", "ACTIVE", "QUARANTINED", "PAUSED")
@@ -71,6 +77,20 @@ FETCH_TIMEOUT_S = 8.0
 WELL_KNOWN_PATH = "/.well-known/shadow-warden-verify.txt"
 DNS_PREFIX = "_shadow-warden-verify."
 HANDOFF_TTL = timedelta(minutes=30)
+
+# Catalog Pro PR-D: an opt-in schedule. NULL (the default) means the feed is read only when the
+# owner presses "Read feed now"; a schedule reads it at most once per interval.
+SYNC_INTERVALS = (60, 360, 1440)
+SYNC_STATUSES = ("NEVER", "OK", "NOT_MODIFIED", "PARSE_ERROR", "FETCH_ERROR", "QUARANTINED")
+STALE_AFTER = timedelta(hours=24)
+# A 304 is trusted only for this long: after it the feed is read in full again, so a change to the
+# injection screen is applied to a feed that has not changed.
+FULL_READ_EVERY = timedelta(hours=24)
+MAX_ERROR_KINDS = 20
+MAX_COLUMNS = 60
+SCHEDULE_BATCH = 20
+SCHEDULE_TIME_BUDGET_S = 240.0
+SCHEDULE_JITTER_S = 300
 
 _DDL = """
     CREATE TABLE IF NOT EXISTS m2m_connected_sites (
@@ -94,6 +114,19 @@ _DDL = """
         created_at            TEXT NOT NULL,
         default_currency      TEXT NOT NULL DEFAULT 'USD',
         currency_confirmed    INTEGER NOT NULL DEFAULT 0,
+        auto_sync_minutes     INTEGER,
+        next_sync_at          TEXT,
+        last_etag             TEXT,
+        last_modified_header  TEXT,
+        last_sync_status      TEXT NOT NULL DEFAULT 'NEVER',
+        last_checked_at       TEXT,
+        last_confirmed_at     TEXT,
+        last_full_read_at     TEXT,
+        last_parsed_count     INTEGER NOT NULL DEFAULT 0,
+        last_rejected_count   INTEGER NOT NULL DEFAULT 0,
+        last_errors_json      TEXT NOT NULL DEFAULT '[]',
+        last_verify_result    TEXT,
+        last_verify_at        TEXT,
         UNIQUE(store_id, domain)
     );
     CREATE INDEX IF NOT EXISTS idx_m2m_connected_sites_store
@@ -132,8 +165,24 @@ _ADDED_COLUMNS = (
     ("m2m_connected_items", (("price_amount", "TEXT"), ("currency", "TEXT NOT NULL DEFAULT 'USD'"),
                              ("in_stock", "INTEGER NOT NULL DEFAULT 1"))),
     ("m2m_connected_sites", (("default_currency", "TEXT NOT NULL DEFAULT 'USD'"),
-                             ("currency_confirmed", "INTEGER NOT NULL DEFAULT 0"))),
+                             ("currency_confirmed", "INTEGER NOT NULL DEFAULT 0"),
+                             # Catalog Pro PR-D. The old sync_interval_minutes column was stored and
+                             # never read; honouring it would put every existing site on an hourly
+                             # schedule nobody chose, so the schedule lives in a new column, NULL = manual.
+                             ("auto_sync_minutes", "INTEGER"), ("next_sync_at", "TEXT"),
+                             ("last_etag", "TEXT"), ("last_modified_header", "TEXT"),
+                             ("last_sync_status", "TEXT NOT NULL DEFAULT 'NEVER'"),
+                             ("last_checked_at", "TEXT"), ("last_confirmed_at", "TEXT"),
+                             ("last_full_read_at", "TEXT"),
+                             ("last_parsed_count", "INTEGER NOT NULL DEFAULT 0"),
+                             ("last_rejected_count", "INTEGER NOT NULL DEFAULT 0"),
+                             ("last_errors_json", "TEXT NOT NULL DEFAULT '[]'"),
+                             ("last_verify_result", "TEXT"), ("last_verify_at", "TEXT"))),
 )
+# An index on an added column cannot sit in the registered DDL: on an older database the CREATE
+# TABLE is skipped and the index would name a column that does not exist yet.
+_ADDED_INDEXES = ("CREATE INDEX IF NOT EXISTS idx_m2m_connected_sites_due"
+                  " ON m2m_connected_sites(next_sync_at)",)
 
 
 @contextmanager
@@ -157,6 +206,11 @@ def _conn() -> Generator[Any, None, None]:
                     now = {r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
                     if name not in now:
                         log.warning("connected sites column %s could not be added", name, exc_info=True)
+        for ddl in _ADDED_INDEXES:
+            try:
+                con.execute(ddl)
+            except Exception:
+                log.warning("connected sites index could not be created", exc_info=True)
         yield con
 
 
@@ -241,10 +295,53 @@ def _check_hop(url: str, domain: str) -> None:
         raise sf.StoreInvalidError("a redirect to another domain was refused")
 
 
-def fetch(url: str, domain: str, *, accept: str = "*/*") -> bytes:
-    """GET *url* (the verified domain only) and return at most MAX_BYTES of body."""
+@dataclass
+class FetchResult:
+    status: int                 # 200, or 304 when a conditional request was sent and honoured
+    body: bytes = b""
+    etag: str | None = None     # validated validators, safe to store and send back
+    last_modified: str | None = None
+
+
+_ETAG = re.compile(r'(W/)?"[\x21\x23-\x7e]{0,250}"')
+
+
+def clean_etag(raw: str | None) -> str | None:
+    """An entity tag as RFC 9110 spells it, ASCII only and short: anything else is not kept or sent."""
+    v = (raw or "").strip()
+    return v if len(v) <= 256 and _ETAG.fullmatch(v) else None
+
+
+def clean_last_modified(raw: str | None) -> str | None:
+    """An HTTP date, re-written in the one IMF-fixdate form; a date in the future is not trusted."""
+    v = (raw or "").strip()
+    if not v or len(v) > 64 or not v.isascii() or any(c in v for c in "\r\n"):
+        return None
+    try:
+        dt = parsedate_to_datetime(v)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if dt is None or dt.tzinfo is None:
+        return None
+    dt = dt.astimezone(UTC)
+    if dt > datetime.now(UTC) + timedelta(days=1):
+        return None
+    return format_datetime(dt, usegmt=True)
+
+
+def fetch_conditional(url: str, domain: str, *, accept: str = "*/*",
+                      etag: str | None = None, last_modified: str | None = None) -> FetchResult:
+    """GET *url* (the verified domain only). With validators, a 304 is returned as such.
+
+    A 304 to a request that carried no validator is an error, never "nothing changed".
+    """
     import httpx
 
+    conditional: dict[str, str] = {}
+    if clean_etag(etag):
+        conditional["If-None-Match"] = clean_etag(etag) or ""
+    if clean_last_modified(last_modified):
+        conditional["If-Modified-Since"] = clean_last_modified(last_modified) or ""
     for _hop in range(MAX_HOPS + 1):
         _check_hop(url, domain)
         try:
@@ -252,7 +349,7 @@ def fetch(url: str, domain: str, *, accept: str = "*/*") -> bytes:
             _assert_public_ip(urlparse(connect_url).hostname or "")
         except (net_guard.SSRFError, ValueError) as exc:
             raise sf.StoreInvalidError("the address resolves to a network that is not allowed") from exc
-        headers = {"Host": host_header, "Accept": accept, "User-Agent": "ShadowWardenSiteCheck/1.0"}
+        headers = {"Host": host_header, "Accept": accept, "User-Agent": "ShadowWardenSiteCheck/1.0"} | conditional
         try:
             with httpx.Client(timeout=FETCH_TIMEOUT_S, follow_redirects=False,
                               transport=_TRANSPORT, verify=_VERIFY) as client, \
@@ -264,6 +361,9 @@ def fetch(url: str, domain: str, *, accept: str = "*/*") -> bytes:
                         raise sf.StoreInvalidError("the site answered with an empty redirect")
                     url = urljoin(url, nxt)
                     continue
+                if resp.status_code == 304 and conditional:
+                    return FetchResult(304, b"", clean_etag(resp.headers.get("etag")),
+                                       clean_last_modified(resp.headers.get("last-modified")))
                 if resp.status_code != 200:
                     raise sf.StoreInvalidError(f"the site answered HTTP {resp.status_code}")
                 declared = resp.headers.get("content-length", "")
@@ -274,10 +374,16 @@ def fetch(url: str, domain: str, *, accept: str = "*/*") -> bytes:
                     body += chunk
                     if len(body) > MAX_BYTES:
                         raise sf.StoreInvalidError("the response is larger than 2 MiB")
-                return bytes(body)
+                return FetchResult(200, bytes(body), clean_etag(resp.headers.get("etag")),
+                                   clean_last_modified(resp.headers.get("last-modified")))
         except httpx.HTTPError as exc:
             raise sf.StoreInvalidError("the site could not be reached over https") from exc
     raise sf.StoreInvalidError("too many redirects")
+
+
+def fetch(url: str, domain: str, *, accept: str = "*/*") -> bytes:
+    """GET *url* (the verified domain only) and return at most MAX_BYTES of body."""
+    return fetch_conditional(url, domain, accept=accept).body
 
 
 def _dns_txt(name: str) -> list[str]:
@@ -399,21 +505,56 @@ def _stock_flag(raw: Any) -> bool:
     return word in ("", "instock", "available", "limitedavailability", "onlineonly")
 
 
+@dataclass
+class ParseReport:
+    """What a read rejected or dropped, as (field, reason) counts and the first row number.
+
+    Never a value, a title or an id from the feed: only our own field names and reason codes,
+    so the summary can be stored and shown without keeping any of the client's text.
+    """
+    rejected: int = 0
+    counts: Counter = field(default_factory=Counter)
+    first_row: dict = field(default_factory=dict)
+
+    def note(self, row: int, fld: str, reason: str) -> None:
+        key = (fld, reason)
+        self.counts[key] += 1
+        self.first_row.setdefault(key, row)
+
+    def reject(self, row: int, fld: str, reason: str) -> None:
+        self.rejected += 1
+        self.note(row, fld, reason)
+
+    def summary(self) -> list[dict[str, Any]]:
+        top = sorted(self.counts.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_ERROR_KINDS]
+        return [{"field": f, "reason": r, "count": n, "first_row": self.first_row[(f, r)]}
+                for (f, r), n in top]
+
+
 def _item(ext_id: Any, title: Any, description: Any, brand: Any, gtin: Any, url: Any,
           image: Any, cart_ref: Any, attrs: Any = None, *, price: Any = None, currency: Any = None,
-          in_stock: bool = True) -> dict[str, Any] | None:
+          in_stock: bool = True, report: ParseReport | None = None, row: int = 0) -> dict[str, Any] | None:
+    rep = report if report is not None else ParseReport()
     ext = _text(str(ext_id) if ext_id not in (None, "") else "", 100)
     name = _text(title, 200)
     if not ext or not name:
+        rep.reject(row, "id" if not ext else "title", "missing")
         return None
     g = ""
     if isinstance(gtin, str | int) and str(gtin).strip():
         try:
             g = gtin_mod.normalize(str(gtin))
         except gtin_mod.GtinError:
+            rep.note(row, "gtin", "invalid")
             g = ""
-    img = clean_image_url(_text(image, 500))
+    raw_image = _text(image, 500)
+    img = clean_image_url(raw_image)
+    if raw_image and not img:
+        rep.note(row, "image_link", "not_public_https")
     amount, cur = clean_price(price, currency)
+    if price not in (None, "") and amount is None:
+        known = str(currency or "").strip().upper() in EXTERNAL_MINOR_DIGITS
+        rep.note(row, "price", "invalid_amount" if known else "unknown_currency")
     return {"ext_id": ext, "title": name, "description": _text(description, 2000),
             "brand": _text(brand, 120), "gtin": g, "url": _text(url, 500),
             "image_url": img,
@@ -428,7 +569,7 @@ def _local(tag: str) -> str:
 XML_ATTRS = ("color", "material", "size", "pattern", "gender", "age_group", "condition", "product_type", "mpn")
 
 
-def parse_merchant_xml(data: bytes) -> list[dict[str, Any]]:
+def parse_merchant_xml(data: bytes, report: ParseReport | None = None) -> list[dict[str, Any]]:
     from defusedxml.common import DefusedXmlException
     from defusedxml.ElementTree import ParseError
     from defusedxml.ElementTree import fromstring as safe_fromstring
@@ -436,17 +577,20 @@ def parse_merchant_xml(data: bytes) -> list[dict[str, Any]]:
         root = safe_fromstring(data, forbid_dtd=True)
     except (DefusedXmlException, ParseError, ValueError) as exc:
         raise sf.StoreInvalidError("the feed is not valid XML (DTDs and entities are refused)") from exc
-    out = []
+    out: list[dict[str, Any]] = []
+    row = 0
     for node in root.iter():
         if _local(node.tag) not in ("item", "entry"):
             continue
+        row += 1
         f = {_local(c.tag): (c.text or "") for c in node}
         link = f.get("link", "") or next((c.get("href", "") for c in node if _local(c.tag) == "link"), "")
         amount, _, cur = f.get("price", "").strip().partition(" ")  # Google format: "19.99 USD"
         it = _item(f.get("id"), f.get("title"), f.get("description") or f.get("summary"),
                    f.get("brand"), f.get("gtin"), link, f.get("image_link"), f.get("id"),
                    {k: f[k] for k in XML_ATTRS if f.get(k)},
-                   price=amount, currency=cur, in_stock=_stock_flag(f.get("availability")))
+                   price=amount, currency=cur, in_stock=_stock_flag(f.get("availability")),
+                   report=report, row=row)
         if it:
             out.append(it)
         if len(out) >= MAX_ITEMS:
@@ -454,7 +598,8 @@ def parse_merchant_xml(data: bytes) -> list[dict[str, Any]]:
     return out
 
 
-def parse_shopify_json(data: bytes, domain: str, currency: str | None = None) -> list[dict[str, Any]]:
+def parse_shopify_json(data: bytes, domain: str, currency: str | None = None,
+                       report: ParseReport | None = None) -> list[dict[str, Any]]:
     """``currency`` is the seller-confirmed one. products.json carries no currency, so without it no price is read."""
     try:
         doc = json.loads(data.decode("utf-8"))
@@ -464,8 +609,10 @@ def parse_shopify_json(data: bytes, domain: str, currency: str | None = None) ->
     if not isinstance(products, list):
         raise sf.StoreInvalidError('a Shopify feed must look like {"products": [...]}')
     out = []
-    for p in products[:MAX_ITEMS]:
+    for row, p in enumerate(products[:MAX_ITEMS], start=1):
         if not isinstance(p, dict):
+            if report is not None:
+                report.reject(row, "product", "not_an_object")
             continue
         variants = [v for v in (p.get("variants") or []) if isinstance(v, dict)]
         v0 = variants[0] if variants else {}
@@ -485,7 +632,7 @@ def parse_shopify_json(data: bytes, domain: str, currency: str | None = None) ->
         in_stock = bool(v0.get("available", True))
         it = _item(p.get("id"), p.get("title"), p.get("body_html"), p.get("vendor"),
                    v0.get("barcode"), link, (images[0].get("src") if images else ""), v0.get("id"), attrs,
-                   price=price, currency=currency, in_stock=in_stock)
+                   price=price, currency=currency, in_stock=in_stock, report=report, row=row)
         if it:
             out.append(it)
     return out
@@ -508,7 +655,7 @@ def _walk_products(node: Any, found: list[dict]) -> None:
         _walk_products(node.get("item"), found)
 
 
-def parse_jsonld(data: bytes) -> list[dict[str, Any]]:
+def parse_jsonld(data: bytes, report: ParseReport | None = None) -> list[dict[str, Any]]:
     page = data.decode("utf-8", "replace")
     nodes: list[dict] = []
     blocks = _LD.findall(page)
@@ -525,7 +672,7 @@ def parse_jsonld(data: bytes) -> list[dict[str, Any]]:
     # A page may declare its price currency once, in a meta tag, instead of in each offer.
     page_currency = attribution.extract_meta_currency(page)
     out = []
-    for n in nodes[:MAX_ITEMS]:
+    for row, n in enumerate(nodes[:MAX_ITEMS], start=1):
         brand = n.get("brand")
         brand = brand.get("name") if isinstance(brand, dict) else brand
         img = n.get("image")
@@ -541,18 +688,146 @@ def parse_jsonld(data: bytes) -> list[dict[str, Any]]:
                       if isinstance(o, dict)), {})
         it = _item(ext, n.get("name"), n.get("description"), brand, gtin, n.get("url"), img,
                    n.get("sku"), attrs, price=offer.get("price"), currency=offer.get("priceCurrency") or page_currency,
-                   in_stock=_stock_flag(offer.get("availability")))
+                   in_stock=_stock_flag(offer.get("availability")), report=report, row=row)
         if it:
             out.append(it)
     return out
 
 
-def parse_feed(connector: str, data: bytes, domain: str, currency: str | None = None) -> list[dict[str, Any]]:
+# Column names a CSV/TSV or JSON feed may use for each field (Google Merchant names first).
+FIELD_ALIASES: dict[str, tuple[str, ...]] = {
+    "id": ("id", "sku", "item_id", "product_id", "offer_id"),
+    "title": ("title", "name", "product_name"),
+    "description": ("description", "body", "summary", "body_html"),
+    "link": ("link", "url", "product_url"),
+    "image_link": ("image_link", "image", "image_url"),
+    "price": ("price", "sale_price_amount", "amount"),
+    "currency": ("currency", "price_currency"),
+    "availability": ("availability", "stock_status"),
+    "brand": ("brand", "vendor", "manufacturer"),
+    "gtin": ("gtin", "barcode", "ean", "upc"),
+}
+
+
+def _split_price(raw: Any, currency: Any) -> tuple[Any, Any]:
+    """"19.99 USD" (Google's form) or a bare amount next to a currency field."""
+    if isinstance(raw, dict):
+        return raw.get("amount", raw.get("value")), raw.get("currency") or currency
+    text = str(raw if raw is not None else "").strip()
+    amount, sep, cur = text.partition(" ")
+    if not sep:
+        return text, currency
+    if currency and str(currency).strip().upper() != cur.strip().upper():
+        return amount, None          # two currencies for one price: no price, reported as unknown
+    return amount, cur
+
+
+def _row_item(get: Any, row: int, report: ParseReport) -> dict[str, Any] | None:
+    amount, cur = _split_price(get("price"), get("currency"))
+    attrs = {k: get(k) for k in XML_ATTRS if get(k)}
+    return _item(get("id"), get("title"), get("description"), get("brand"), get("gtin"), get("link"),
+                 get("image_link"), get("id"), attrs, price=amount, currency=cur,
+                 in_stock=_stock_flag(get("availability")), report=report, row=row)
+
+
+def parse_delimited(data: bytes, delimiter: str, report: ParseReport | None = None) -> list[dict[str, Any]]:
+    """A CSV or TSV product feed with a header row. The delimiter is the one the seller chose."""
+    rep = report if report is not None else ParseReport()
+    kind = "TSV" if delimiter == "\t" else "CSV"
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise sf.StoreInvalidError(f"the {kind} feed is not UTF-8 text") from exc
+    try:
+        reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+        header = next(reader, None)
+        if not header:
+            raise sf.StoreInvalidError(f"the {kind} feed is empty")
+        cols = [_text(h, 60).lower().replace(" ", "_").replace("-", "_") for h in header[:MAX_COLUMNS]]
+        index: dict[str, int] = {}
+        for i, c in enumerate(cols):
+            for fld, aliases in FIELD_ALIASES.items():
+                if c in aliases and fld not in index:
+                    index[fld] = i
+            if c in XML_ATTRS and c not in index:
+                index[c] = i
+        missing = [f for f in ("id", "title") if f not in index]
+        if missing:
+            raise sf.StoreInvalidError(
+                f"the {kind} header has no {' or '.join(missing)} column"
+                f" (is the feed {'tab' if kind == 'CSV' else 'comma'}-separated?)")
+        out: list[dict[str, Any]] = []
+        for row, cells in enumerate(reader, start=2):
+            if not any(c.strip() for c in cells):
+                continue
+            if len(out) >= MAX_ITEMS:
+                rep.note(row, "feed", "row_limit_reached")
+                continue
+
+            def get(fld: str, cells: list[str] = cells) -> str:
+                i = index.get(fld)
+                return cells[i] if i is not None and i < len(cells) else ""
+            it = _row_item(get, row, rep)
+            if it:
+                out.append(it)
+    except csv.Error as exc:
+        raise sf.StoreInvalidError(f"the {kind} feed could not be read") from exc
+    return out
+
+
+def parse_json_feed(data: bytes, report: ParseReport | None = None) -> list[dict[str, Any]]:
+    """A list of products, or {"items": [...]} / {"products": [...]}, with Merchant-style field names."""
+    rep = report if report is not None else ParseReport()
+    try:
+        doc = json.loads(data.decode("utf-8-sig"), parse_float=str)  # an amount is never a float
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise sf.StoreInvalidError("the feed is not valid JSON") from exc
+    products = doc if isinstance(doc, list) else (
+        (doc.get("items") if isinstance(doc.get("items"), list) else doc.get("products"))
+        if isinstance(doc, dict) else None)
+    if not isinstance(products, list):
+        raise sf.StoreInvalidError('a JSON feed must be a list of products, or {"items": [...]}')
+    out: list[dict[str, Any]] = []
+    for row, p in enumerate(products, start=1):
+        if len(out) >= MAX_ITEMS:
+            rep.note(row, "feed", "row_limit_reached")
+            break
+        if not isinstance(p, dict):
+            rep.reject(row, "product", "not_an_object")
+            continue
+        keys = {str(k).lower(): k for k in list(p)[:MAX_COLUMNS]}
+
+        def get(fld: str, p: dict = p, keys: dict = keys) -> Any:
+            for alias in FIELD_ALIASES.get(fld, (fld,)):
+                if alias in keys:
+                    v = p[keys[alias]]
+                    if fld == "image_link" and isinstance(v, list):
+                        v = v[0] if v else ""
+                    if fld == "brand" and isinstance(v, dict):
+                        v = v.get("name")
+                    if isinstance(v, bool):
+                        return ("in_stock" if v else "out_of_stock") if fld == "availability" else ""
+                    return v if isinstance(v, str | int | dict) else ""
+            return ""
+        it = _row_item(get, row, rep)
+        if it:
+            out.append(it)
+    return out
+
+
+def parse_feed(connector: str, data: bytes, domain: str, currency: str | None = None,
+               report: ParseReport | None = None) -> list[dict[str, Any]]:
     if connector == "MERCHANT_XML":
-        return parse_merchant_xml(data)
+        return parse_merchant_xml(data, report)
     if connector == "SHOPIFY_JSON":
-        return parse_shopify_json(data, domain, currency)
-    return parse_jsonld(data)
+        return parse_shopify_json(data, domain, currency, report)
+    if connector == "CSV_FEED":
+        return parse_delimited(data, ",", report)
+    if connector == "TSV_FEED":
+        return parse_delimited(data, "\t", report)
+    if connector == "JSON_FEED":
+        return parse_json_feed(data, report)
+    return parse_jsonld(data, report)
 
 
 # ── Screening and scoring ─────────────────────────────────────────────────────
@@ -593,11 +868,47 @@ def score_item(it: dict[str, Any]) -> dict[str, Any]:
 
 # ── Persistence ───────────────────────────────────────────────────────────────
 
+def _parse_ts(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def freshness(site: dict[str, Any], now: datetime | None = None) -> str:
+    """FRESH / STALE / NEVER_READ for an active source, else its status (QUARANTINED, PAUSED, ...).
+
+    A source is fresh while a read (or a 304 that confirmed the last read) happened within 24 hours.
+    It says only that the feed was read, not that the client's shop is current.
+    """
+    if site.get("status") != "ACTIVE":
+        return str(site.get("status"))
+    confirmed = _parse_ts(site.get("last_confirmed_at") or site.get("last_synced_at"))
+    if confirmed is None:
+        return "NEVER_READ"
+    return "STALE" if (now or datetime.now(UTC)) - confirmed > STALE_AFTER else "FRESH"
+
+
+def _errors(raw: Any) -> list[dict[str, Any]]:
+    try:
+        val = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    return val if isinstance(val, list) else []
+
+
 def _view(row: Any) -> dict[str, Any]:
     d = dict(row)
     d.pop("tenant_id", None)
-    # MERCHANT_XML and JSON-LD name the currency in every price; only a Shopify feed needs the seller.
+    # Feeds other than Shopify name the currency in every price; only a Shopify feed needs the seller.
     d["currency_confirmed"] = bool(d.get("currency_confirmed")) or d.get("connector_type") != "SHOPIFY_JSON"
+    # The legacy column was stored and never read; the schedule the seller chose is auto_sync_minutes.
+    d["sync_interval_minutes"] = d.pop("auto_sync_minutes", None)
+    d["last_errors"] = _errors(d.pop("last_errors_json", "[]"))
+    d["has_etag"] = bool(d.pop("last_etag", None))
+    d["has_last_modified"] = bool(d.pop("last_modified_header", None))
+    d["freshness"] = freshness(d)
+    d["stale"] = d["freshness"] == "STALE"
     return d
 
 
@@ -612,8 +923,13 @@ def _owned(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
 
 
 def create_site(store_id: str, tenant_id: str, *, domain: str, connector_type: str, feed_url: str,
-                verification_method: str, handoff_mode: str, sync_interval_minutes: int) -> dict[str, Any]:
+                verification_method: str, handoff_mode: str,
+                sync_interval_minutes: int | None = None) -> dict[str, Any]:
     sf.get_store(store_id, tenant_id)
+    if connector_type not in CONNECTOR_TYPES:
+        raise sf.StoreInvalidError("unsupported feed format")
+    if sync_interval_minutes is not None and sync_interval_minutes not in SYNC_INTERVALS:
+        raise sf.StoreInvalidError("the schedule must be manual, hourly, every 6 hours or daily")
     d = clean_domain(domain)
     url = clean_feed_url(feed_url, d)
     sid = uuid.uuid4().hex
@@ -622,11 +938,12 @@ def create_site(store_id: str, tenant_id: str, *, domain: str, connector_type: s
         cur = con.execute(
             "INSERT INTO m2m_connected_sites(id, tenant_id, store_id, domain, connector_type, feed_url,"
             " verification_method, verification_token, handoff_mode, sync_interval_minutes, status,"
-            " created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE"
+            " created_at, auto_sync_minutes, next_sync_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE"
             " (SELECT COUNT(*) FROM m2m_connected_sites WHERE tenant_id=? AND store_id=?) < ?"
             " AND NOT EXISTS (SELECT 1 FROM m2m_connected_sites WHERE store_id=? AND domain=?)",
             (sid, tenant_id, store_id, d, connector_type, url, verification_method, token, handoff_mode,
-             sync_interval_minutes, "PENDING_VERIFICATION", _now(),
+             sync_interval_minutes or 0, "PENDING_VERIFICATION", _now(), sync_interval_minutes,
+             _now() if sync_interval_minutes else None,
              tenant_id, store_id, MAX_SITES_PER_STORE, store_id, d))
         if cur.rowcount != 1:
             exists = con.execute("SELECT 1 FROM m2m_connected_sites WHERE store_id=? AND domain=?",
@@ -656,17 +973,51 @@ def verify_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
         return _view(site)
     expected = site["verification_token"]
     if site["verification_method"] == "WELL_KNOWN_FILE":
-        body = fetch(f"https://{site['domain']}{WELL_KNOWN_PATH}", site["domain"], accept="text/plain")
+        try:
+            body = fetch(f"https://{site['domain']}{WELL_KNOWN_PATH}", site["domain"], accept="text/plain")
+        except sf.StoreInvalidError as exc:
+            _verify_failed(site_id, tenant_id, "FILE_UNREACHABLE",
+                           f"{WELL_KNOWN_PATH} could not be read: {exc}")
         seen = [body.decode("utf-8", "replace").strip()]
+        missing, mismatch = ("FILE_EMPTY", f"{WELL_KNOWN_PATH} is empty") if not seen[0] else (None, None)
     else:
         seen = [v.strip() for v in _dns_txt(DNS_PREFIX + site["domain"])]
+        missing, mismatch = (("NO_TXT_RECORD", f"no TXT record was found at {DNS_PREFIX}{site['domain']}")
+                             if not seen else (None, None))
+    if missing:
+        _verify_failed(site_id, tenant_id, missing, str(mismatch))
     if not any(hmac.compare_digest(s.encode(), expected.encode()) for s in seen):
-        raise sf.StoreInvalidError(
-            "the verification token was not found; publish it exactly as shown, then try again")
+        where = WELL_KNOWN_PATH if site["verification_method"] == "WELL_KNOWN_FILE" else "the TXT record"
+        _verify_failed(site_id, tenant_id, "TOKEN_MISMATCH",
+                       f"{where} does not hold the token; publish it exactly as shown, then try again")
     with _db_lock, _conn() as con:
-        con.execute("UPDATE m2m_connected_sites SET status='ACTIVE', verified_at=? WHERE id=?",
-                    (_now(), site_id))
+        con.execute("UPDATE m2m_connected_sites SET status='ACTIVE', verified_at=?, last_verify_result='OK',"
+                    " last_verify_at=? WHERE id=?", (_now(), _now(), site_id))
     return get_site(site_id, store_id, tenant_id)
+
+
+VERIFY_RESULTS = ("OK", "FILE_UNREACHABLE", "FILE_EMPTY", "NO_TXT_RECORD", "TOKEN_MISMATCH")
+
+
+def _verify_failed(site_id: str, tenant_id: str, code: str, message: str) -> NoReturn:
+    """Record why the ownership check failed (a code of ours, never what the site served), then raise."""
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE m2m_connected_sites SET last_verify_result=?, last_verify_at=?"
+                    " WHERE id=? AND tenant_id=?", (code, _now(), site_id, tenant_id))
+    raise sf.StoreInvalidError(message)
+
+
+def _record_failure(site_id: str, tenant_id: str, status: str, errors: list[dict[str, Any]]) -> None:
+    """A failed read keeps the items and the status it had; it only records what went wrong.
+
+    The validators are dropped: the next read is a full one, never a 304 that would vouch for a
+    read that did not succeed.
+    """
+    with _db_lock, _conn() as con:
+        con.execute(
+            "UPDATE m2m_connected_sites SET last_sync_status=?, last_checked_at=?, last_errors_json=?,"
+            " last_etag=NULL, last_modified_header=NULL WHERE id=? AND tenant_id=?",
+            (status, _now(), json.dumps(errors[:MAX_ERROR_KINDS]), site_id, tenant_id))
 
 
 def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
@@ -676,15 +1027,51 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
     if site["status"] == "PAUSED":
         raise sf.StoreConflictError("the source is paused; resume it first")
     accept = {"MERCHANT_XML": "application/xml,text/xml", "SHOPIFY_JSON": "application/json",
-              "SCHEMA_JSONLD": "text/html"}[site["connector_type"]]
-    data = fetch(site["feed_url"], site["domain"], accept=accept)
+              "SCHEMA_JSONLD": "text/html", "CSV_FEED": "text/csv,text/plain",
+              "TSV_FEED": "text/tab-separated-values,text/plain",
+              "JSON_FEED": "application/json"}[site["connector_type"]]
+    # Validators are sent only for a source whose last read was clean, published, and full within
+    # FULL_READ_EVERY: a 304 can then only ever confirm a read that passed the screen.
+    full = _parse_ts(site.get("last_full_read_at"))
+    trusted = (site["status"] == "ACTIVE" and bool(site["items_eligible"])
+               and site.get("last_sync_status") in ("OK", "NOT_MODIFIED")
+               and full is not None and datetime.now(UTC) - full < FULL_READ_EVERY)
+    try:
+        res = fetch_conditional(site["feed_url"], site["domain"], accept=accept,
+                                etag=site.get("last_etag") if trusted else None,
+                                last_modified=site.get("last_modified_header") if trusted else None)
+    except sf.StoreInvalidError as exc:
+        _record_failure(site_id, tenant_id, "FETCH_ERROR", [{"field": "fetch", "reason": str(exc)[:200],
+                                                             "count": 1, "first_row": 0}])
+        raise
+    if res.status == 304:
+        with _db_lock, _conn() as con:
+            cur = con.execute(
+                "UPDATE m2m_connected_sites SET last_sync_status='NOT_MODIFIED', last_checked_at=?,"
+                " last_confirmed_at=?, last_etag=COALESCE(?, last_etag),"
+                " last_modified_header=COALESCE(?, last_modified_header)"
+                " WHERE id=? AND tenant_id=? AND status='ACTIVE' AND items_eligible=1",
+                (_now(), _now(), res.etag, res.last_modified, site_id, tenant_id))
+        if cur.rowcount != 1:
+            raise sf.StoreConflictError("the source changed while it was being read; nothing was changed")
+        log.info("connected site not modified")
+        return get_site(site_id, store_id, tenant_id)
+    data = res.body
+    report = ParseReport()
     try:
         confirmed = (site["connector_type"] == "SHOPIFY_JSON" and bool(site.get("currency_confirmed"))
                      and site.get("default_currency") in EXTERNAL_MINOR_DIGITS)
         items = parse_feed(site["connector_type"], data, site["domain"],
-                           site["default_currency"] if confirmed else None)
+                           site["default_currency"] if confirmed else None, report)
         screen_items(items, site["domain"])
+    except sf.StoreInvalidError as exc:
+        _record_failure(site_id, tenant_id, "PARSE_ERROR",
+                        [{"field": "feed", "reason": str(exc)[:200], "count": 1, "first_row": 0},
+                         *report.summary()])
+        raise
     except QuarantineError as exc:
+        _record_failure(site_id, tenant_id, "QUARANTINED",
+                        [{"field": "screen", "reason": exc.reason, "count": 1, "first_row": 0}])
         with _db_lock, _conn() as con:
             # An owner who paused or removed the source while it was being read keeps that decision.
             # The database decides the transition: two workers may both have read ACTIVE.
@@ -709,11 +1096,14 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
         # while the fetch was in flight would otherwise be undone by this write.
         cur = con.execute(
             "UPDATE m2m_connected_sites SET status='ACTIVE', quarantine_reason=NULL, items_eligible=1,"
-            " imported_sku_count=?, ai_ready_sku_count=?, last_synced_at=?"
+            " imported_sku_count=?, ai_ready_sku_count=?, last_synced_at=?, last_sync_status='OK',"
+            " last_checked_at=?, last_confirmed_at=?, last_full_read_at=?, last_parsed_count=?,"
+            " last_rejected_count=?, last_errors_json=?, last_etag=?, last_modified_header=?"
             " WHERE id=? AND tenant_id=? AND status!='PAUSED' AND verified_at IS NOT NULL"
             " AND default_currency=? AND currency_confirmed=?",
-            (len(scored), ready, _now(), site_id, tenant_id, site["default_currency"],
-             1 if site["currency_confirmed"] else 0))
+            (len(scored), ready, _now(), _now(), _now(), _now(), len(scored), report.rejected,
+             json.dumps(report.summary()), res.etag, res.last_modified,
+             site_id, tenant_id, site["default_currency"], 1 if site["currency_confirmed"] else 0))
         if cur.rowcount != 1:
             gone = con.execute("SELECT 1 FROM m2m_connected_sites WHERE id=? AND tenant_id=?",
                                (site_id, tenant_id)).fetchone() is None
@@ -744,8 +1134,8 @@ def set_status(site_id: str, store_id: str, tenant_id: str, status: str) -> dict
         raise sf.StoreConflictError("a quarantined source clears only after a clean sync")
     with _db_lock, _conn() as con:
         # Pausing or resuming never makes old rows eligible: only a clean sync does that.
-        con.execute("UPDATE m2m_connected_sites SET status=?, items_eligible=0 WHERE id=? AND tenant_id=?",
-                    (status, site_id, tenant_id))
+        con.execute("UPDATE m2m_connected_sites SET status=?, items_eligible=0, last_etag=NULL,"
+                    " last_modified_header=NULL WHERE id=? AND tenant_id=?", (status, site_id, tenant_id))
     return get_site(site_id, store_id, tenant_id)
 
 
@@ -764,11 +1154,118 @@ def set_currency(site_id: str, store_id: str, tenant_id: str, currency: str, con
     if site["default_currency"] == cur and bool(site["currency_confirmed"]) == confirmed:
         return get_site(site_id, store_id, tenant_id)  # the same answer again: keep what was read
     with _db_lock, _conn() as con:
-        con.execute("UPDATE m2m_connected_sites SET default_currency=?, currency_confirmed=?, items_eligible=0"
-                    " WHERE id=? AND tenant_id=?", (cur, 1 if confirmed else 0, site_id, tenant_id))
+        con.execute("UPDATE m2m_connected_sites SET default_currency=?, currency_confirmed=?, items_eligible=0,"
+                    " last_etag=NULL, last_modified_header=NULL WHERE id=? AND tenant_id=?",
+                    (cur, 1 if confirmed else 0, site_id, tenant_id))
         con.execute("UPDATE m2m_connected_items SET price_amount=NULL WHERE site_id=? AND tenant_id=?",
                     (site_id, tenant_id))
     return get_site(site_id, store_id, tenant_id)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def set_schedule(site_id: str, store_id: str, tenant_id: str, minutes: int | None) -> dict[str, Any]:
+    """Manual (None), hourly, every 6 hours or daily. The first scheduled read is due at once
+    when the last confirmed read is older than the interval, otherwise one interval after it."""
+    site = _owned(site_id, store_id, tenant_id)
+    if minutes is not None and minutes not in SYNC_INTERVALS:
+        raise sf.StoreInvalidError("the schedule must be manual, hourly, every 6 hours or daily")
+    nxt: str | None = None
+    if minutes is not None:
+        now = datetime.now(UTC)
+        last = _parse_ts(site.get("last_confirmed_at") or site.get("last_synced_at"))
+        nxt = _iso(max(now, last + timedelta(minutes=minutes)) if last else now)
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE m2m_connected_sites SET auto_sync_minutes=?, next_sync_at=?"
+                    " WHERE id=? AND tenant_id=?", (minutes, nxt, site_id, tenant_id))
+    return get_site(site_id, store_id, tenant_id)
+
+
+def diagnostics(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
+    """The last read of one source: counts, reason codes and dates. No feed text, ever."""
+    v = get_site(site_id, store_id, tenant_id)
+    return {
+        "site_id": v["id"], "domain": v["domain"], "connector_type": v["connector_type"],
+        "status": v["status"], "verified": bool(v["verified_at"]), "verified_at": v["verified_at"],
+        "last_verify_result": v.get("last_verify_result"), "last_verify_at": v.get("last_verify_at"),
+        "sync_interval_minutes": v["sync_interval_minutes"], "next_sync_at": v.get("next_sync_at"),
+        "last_sync_status": v.get("last_sync_status") or "NEVER",
+        "last_checked_at": v.get("last_checked_at"), "last_synced_at": v.get("last_synced_at"),
+        "last_confirmed_at": v.get("last_confirmed_at"), "last_full_read_at": v.get("last_full_read_at"),
+        "freshness": v["freshness"], "stale": v["stale"], "stale_after_hours": int(STALE_AFTER.total_seconds() // 3600),
+        "quarantine_reason": v.get("quarantine_reason"),
+        "accepted": v.get("last_parsed_count", 0), "rejected": v.get("last_rejected_count", 0),
+        "imported": v.get("imported_sku_count", 0), "ai_ready": v.get("ai_ready_sku_count", 0),
+        "errors": v["last_errors"],
+        "conditional": {"etag": v["has_etag"], "last_modified": v["has_last_modified"],
+                        "full_read_every_hours": int(FULL_READ_EVERY.total_seconds() // 3600)},
+        "note": ("Counts and reason codes from the last read of the client's own feed. The platform keeps "
+                 "no copy of the feed; a row number points to the row in the client's file."),
+    }
+
+
+def due_sites(now: datetime | None = None, limit: int = SCHEDULE_BATCH) -> list[dict[str, Any]]:
+    """Scheduled, verified, ACTIVE sources whose read is due. Paused, unverified and quarantined
+    sources are never read on a schedule: a quarantine clears only on the owner's own read."""
+    with _db_lock, _conn() as con:
+        rows = con.execute(
+            "SELECT id, store_id, tenant_id, auto_sync_minutes, next_sync_at FROM m2m_connected_sites"
+            " WHERE auto_sync_minutes IS NOT NULL AND next_sync_at IS NOT NULL AND next_sync_at<=?"
+            " AND status='ACTIVE' AND verified_at IS NOT NULL ORDER BY next_sync_at LIMIT ?",
+            (_iso(now or datetime.now(UTC)), limit)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _claim(site: dict[str, Any], now: datetime) -> bool:
+    """Move next_sync_at forward before the read, in one conditional UPDATE: of two workers that
+    saw the same due row, exactly one reads it."""
+    nxt = now + timedelta(minutes=int(site["auto_sync_minutes"]), seconds=secrets.randbelow(SCHEDULE_JITTER_S))
+    with _db_lock, _conn() as con:
+        cur = con.execute(
+            "UPDATE m2m_connected_sites SET next_sync_at=? WHERE id=? AND next_sync_at=?"
+            " AND auto_sync_minutes=? AND status='ACTIVE'",
+            (_iso(nxt), site["id"], site["next_sync_at"], site["auto_sync_minutes"]))
+    return cur.rowcount == 1
+
+
+def run_scheduled(now: datetime | None = None, *, limit: int = SCHEDULE_BATCH,
+                  time_budget_s: float = SCHEDULE_TIME_BUDGET_S) -> dict[str, int]:
+    """One tick of the schedule: read due sources one by one inside a time budget.
+
+    Every read goes through ``sync_site``: the same SSRF rules, size cap, screen and quarantine as
+    the owner's button. A failure is recorded on the source and the next one is read.
+    """
+    from . import ai_feeds
+
+    start = time.monotonic()
+    counts = Counter({"due": 0, "read": 0, "not_modified": 0, "failed": 0, "skipped": 0})
+    touched: set[str] = set()
+    for site in due_sites(now, limit):
+        counts["due"] += 1
+        if time.monotonic() - start > time_budget_s:
+            counts["skipped"] += 1
+            continue
+        if not _claim(site, now or datetime.now(UTC)):
+            counts["skipped"] += 1
+            continue
+        touched.add(site["store_id"])
+        try:
+            res = sync_site(site["id"], site["store_id"], site["tenant_id"])
+            counts["not_modified" if res.get("last_sync_status") == "NOT_MODIFIED" else "read"] += 1
+        except (sf.StoreNotFoundError, sf.StoreConflictError, sf.StoreInvalidError, SiteUnavailableError) as exc:
+            counts["failed"] += 1
+            log.info("scheduled site read failed: %s", type(exc).__name__)
+        except Exception as exc:     # one broken source must not stop the others
+            counts["failed"] += 1
+            log.warning("scheduled site read error: %s", type(exc).__name__)
+    for store_id in touched:
+        try:
+            ai_feeds.invalidate_store(store_id)
+        except Exception as exc:
+            log.warning("feed cache invalidation failed: %s", type(exc).__name__)
+    return dict(counts)
 
 
 def delete_site(site_id: str, store_id: str, tenant_id: str) -> None:

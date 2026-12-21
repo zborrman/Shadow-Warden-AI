@@ -527,13 +527,13 @@ def test_a_currency_change_during_a_read_is_not_undone_by_it(client, net, monkey
     site = _hex_site(sid, "shop")
     base = f"{API}/stores/{sid}/connected-sites/{site}"
     client.patch(base, json={"default_currency": "EUR", "currency_confirmed": True})
-    real = cs.fetch
+    real = cs.fetch_conditional    # the read a sync makes
 
     def withdraw_while_reading(*a, **k):
         data = real(*a, **k)
         cs.set_currency(site, sid, "tenant-a", "EUR", False)       # the seller withdraws mid-read
         return data
-    monkeypatch.setattr(cs, "fetch", withdraw_while_reading)
+    monkeypatch.setattr(cs, "fetch_conditional", withdraw_while_reading)
     assert client.post(f"{base}/sync").status_code == 409
     assert all(v[0] is None for v in _prices(site).values())         # nothing priced under a withdrawn answer
 

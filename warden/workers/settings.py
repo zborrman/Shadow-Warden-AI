@@ -79,6 +79,7 @@ from warden.workers.clearing_outbox_relay import (
     purge_clearing_outbox,
     relay_clearing_outbox,
 )
+from warden.workers.connected_sites_sync import sync_scheduled_connected_sites
 from warden.workers.content_filter import moderate_post
 from warden.workers.cve_scanner import scan_cves
 from warden.workers.dunning import process_dunning
@@ -246,6 +247,8 @@ class WorkerSettings:
         purge_clearing_outbox,
         # AML structuring sweep on the journal (FT-5)
         nightly_aml_scan,
+        # Connected client feeds on the owner's schedule (Catalog Pro PR-D)
+        sync_scheduled_connected_sites,
     )]
 
     cron_jobs = [
@@ -358,6 +361,9 @@ class WorkerSettings:
 
         # ── AML structuring sweep — daily 04:20 UTC (FT-5) ───────────────────
         cron(nightly_aml_scan, hour=4, minute=20, timeout=300),
+
+        # ── Connected client feeds on the owner's schedule — every 15 min (PR-D) ─
+        cron(sync_scheduled_connected_sites, minute={7, 22, 37, 52}, timeout=300),
     ]
 
     on_startup  = startup
