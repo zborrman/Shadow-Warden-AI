@@ -91,6 +91,8 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
   const [result, setResult] = useState<AgenticEvaluation | null>(null)
   const [note, setNote] = useState('')
   const seeded = useRef(false)
+  const latestEval = useRef(0) // the newest evaluation request or save wins; older answers are dropped
+  const [stale, setStale] = useState(false)
   const closeRef = useRef<HTMLButtonElement>(null)
 
   // The store's own return policy stands in for an empty link. It is shown, never copied into
@@ -123,6 +125,8 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
   const save = useMutation({
     mutationFn: () => storeApi.saveAgenticProfile(product.id, body()),
     onSuccess: r => {
+      latestEval.current++
+      setStale(false)
       setResult(r)
       qc.invalidateQueries({ queryKey: ['m2m-products', store.id] })
       qc.invalidateQueries({ queryKey: ['agentic', product.id] })
@@ -142,7 +146,10 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
   // A photo is saved on the server at once, so the saved score changes with it: take the fresh
   // evaluation (the form fields the seller is typing are left alone).
   const rescore = () => {
-    storeApi.agenticProfile(product.id).then(r => setResult(r.evaluation)).catch(() => undefined)
+    const seq = ++latestEval.current
+    storeApi.agenticProfile(product.id)
+      .then(r => { if (seq === latestEval.current) { setResult(r.evaluation); setStale(false) } })
+      .catch(() => { if (seq === latestEval.current) setStale(true) })
   }
 
   const tier = result ? TIER[result.tier] : null
@@ -183,6 +190,12 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
                   </span>
                   <span className="ml-auto text-xs text-slate-500">Complete at {result.threshold}+ with no flagged wording. Last saved result.</span>
                 </div>
+                {stale && (
+                  <p className="text-xs text-amber-300" role="status">
+                    The photos changed, but the score could not be refreshed and may be out of date.{' '}
+                    <button type="button" className="underline" onClick={rescore}>Retry</button>
+                  </p>
+                )}
                 {settings.isError && (
                   <p className="text-xs text-slate-400" role="status">The preview before saving is unavailable: the store settings did not load.</p>
                 )}
