@@ -28,6 +28,7 @@ from typing import Any
 
 from . import agentic_profile as agentic
 from . import (
+    ai_feed_diagnostics,
     ai_feeds,
     attribution,
     categories,
@@ -93,6 +94,7 @@ def export_tenant(tenant_id: str) -> dict[str, Any]:
         } | tm.export_store(sid, tenant_id) | agentic.export_store(sid, tenant_id)
         | csites.export_store(sid, tenant_id)
         | ai_feeds.export_store(sid, tenant_id)
+        | ai_feed_diagnostics.export_store(sid, tenant_id)
         | native_checkout.export_store(sid, tenant_id) | variants.export_store(sid, tenant_id)
         | sales_agent.export_store(sid, tenant_id)
         | sales_telemetry.export_store(sid, tenant_id)
@@ -134,7 +136,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
         removed["order_requests"] = con.execute(
             "DELETE FROM m2m_order_requests WHERE seller_tenant_id=?", (tenant_id,)).rowcount
 
-        for kind, sql in (_BY_TENANT | tm.PURGE_SQL | agentic.PURGE_SQL | csites.PURGE_SQL | ai_feeds.PURGE_SQL
+        for kind, sql in (_BY_TENANT | tm.PURGE_SQL | agentic.PURGE_SQL | csites.PURGE_SQL | ai_feeds.PURGE_SQL | ai_feed_diagnostics.PURGE_SQL
                      | sales_agent.PURGE_SQL | attribution.PURGE_SQL
                      | sales_telemetry.PURGE_SQL | sales_workbench.PURGE_SQL
                      | doc_reg.PURGE_SQL | scoped.PURGE_SQL

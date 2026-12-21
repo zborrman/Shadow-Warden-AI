@@ -47,6 +47,7 @@ export function StoreEditor({ store, onBack, initialTab = 'products', initialPro
 }) {
   const [tab, setTab] = useState<TabId>(initialTab)
   const [openProduct, setOpenProduct] = useState(initialProduct)  // a product a link asked to open, once
+  const [openProfile, setOpenProfile] = useState('')               // a product whose AI profile a link asked to open
   const { t } = useUi()
   const title = GROUPS.flatMap(g => g.items).find(i => i.id === tab)?.label
 
@@ -71,14 +72,14 @@ export function StoreEditor({ store, onBack, initialTab = 'products', initialPro
         <SectionNav label="Store sections" groups={GROUPS} current={tab} onSelect={setTab} />
         <div className="min-w-0 flex-1 space-y-4">
           <h2 className="text-lg font-semibold text-slate-100">{title && t(title)}</h2>
-          {tab === 'products'   && <ProductsTab store={store} openProductId={openProduct} onOpened={() => setOpenProduct('')} />}
+          {tab === 'products'   && <ProductsTab store={store} openProductId={openProduct} openProfileId={openProfile} onOpened={() => { setOpenProduct(''); setOpenProfile('') }} />}
           {tab === 'productivity' && <ShopProductivityView lockedStoreId={store.id} onOpenStore={(_, target, product) => { setOpenProduct(product ?? ''); setTab(target) }} />}
           {tab === 'orders'     && <OrdersTab store={store} />}
           {tab === 'customers'  && <CustomersTab store={store} />}
           {tab === 'payments'   && <PaymentsTab store={store} />}
           {tab === 'categories' && <CategoriesTab store={store} />}
           {tab === 'sites'      && <ConnectedSitesTab store={store} />}
-          {tab === 'feeds'      && <AiFeedsTab store={store} />}
+          {tab === 'feeds'      && <AiFeedsTab store={store} onOpen={(target, product) => { setOpenProfile(product ?? ''); setTab(target) }} />}
           {tab === 'agent'      && <SalesAgentTab store={store} onOpenTab={setTab} />}
           {tab === 'live'       && <LiveTab store={store} />}
           {tab === 'shipping'   && <ShippingTab store={store} />}

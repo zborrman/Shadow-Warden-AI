@@ -178,6 +178,20 @@ def feed_return_policy_url(store_id: str) -> str:
     return url or ""
 
 
+def feed_seller_policy_urls(store_id: str) -> tuple[str, str]:
+    """(privacy policy, terms of service) addresses, each "" unless that page is published here
+    and the store is visible to buyers: a link to a page that answers 404 helps no one."""
+    with _db_lock, _conn() as con:
+        st = con.execute("SELECT slug, active FROM m2m_stores WHERE id=? AND deleted_at=''", (store_id,)).fetchone()
+    if st is None or not st["active"]:
+        return "", ""
+    published = _published_types(store_id)
+    root = f"{ai_feeds.origin()}/s/{st['slug']}/policies"
+    def link(t: eng.PublicPolicyType) -> str:
+        return f"{root}/{eng.POLICY_SLUG_MAP[t]}/" if t in published else ""
+    return link("PRIVACY_POLICY"), link("TERMS_OF_SERVICE")
+
+
 # ── Settings ──────────────────────────────────────────────────────────────────
 
 def _extras(store_id: str, tenant_id: str) -> sqlite3.Row | None:

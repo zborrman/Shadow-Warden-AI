@@ -29,7 +29,9 @@ const FILTERS: { id: Filter; label: string; match: (p: StoreProduct) => boolean 
   { id: 'out', label: 'Out of stock', match: p => p.available <= 0 },
 ]
 
-export function ProductsTab({ store, openProductId = '', onOpened }: { store: Store; openProductId?: string; onOpened?: () => void }) {
+export function ProductsTab({ store, openProductId = '', openProfileId = '', onOpened }: {
+  store: Store; openProductId?: string; openProfileId?: string; onOpened?: () => void
+}) {
   const { t } = useUi()
   const products = useQuery({ queryKey: ['m2m-products', store.id], queryFn: () => storeApi.products(store.id) })
   const [editing, setEditing] = useState<StoreProduct | 'new' | null>(null)
@@ -46,11 +48,11 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
     && (!q || [p.name, p.sku, p.gtin].some(v => v?.toLowerCase().includes(q))))
   // A link from Shop Productivity names a product: open it once the list is here.
   useEffect(() => {
-    if (!openProductId || !products.data) return
-    const wanted = products.data.find(p => p.id === openProductId)
-    if (wanted) setEditing(wanted)
+    if ((!openProductId && !openProfileId) || !products.data) return
+    const wanted = products.data.find(p => p.id === (openProfileId || openProductId))
+    if (wanted) { if (openProfileId) setProfileFor(wanted); else setEditing(wanted) }
     onOpened?.()
-  }, [openProductId, products.data, onOpened])
+  }, [openProductId, openProfileId, products.data, onOpened])
 
   if (studio) {
     return <CardStudio store={store} product={studio === 'new' ? undefined : studio} onClose={() => setStudio(null)}
