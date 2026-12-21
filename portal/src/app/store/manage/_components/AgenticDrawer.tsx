@@ -157,7 +157,7 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
   const tier = result ? TIER[result.tier] : null
   // The estimate needs the store's return policy: without it, an empty fallback would show a
   // drop the seller never made. Until the settings are here the saved score stands alone.
-  const preview = result && settings.isSuccess ? previewScore(body(), {
+  const preview = result && (settings.isSuccess || f.return_policy_url.trim()) ? previewScore(body(), {
     productName: product.name, photos: current.images.length, storeReturnUrl,
     wordingPoints: result.flags.length ? 0 : 10,
   }) : null
@@ -198,7 +198,7 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
                     <button type="button" className="underline" onClick={rescore}>Retry</button>
                   </p>
                 )}
-                {settings.isError && (
+                {settings.isError && !f.return_policy_url.trim() && (
                   <p className="text-xs text-slate-400" role="status">The preview before saving is unavailable: the store settings did not load.</p>
                 )}
                 {delta !== 0 && (
