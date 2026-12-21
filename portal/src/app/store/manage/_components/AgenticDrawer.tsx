@@ -125,9 +125,11 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
   const save = useMutation({
     mutationFn: () => storeApi.saveAgenticProfile(product.id, body()),
     onSuccess: r => {
-      latestEval.current++
+      // Show the save's own score now, then ask once more: a photo committed while the save was
+      // in flight is not in this answer, and the fresh request supersedes any older refresh.
       setStale(false)
       setResult(r)
+      rescore()
       qc.invalidateQueries({ queryKey: ['m2m-products', store.id] })
       qc.invalidateQueries({ queryKey: ['agentic', product.id] })
       toast.success('Profile saved')
