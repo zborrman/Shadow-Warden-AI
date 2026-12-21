@@ -14,10 +14,10 @@
   "dependencies": {
     "@astrojs/sitemap": "^3.7.8",
     "@tailwindcss/vite": "^4.3.5",
-    "astro": "^7.5.1",
+    "astro": "^7.5.2",
     "tailwindcss": "^4.2.2"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.0"
+    "@playwright/test": "^1.66.1"
   }
 }
