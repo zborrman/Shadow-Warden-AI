@@ -75,6 +75,8 @@ export interface StoreProduct {
   unit: string
   /** GS1 GTIN, digits only; "" when none. */
   gtin: string
+  /** The seller's own stock code; "" when none. */
+  sku?: string
   /** Amazon FNSKU, 10 letters and digits; "" when none. Seller-side only. */
   fnsku: string
   /** EU GPSR details; shown to buyers on the storefront. */

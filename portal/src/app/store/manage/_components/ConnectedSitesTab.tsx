@@ -10,8 +10,7 @@ import toast from 'react-hot-toast'
 import clsx from 'clsx'
 import {
   AlertTriangle, Check, CheckCircle2, Copy, ExternalLink, Globe, Link2, Loader2, PauseCircle, PlayCircle,
-  Plus, RefreshCw, ShieldAlert, ShieldCheck, Trash2,
-} from 'lucide-react'
+  Plus, RefreshCw, ShieldAlert, ShieldCheck, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui'
 import {
   errorMessage, storeApi,
@@ -97,7 +96,7 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
           and purchases always happen on the client&apos;s own site.
         </p>
         <Button onClick={() => setForm(f => (f ? null : EMPTY))} aria-expanded={form !== null}>
-          <Plus /> {form ? 'Close form' : 'Connect a site'}
+          {form ? <X aria-hidden /> : <Plus />} {form ? 'Close' : 'Connect a site'}
         </Button>
       </div>
 

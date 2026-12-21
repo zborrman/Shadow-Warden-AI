@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
-import { AlertTriangle, Check, Copy, Loader2, Send, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Check, Copy, Loader2, Lock, Send, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { formatMoney } from '@/lib/money'
 import {
@@ -29,6 +29,12 @@ const MODE_TITLE: Record<AgentReadiness['checkout_mode'], [string, string]> = {
   HYBRID: ['Hybrid', 'Buyers can ask for a quote or open your own hosted payment page.'],
 }
 const COUNTRIES = ['US', 'DE', 'GB', 'AE', 'SA', 'IL']
+// Tools the public MCP endpoint adds only when the store can back them (sales_agent._tools_for).
+export const OPTIONAL_TOOLS: { name: string; unlock: string; tab: TabId }[] = [
+  { name: 'create_checkout_session', unlock: 'Enable Payments & Checkout to expose', tab: 'payments' },
+  { name: 'check_regional_fulfillment', unlock: 'Connect an active warehouse to expose', tab: 'shipping' },
+  { name: 'get_shipment_tracking', unlock: 'Connect a warehouse or have a shipment to expose', tab: 'shipping' },
+]
 const CHIPS: [string, string][] = [
   ['Compare two products', 'Compare [product A] and [product B]'],
   ['Buy 2 units + delivery', 'Buy 2 [product]. How long is delivery?'],
@@ -115,6 +121,7 @@ export function SalesAgentTab({ store, onOpenTab }: { store: Store; onOpenTab: (
                 {p.ok ? <Check className="h-3.5 w-3.5 text-emerald-400" aria-label="Ready" />
                   : <AlertTriangle className="h-3.5 w-3.5 text-amber-400" aria-label="Needs attention" />}
                 {p.label}
+                <ArrowRight className="ms-auto h-3 w-3" aria-hidden />
               </span>
               <span className="mt-1 block text-sm font-medium text-white">{p.value}</span>
             </button>
@@ -132,7 +139,7 @@ export function SalesAgentTab({ store, onOpenTab }: { store: Store; onOpenTab: (
         </div>
       )}
 
-      <WidgetTexts storeId={store.id} />
+      <WidgetTexts storeId={store.id} quoteOnly={ready?.checkout_mode === 'QUOTE_ONLY'} />
 
       <section aria-labelledby="figures-title" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -144,7 +151,7 @@ export function SalesAgentTab({ store, onOpenTab }: { store: Store; onOpenTab: (
             ))}
           </div>
         </div>
-        <Figures bench={bench} />
+        <Figures bench={bench} currency={store.default_currency} />
         <p className="text-xs text-slate-400">
           {bench && (bench.counted_since_unix == null
             ? 'Searches, calls, links and quotes: nothing counted yet. '
@@ -156,14 +163,14 @@ export function SalesAgentTab({ store, onOpenTab }: { store: Store; onOpenTab: (
         <Gaps bench={bench} onOpenTab={onOpenTab} />
       </section>
 
-      <Mcp store={store} mcpUrl={base ? `${base}/mcp/` : ''} tools={ready?.active_mcp_tools ?? []} />
+      <Mcp store={store} mcpUrl={base ? `${base}/mcp/` : ''} tools={ready?.active_mcp_tools} onOpenTab={onOpenTab} />
       <Widget store={store} base={base} onOpenTab={onOpenTab} />
       <Sandbox store={store} live={ready?.is_publicly_live} />
     </div>
   )
 }
 
-function WidgetTexts({ storeId }: { storeId: string }) {
+function WidgetTexts({ storeId, quoteOnly }: { storeId: string; quoteOnly: boolean }) {
   const client = useQueryClient()
   const saved = useQuery({ queryKey: ['m2m-agent-config', storeId], queryFn: () => storeApi.salesAgentConfig(storeId) })
   const [form, setForm] = useState<SalesAgentConfig | null>(null)
@@ -202,6 +209,12 @@ function WidgetTexts({ storeId }: { storeId: string }) {
             <input className={FIELD} value={form.welcome_message} minLength={5} maxLength={240} required
                    onChange={e => setForm({ ...form, welcome_message: e.target.value })} />
           </label>
+          {quoteOnly && /check\s?-?out/i.test(form.welcome_message) && (
+            <p role="note" className="flex gap-1.5 text-xs text-amber-300 sm:col-span-2">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              Your greeting mentions checkout, but this store is Quote Only: buyers cannot get a payment page.
+            </p>
+          )}
           {prompts.map((value, i) => (
             <label key={i} className="text-xs text-slate-400">Starter button {i + 1}
               <input className={FIELD} value={value} maxLength={80}
@@ -219,7 +232,7 @@ function WidgetTexts({ storeId }: { storeId: string }) {
 
 type Bench = Awaited<ReturnType<typeof storeApi.agentWorkbench>>['workbench'] | undefined
 
-function Figures({ bench }: { bench: Bench }) {
+function Figures({ bench, currency }: { bench: Bench; currency: string }) {
   const f = bench?.funnel
   const paid = Object.entries(f?.paid_agent_volume_minor ?? {}).map(([c, v]) => formatMoney(v, c)).join(' · ')
   const attributed = Object.entries(bench?.attribution.attributed_volume_by_currency ?? {})
@@ -232,9 +245,9 @@ function Figures({ bench }: { bench: Bench }) {
     ['Native Quotes', f?.native_quotes],
     ['Native Checkouts', f?.native_checkout_sessions],
     ['Paid Orders', f?.paid_agent_orders],
-    ['Paid Volume', f?.paid_agent_volume_minor ? paid || '0' : undefined],
+    ['Paid Volume', f?.paid_agent_volume_minor ? paid || formatMoney(0, currency) : undefined],
     ['Confirmed Conversions', bench?.attribution.confirmed_conversions],
-    ['Attributed Volume', bench ? attributed || '0' : undefined],
+    ['Attributed Volume', bench ? attributed || formatMoney(0, currency) : undefined],
   ]
   return (
     <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -291,7 +304,9 @@ function Gaps({ bench, onOpenTab }: { bench: Bench; onOpenTab: (tab: TabId) => v
   )
 }
 
-function Mcp({ store, mcpUrl, tools }: { store: Store; mcpUrl: string; tools: string[] }) {
+function Mcp({ store, mcpUrl, tools, onOpenTab }: {
+  store: Store; mcpUrl: string; tools?: string[]; onOpenTab: (tab: TabId) => void
+}) {
   const [client, setClient] = useState<'claude' | 'json' | 'curl'>('claude')
   const probe = useMutation({ mutationFn: () => storeApi.salesAgentProbe(store.id), onError: (e) => toast.error(errorMessage(e)) })
   const name = `store-${store.slug}`
@@ -310,8 +325,20 @@ function Mcp({ store, mcpUrl, tools }: { store: Store; mcpUrl: string; tools: st
       </div>
       <p className="text-xs text-slate-400">Streamable HTTP, JSON-RPC 2.0.</p>
       <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Active tools">
-        {tools.map(t => <li key={t} className="rounded-md border border-white/15 px-2 py-0.5 font-mono text-xs text-slate-300">{t}</li>)}
+        {(tools ?? []).map(t => <li key={t} className="rounded-md border border-white/15 px-2 py-0.5 font-mono text-xs text-slate-300">{t}</li>)}
       </ul>
+      {tools && OPTIONAL_TOOLS.some(o => !tools.includes(o.name)) && (
+        <ul className="mt-1.5 flex flex-wrap gap-1.5" aria-label="Inactive tools">
+          {OPTIONAL_TOOLS.filter(o => !tools.includes(o.name)).map(o => (
+            <li key={o.name}>
+              <button type="button" title={o.unlock} onClick={() => onOpenTab(o.tab)}
+                      className="inline-flex items-center gap-1 rounded-full border border-dashed border-white/15 px-2 py-0.5 font-mono text-xs text-slate-400 hover:border-white/40">
+                <Lock className="h-3 w-3" aria-hidden />{o.name}<span className="sr-only">: {o.unlock}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {p && (
         <p role="status" className="mt-2 text-sm text-slate-200">
           The handler listed {p.tools.length} tools in {p.in_process_latency_ms} ms (protocol {p.protocol_version}).{' '}
@@ -337,19 +364,29 @@ function Widget({ store, base, onOpenTab }: { store: Store; base: string; onOpen
   const active = (sites.data ?? []).filter(x => x.status === 'ACTIVE')
   const chosen = active.find(x => x.id === source) ?? active[0]
   const [sample, setSample] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
   const text = sample ?? JSON.stringify({
     sw_handoff: 'value-of-sw_handoff',
     session_id: '00000000000000000000000000000000',
     external_id: 'value-of-sw_item',
     source_id: chosen?.id ?? null,
     quantity: 1,
-    order_total: 49.9,
+    order_total: '__TOTAL__',
     currency: 'USD',
-  }, null, 2)
+  }, null, 2).replace('"__TOTAL__"', '49.90')
   const check = useMutation({
     mutationFn: (body: unknown) => storeApi.salesAgentDryRun(store.id, body),
     onError: (e) => toast.error(errorMessage(e)),
   })
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      toast.error('Could not copy. Select the text and copy it by hand.')
+    }
+  }
   const validate = () => {
     let body: unknown
     try {
@@ -399,6 +436,7 @@ function Widget({ store, base, onOpenTab }: { store: Store; base: string; onOpen
                 onChange={e => { setSample(e.target.value); check.reset() }} className={`${FIELD} mt-2 font-mono text-xs`} />
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" onClick={validate} disabled={check.isPending}>Validate Sample JSON</Button>
+        <Button size="sm" variant="outline" onClick={copy}>{copied ? <Check /> : <Copy />} Copy JSON</Button>
         <span className="text-xs text-slate-400">Checks the fields only. The signature is not checked and nothing is counted.</span>
       </div>
       {check.data && (check.data.valid
@@ -430,6 +468,15 @@ function Sandbox({ store, live }: { store: Store; live?: boolean }) {
   }
   const last = turns[turns.length - 1]?.answer
   const inputRef = useRef<HTMLInputElement>(null)
+  const products = useQuery({ queryKey: ['m2m-products', store.id], queryFn: () => storeApi.products(store.id) })
+  const [first, second] = (products.data ?? []).filter(p => p.active).map(p => p.name)
+  const fill = (message: string) => {
+    let out = message
+    // Callbacks, so a name like "$& Bottle" is inserted as typed and not read as a replacement pattern.
+    if (first) out = out.replace('[product A]', () => first).replace('[product]', () => first)
+    if (second) out = out.replace('[product B]', () => second)
+    return out.slice(0, 500)
+  }
 
   return (
     <section aria-labelledby="sandbox-title" className={BOX}>
@@ -459,11 +506,11 @@ function Sandbox({ store, live }: { store: Store; live?: boolean }) {
         </label>
       </div>
       <p className="mt-2 text-xs text-slate-400">
-        Examples fill the message box. Replace [product] with a product name from your catalog; the agent finds products by name.
+        Examples fill the message box{first ? ' with your own product names' : '. Replace [product] with a product name from your catalog'}; the agent finds products by name.
       </p>
       <div className="mt-1 flex flex-wrap gap-1.5">
         {CHIPS.map(([label, message]) => (
-          <Button key={label} size="sm" variant="outline" disabled={run.isPending} onClick={() => { setText(message); inputRef.current?.focus() }}>{label}</Button>
+          <Button key={label} size="sm" variant="outline" disabled={run.isPending} onClick={() => { setText(fill(message)); inputRef.current?.focus() }}>{label}</Button>
         ))}
       </div>
 

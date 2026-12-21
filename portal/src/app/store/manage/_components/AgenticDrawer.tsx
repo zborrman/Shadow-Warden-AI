@@ -15,6 +15,8 @@ import {
   errorMessage, storeApi,
   type AgenticEvaluation, type AgenticProfile, type AgenticTier, type Store, type StoreProduct,
 } from '@/lib/storeApi'
+import { checkGtin } from '@/lib/gtin'
+import { previewScore } from '@/lib/profileScore'
 import { SelectInput, TextArea, TextInput } from './fields'
 
 const TIER: Record<AgenticTier, { label: string; tone: string; icon: React.ElementType }> = {
@@ -58,6 +60,11 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
   const seeded = useRef(false)
   const closeRef = useRef<HTMLButtonElement>(null)
 
+  // The store's own return policy stands in for an empty link. It is shown, never copied into
+  // the product (Task 14): the server applies it when it scores.
+  const settings = useQuery({ queryKey: ['m2m-store-settings', store.id], queryFn: () => storeApi.storeSettings(store.id) })
+  const storeReturnUrl = settings.data?.effective_return_policy_url ?? ''
+
   useEffect(() => {
     if (!loaded.data || seeded.current) return
     seeded.current = true
@@ -100,6 +107,15 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
   })
 
   const tier = result ? TIER[result.tier] : null
+  // The estimate needs the store's return policy: without it, an empty fallback would show a
+  // drop the seller never made. Until the settings are here the saved score stands alone.
+  const preview = result && settings.isSuccess ? previewScore(body(), {
+    productName: product.name, photos: product.images.length, storeReturnUrl,
+    wordingPoints: result.flags.length ? 0 : 10,
+  }) : null
+  const delta = result && preview !== null ? preview - result.readiness_score : 0
+  const gtinError = f.identifier_type === 'GTIN' ? checkGtin(f.identifier_value).error : undefined
+  const canDraft = Object.keys(attrMap()).length >= 2
   return (
     <div role="dialog" aria-modal="true" aria-label="Product profile for shopping agents"
       className="fixed inset-0 z-50 flex justify-end bg-slate-900/40">
@@ -127,6 +143,14 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
                   </span>
                   <span className="ml-auto text-xs text-slate-500">Complete at {result.threshold}+ with no flagged wording. Last saved result.</span>
                 </div>
+                {settings.isError && (
+                  <p className="text-xs text-slate-400" role="status">The preview before saving is unavailable: the store settings did not load.</p>
+                )}
+                {delta !== 0 && (
+                  <p className="text-xs text-sky-300" role="status">
+                    Preview before saving: {preview} / 100 ({delta > 0 ? '+' : ''}{delta}). An estimate; wording is checked when you save.
+                  </p>
+                )}
                 <ul className="grid grid-cols-2 gap-2 font-mono text-xs text-slate-300 sm:grid-cols-3">
                   {PARTS.map(([k, label, max]) => (
                     <li key={k} className="rounded border border-white/10 px-2 py-1">{label}: {result.breakdown[k]}/{max}</li>
@@ -164,7 +188,7 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
                   <option value="SKU">Store SKU</option>
                   <option value="NONE">None</option>
                 </SelectInput>
-                <TextInput label="Identifier" value={f.identifier_value} maxLength={64} spellCheck={false}
+                <TextInput label="Identifier" value={f.identifier_value} maxLength={64} spellCheck={false} error={gtinError}
                   onChange={e => set('identifier_value', e.target.value)} />
               </div>
             </fieldset>
@@ -185,10 +209,13 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
                 <Button type="button" variant="outline" size="sm" disabled={attrs.length >= 20}
                   onClick={() => setAttrs(p => [...p, { k: '', v: '' }])}><Plus className="h-4 w-4" /> Add attribute</Button>
                 <Button type="button" variant="outline" size="sm"
-                  disabled={draft.isPending || Object.keys(attrMap()).length < 2} onClick={() => draft.mutate()}>
+                  disabled={draft.isPending || !canDraft} onClick={() => draft.mutate()}>
                   {draft.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} Draft from confirmed facts
                 </Button>
               </div>
+              {!canDraft && (
+                <p className="text-xs text-amber-300">To draft, first add at least 2 attributes, each with a name and a value.</p>
+              )}
               <p className="text-xs text-slate-500">The draft only restates what you typed above. It never adds specs, uses or claims, and nothing is saved until you press Save.</p>
               {note && <p className="text-xs text-emerald-300" role="status">{note}</p>}
             </fieldset>
@@ -220,12 +247,15 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
               <TextArea label="English summary" rows={2} value={f.english_summary} maxLength={2000}
                 onChange={e => set('english_summary', e.target.value)} />
               <TextInput label="Return policy page (https)" type="url" value={f.return_policy_url} maxLength={300} spellCheck={false}
-                onChange={e => set('return_policy_url', e.target.value)} placeholder="https://your-shop.example/returns" />
+                onChange={e => set('return_policy_url', e.target.value)} placeholder={storeReturnUrl || 'https://your-shop.example/returns'} />
+              {!f.return_policy_url && storeReturnUrl && (
+                <p className="break-all text-xs text-slate-500">Left empty, your store’s return policy is used: {storeReturnUrl}</p>
+              )}
             </fieldset>
 
             <div className="flex justify-end gap-2 border-t border-white/10 pt-3">
               <Button type="button" variant="outline" onClick={onClose}>Close</Button>
-              <Button type="submit" disabled={save.isPending}>
+              <Button type="submit" disabled={save.isPending || Boolean(gtinError)}>
                 {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Save profile
               </Button>
             </div>

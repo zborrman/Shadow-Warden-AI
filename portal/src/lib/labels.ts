@@ -12,9 +12,11 @@ import JsBarcode from 'jsbarcode'
 import { barcodeFormat } from '@/lib/gtin'
 
 export type LabelLayout = 'a4-3x8' | 'letter-3x10' | 'roll-50x25'
-export type LabelKind = 'gtin' | 'fnsku'
+export type LabelKind = 'gtin' | 'fnsku' | 'sku'
+/** Longer codes make Code 128 bars too thin to scan on the smallest label. */
+export const MAX_SKU_LABEL = 20
 
-export interface ProductLabel { name: string; price: string; gtin: string; fnsku: string; copies: number }
+export interface ProductLabel { name: string; price: string; gtin: string; fnsku: string; sku?: string; copies: number }
 
 export interface ShippingLabel {
   from: string
@@ -86,7 +88,10 @@ function drawProduct(doc: jsPDF, l: ProductLabel, kind: LabelKind, x: number, y:
     doc.text('New', x + pad, y + h - pad)
     return
   }
-  const format = l.gtin ? barcodeFormat(l.gtin) : null
+  const format = kind === 'gtin' && l.gtin ? barcodeFormat(l.gtin) : null
+  if (kind === 'sku' && l.sku) {
+    drawSymbol(doc, l.sku, 'CODE128', x + pad, y + pad + 4, w - 2 * pad, h - 2 * pad - 9)
+  }
   if (format) {
     const bw = Math.min(w - 2 * pad, (h - 2 * pad - 9) * 2.6)
     drawSymbol(doc, l.gtin, format, x + (w - bw) / 2, y + pad + 4, bw, h - 2 * pad - 9)
@@ -129,6 +134,7 @@ export function productLabelsZpl(items: ProductLabel[], kind: LabelKind = 'gtin'
   const safe = (s: string) => latin1(s).replace(/[\^~]/g, ' ').slice(0, 40)
   const symbol = (l: ProductLabel) => {
     if (kind === 'fnsku') return l.fnsku ? `^FO30,50^BY2^BCN,90,Y,N,N^FD${l.fnsku}^FS` : ''
+    if (kind === 'sku') return l.sku ? `^FO20,50^BY${l.sku.length > 12 ? 1 : 2}^BCN,90,Y,N,N^FD${safe(l.sku)}^FS` : ''
     switch (l.gtin.length) {
       case 13: return `^FO50,50^BY2^BEN,90,Y,N^FD${l.gtin.slice(0, 12)}^FS`
       case 12: return `^FO50,50^BY2^BUN,90,Y,N,Y^FD${l.gtin.slice(0, 11)}^FS`

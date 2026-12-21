@@ -59,3 +59,17 @@ html.dark .pw-scope { --color-slate-500: #8391a7; --color-slate-600: #7b8aa0; }
 }
 .sw-lang__select:focus-visible { outline: 2px solid var(--sw-accent, #6366f1); outline-offset: 2px; border-radius: 4px; }
 .sw-lang__select option { color: #111; background: #fff; }
+
+/* The accessibility button (public/accessibility-widget.js) sits bottom-right, on top of the
+   action buttons of a drawer or a form. In the signed-in shell it is docked in the sidebar
+   foot; on a narrow screen it stays put, leaves room under the page and steps aside while a
+   dialog is open (the page behind a modal is inert anyway). */
+@media (min-width: 1024px) {
+  body:has(.pw-scope) .sw-side__cta { padding-inline-start: 64px; }
+  body:has(.pw-scope) #sw-a11y-btn { left: 14px; right: auto; bottom: 10px; width: 40px; height: 40px; box-shadow: none; }
+  body:has(.pw-scope) #sw-a11y-panel { left: 14px; right: auto; bottom: 60px; }
+}
+@media (max-width: 1023.98px) {
+  .pw-content { padding-bottom: 88px; }
+  body:has(.pw-scope [aria-modal="true"]) #sw-a11y-btn { display: none; }
+}
