@@ -247,9 +247,33 @@ def get_profile(product_id: str, tenant_id: str) -> dict[str, Any]:
         row = con.execute("SELECT data_json FROM m2m_product_agentic WHERE product_id=? AND tenant_id=?",
                           (product_id, tenant_id)).fetchone()
     profile = ProfileIn(**json.loads(row["data_json"])) if row else ProfileIn()
-    return {"profile": profile.model_dump(), "saved": row is not None,
+    return {"profile": profile.model_dump(), "saved": row is not None, "category": category_context(product),
             "evaluation": evaluate(product.name, product.description,
                                    with_store_return_policy(profile, product.store_id), _photos(product_id))}
+
+
+def category_context(product: Any) -> dict[str, Any] | None:
+    """The product's category, the card archetype it resolves to and the notices that apply,
+    so the profile form asks for the facts that archetype needs. None when it has no category."""
+    from . import categories  # late: categories imports this module
+    from . import category_card_templates as cct
+
+    store = sf.get_store(product.store_id, product.tenant_id) | {"tenant_id": product.tenant_id}
+    cats, members_of = categories.resolve(store, [product])
+    by_id = {c["id"]: c for c in cats}
+    # The product's own category first (a manual assignment), then any collection that holds it.
+    mine = by_id.get(product.category_id) or next((c for c in cats if product.id in members_of[c["id"]]), None)
+    if mine is None:
+        return None
+    found = cct.resolve_archetype(cats, mine["id"])
+    template = cct.get_template(found["archetype"])
+    return {"id": mine["id"], "name": mine["name"], "slug": mine["slug"],
+            "archetype": found["archetype"], "archetype_source": found["source"],
+            "display_name": template.display_name,
+            "fields": [{"key": f.key, "label": f.label, "required": f.required_for_ai_ready,
+                        "unit_hint": f.unit_hint, "allowed_values": f.allowed_values} for f in template.fields],
+            "disclosures": categories.resolved_disclosures(cats, mine["id"]),
+            "taxonomy_path": mine["standard_taxonomy_path"]}
 
 
 def summaries(store_id: str, tenant_id: str) -> dict[str, dict[str, Any]]:

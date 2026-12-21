@@ -127,6 +127,7 @@ _CATEGORY_COLUMNS = (
     ("smart_rules_json", "TEXT NOT NULL DEFAULT ''"),
     ("is_visible", "INTEGER NOT NULL DEFAULT 1"),
     ("card_archetype", "TEXT NOT NULL DEFAULT ''"),
+    ("disclosures_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("updated_at", "TEXT NOT NULL DEFAULT ''"),
 )
 _upgraded: set[str] = set()
