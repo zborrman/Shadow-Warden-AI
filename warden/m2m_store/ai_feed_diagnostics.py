@@ -23,11 +23,10 @@ from warden.observability import Reason, record_failopen
 from . import agentic_profile as agentic
 from . import ai_feeds, media, variants
 from .inventory import _conn, _db_lock, get_inventory
-from .storefront import get_store
+from .storefront import get_prices, get_store
 
 KEEP_SECONDS = 31 * 24 * 3600
 WINDOWS = {"24h": 24, "7d": 7 * 24}
-MAX_EXPORT_ROWS = 20000
 PAGE_MAX = 50
 
 BOT_FAMILIES = ("OAI_SEARCHBOT", "GPTBOT", "GOOGLE_EXTENDED", "CLAUDEBOT", "PERPLEXITYBOT",
@@ -78,27 +77,34 @@ def crawler_family(user_agent: str) -> str:
     return "BROWSER_OR_UNKNOWN"
 
 
-def _ids_for_slug(slug: str) -> tuple[str, str] | None:
-    """(store id, tenant id) of a live store by its slug, whether or not its feeds are on."""
+_pruned_hour = 0
+
+
+def prune(ts: int | None = None) -> int:
+    """Delete counters older than the 31-day window. Any feed hit or report read runs it, so an idle
+    store's old rows go as soon as anything touches the table; reads and exports filter by age too."""
+    now = int(ts if ts is not None else time.time())
     with _db_lock, _conn() as con:
-        r = con.execute("SELECT id, tenant_id FROM m2m_stores WHERE slug=? AND deleted_at=''", (slug,)).fetchone()
-    return (r["id"], r["tenant_id"]) if r else None
+        return con.execute("DELETE FROM ai_feed_crawler_hits_hourly WHERE hour < ?",
+                           ((now - KEEP_SECONDS) // 3600,)).rowcount
 
 
 def record_hit(slug: str, feed_kind: str, user_agent: str, status: int, now: int | None = None) -> None:
     """Count one public request for a feed. Never raises and never touches the response: the write
-    runs in its own SAVEPOINT, so a failure rolls back only this counter."""
+    runs in its own SAVEPOINT, so a failure rolls back only this counter. The store is looked up in
+    the same locked section as the insert, so a store closed a moment ago gets no new row."""
+    global _pruned_hour
     if feed_kind not in ai_feeds.KINDS:
         return
-    ids = None
     try:
-        ids = _ids_for_slug(slug)
-        if ids is None:
-            return  # no such store: nothing to attribute the count to
         ts = int(now if now is not None else time.time())
         family = crawler_family(user_agent)
         klass = "2xx" if status < 400 else "4xx"
         with _db_lock, _conn() as con:
+            ids = con.execute("SELECT id, tenant_id FROM m2m_stores WHERE slug=? AND deleted_at=''",
+                              (slug,)).fetchone()
+            if ids is None:
+                return  # no such live store: nothing to attribute the count to
             con.execute("SAVEPOINT ai_crawler_hit")
             try:
                 con.execute(
@@ -106,25 +112,26 @@ def record_hit(slug: str, feed_kind: str, user_agent: str, status: int, now: int
                     " status_class, n, last_seen) VALUES(?,?,?,?,?,?,1,?)"
                     " ON CONFLICT(store_id, hour, bot_family, feed_kind, status_class)"
                     " DO UPDATE SET n=n+1, last_seen=excluded.last_seen",
-                    (ids[0], ids[1], ts // 3600, family, feed_kind, klass, ts))
-                if ts % 50 == 0:
-                    con.execute("DELETE FROM ai_feed_crawler_hits_hourly WHERE hour < ?",
-                                ((ts - KEEP_SECONDS) // 3600,))
+                    (ids["id"], ids["tenant_id"], ts // 3600, family, feed_kind, klass, ts))
                 con.execute("RELEASE SAVEPOINT ai_crawler_hit")
             except Exception:
                 con.execute("ROLLBACK TO SAVEPOINT ai_crawler_hit")
                 con.execute("RELEASE SAVEPOINT ai_crawler_hit")
                 raise
+        if ts // 3600 != _pruned_hour:  # once an hour per process
+            _pruned_hour = ts // 3600
+            prune(ts)
     except Exception:  # telemetry never stops a feed
         record_failopen("ai_feeds", Reason.BACKEND_ERROR, RuntimeError("crawler_hit"))
 
 
 def crawler_summary(store_id: str, tenant_id: str, now: int | None = None) -> dict[str, Any]:
     ts = int(now if now is not None else time.time())
+    floor = (ts - KEEP_SECONDS) // 3600
     out: dict[str, Any] = {}
     with _db_lock, _conn() as con:
-        first = con.execute("SELECT MIN(hour) AS h FROM ai_feed_crawler_hits_hourly WHERE tenant_id=? AND store_id=?",
-                            (tenant_id, store_id)).fetchone()
+        first = con.execute("SELECT MIN(hour) AS h FROM ai_feed_crawler_hits_hourly"
+                            " WHERE tenant_id=? AND store_id=? AND hour>=?", (tenant_id, store_id, floor)).fetchone()
         for label, hours in WINDOWS.items():
             rows = con.execute(
                 "SELECT bot_family, status_class, SUM(n) AS n, MAX(last_seen) AS seen"
@@ -147,12 +154,14 @@ def crawler_summary(store_id: str, tenant_id: str, now: int | None = None) -> di
     return out
 
 
-def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
+def export_store(store_id: str, tenant_id: str, now: int | None = None) -> dict[str, Any]:
+    """Every counter inside the 31-day window: no row cap, nothing dropped without a word."""
+    floor = (int(now if now is not None else time.time()) - KEEP_SECONDS) // 3600
     with _db_lock, _conn() as con:
         rows = con.execute(
             "SELECT hour, bot_family, feed_kind, status_class, n FROM ai_feed_crawler_hits_hourly"
-            " WHERE tenant_id=? AND store_id=? ORDER BY hour DESC, bot_family, feed_kind, status_class LIMIT ?",
-            (tenant_id, store_id, MAX_EXPORT_ROWS)).fetchall()
+            " WHERE tenant_id=? AND store_id=? AND hour>=? ORDER BY hour DESC, bot_family, feed_kind, status_class",
+            (tenant_id, store_id, floor)).fetchall()
     return {"ai_feed_crawler_hits_hourly": [
         {"hour_utc": time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(r["hour"] * 3600)),
          "bot_family": r["bot_family"], "feed_kind": r["feed_kind"], "status_class": r["status_class"],
@@ -208,12 +217,20 @@ def excluded_skus(store: dict[str, Any], page: int, page_size: int) -> dict[str,
     profiles = ai_feeds._profiles(store["id"], store["tenant_id"])
     opts = variants.by_parent(store["id"], store["tenant_id"])
     return_url = doc_registry.feed_return_policy_url(store["id"])
+    # What the public catalog really lists, rows after the row cap included (same calculation as the
+    # product preview): a product that passes the gate but is not here is cut by price or by capacity.
+    listed = {r.get("item_group_id") or r["id"]
+              for r in ai_feeds.expand_variants(ai_feeds._eligible(store)[0])[:ai_feeds.MAX_ITEMS]}
     rows: list[dict[str, Any]] = []
     for p in get_inventory().list_products(active_only=True):
         if p.store_id != store["id"] or p.deleted_at:
             continue
         mine = opts.get(p.id, [])
         reasons, score = _reasons(p, profiles.get(p.id), mine, len(media.list_images(p.id)), return_url)
+        if not reasons and p.id not in listed:
+            has_price = any(x["currency"] in (store["default_currency"], "USD") for x in get_prices(p.id))
+            reasons = (["Set a price in the store currency or in USD"] if not has_price else
+                       [f"The feed is full ({ai_feeds.MAX_ITEMS} rows): this product's rows are left out"])
         if not reasons:
             continue
         rows.append({"product_id": p.id, "title": ai_feeds.plain(p.name, 200), "ai_score": score,
@@ -421,6 +438,7 @@ def feed_sizes(bodies: dict[str, Any]) -> dict[str, dict[str, int]]:
 
 def diagnostics(store_id: str, tenant_id: str, page: int = 1, page_size: int = 20) -> dict[str, Any]:
     store = get_store(store_id, tenant_id)  # 404 for another seller's store
+    prune()
     probe = _probe(store, tenant_id)
     bodies, _items = _render_all(probe)
     facts = ai_feeds.protocol_facts(probe)
@@ -461,15 +479,16 @@ def preview(store_id: str, tenant_id: str, kind: str, limit_bytes: int = 60_000)
 
 
 def refresh(store_id: str, tenant_id: str) -> dict[str, Any]:
-    """Drop the cached files and build them again now. A store whose feeds are off has nothing to
-    build: the files answer 404 and the report says so."""
+    """Drop the cached files and build them again now, from current data. ``rebuilt`` is true only when
+    all four files were built fresh and the cache now holds exactly those bodies: a failed invalidation
+    or write cannot pass as a success. A store whose feeds are off has nothing to build."""
     store = get_store(store_id, tenant_id)
     ai_feeds.invalidate_store(store_id)
     rebuilt = False
     if ai_feeds.is_enabled(store_id) and store["active"]:
-        for kind in ai_feeds.KINDS:
-            ai_feeds.render(store["slug"], kind)
-        rebuilt = True
+        built = {kind: ai_feeds.render(store["slug"], kind, fresh=True) for kind in ai_feeds.KINDS}
+        rebuilt = all((ai_feeds._cache_get(store["slug"], k) or {}).get("etag") == e["etag"]
+                      for k, e in built.items())
     bodies, _ = _render_all(_probe(store, tenant_id))
     return {"rebuilt": rebuilt, "last_refreshed_at": ai_feeds.cache_refreshed_at(store["slug"]),
             "counts": bodies["_counts"], "feeds": feed_sizes(bodies)}

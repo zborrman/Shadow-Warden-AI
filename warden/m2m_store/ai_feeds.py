@@ -412,7 +412,7 @@ def preview(store_id: str, product_id: str, tenant_id: str) -> dict[str, Any]:
             published = False
             warnings.append(f"The feed is full ({MAX_ITEMS} rows): some of this product's rows are left out.")
     return {"published": published, "score": ev["readiness_score"], "tier": ev["tier"], "warnings": warnings,
-            "openai_items": _render_openai(store, rows)["items"],
+            "openai_items": _render_openai(store | {"tenant_id": tenant_id}, rows)["items"],
             "ucp_items": _render_catalog(store, rows)["items"],
             "store_hosted_return_policy_url": store_return_url or ""}
 
@@ -606,14 +606,15 @@ def _etag(payload: Any) -> str:
     return '"sha256-' + hashlib.sha256(raw.encode()).hexdigest() + '"'
 
 
-def render(slug: str, kind: str) -> dict[str, Any]:
-    """The cached entry for one feed: body, content type, ETag. Raises StoreNotFoundError."""
+def render(slug: str, kind: str, *, fresh: bool = False) -> dict[str, Any]:
+    """The cached entry for one feed: body, content type, ETag. Raises StoreNotFoundError.
+    ``fresh`` skips the cache read: the feed is built from current data and put back."""
     if kind not in KINDS:
         raise StoreNotFoundError("feed")
     # The gate runs before the cache: hiding the store or switching the feeds off closes them
     # at once, whatever a cache or a failed invalidation still holds. One indexed row read.
     store = _store_row(slug)
-    hit = _cache_get(slug, kind)
+    hit = None if fresh else _cache_get(slug, kind)
     if hit:
         return hit | {"cache": "hit"}
     items, _counts = _eligible(store)

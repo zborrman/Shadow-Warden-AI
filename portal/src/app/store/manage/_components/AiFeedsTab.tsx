@@ -185,7 +185,12 @@ export function AiFeedsTab({ store, onOpen }: { store: Store; onOpen?: (tab: 'pr
 
       {showExcluded && (
         <section id="excluded-skus" aria-label="Excluded products" className="rounded-xl border border-white/10 bg-dark-800 p-4">
-          {!diag.data ? <p className="text-sm text-slate-400" role="status">Loading…</p> : diag.data.excluded.total === 0 ? (
+          {diag.data && diag.isError && (
+            <p className="mb-2 text-sm text-red-300" role="alert">Could not load that page. <button type="button" className="underline" onClick={() => diag.refetch()}>Retry</button></p>
+          )}
+          {!diag.data ? (diag.isError
+            ? <p className="text-sm text-red-300" role="alert">Could not load the excluded products. <button type="button" className="underline" onClick={() => diag.refetch()}>Retry</button></p>
+            : <p className="text-sm text-slate-400" role="status">Loading…</p>) : diag.data.excluded.total === 0 ? (
             <p className="text-sm text-slate-300">Every live native product is in the feeds. Connected-site items are counted above but not listed here.</p>
           ) : (
             <>

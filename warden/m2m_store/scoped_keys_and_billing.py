@@ -224,6 +224,8 @@ _CATALOG_READ = (
     f"GET {_SITE}/items",
     f"GET {_SITE}/handoff",
     f"GET {_S}/ai-feeds",
+    f"GET {_S}/ai-feeds/diagnostics",
+    f"GET {_S}/ai-feeds/preview/{{kind}}",
     f"GET {_S}/agent-sales/summary",
 )
 
@@ -280,6 +282,7 @@ _STORE_WRITE = (
     f"PATCH {_SITE}",
     f"DELETE {_SITE}",
     f"PUT {_S}/ai-feeds",
+    f"POST {_S}/ai-feeds/refresh",
     "POST /assistant/chat",
     "POST /labels/usage",
 )

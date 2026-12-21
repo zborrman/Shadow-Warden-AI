@@ -73,13 +73,13 @@ export function StoreEditor({ store, onBack, initialTab = 'products', initialPro
         <div className="min-w-0 flex-1 space-y-4">
           <h2 className="text-lg font-semibold text-slate-100">{title && t(title)}</h2>
           {tab === 'products'   && <ProductsTab store={store} openProductId={openProduct} openProfileId={openProfile} onOpened={() => { setOpenProduct(''); setOpenProfile('') }} />}
-          {tab === 'productivity' && <ShopProductivityView lockedStoreId={store.id} onOpenStore={(_, target, product) => { setOpenProduct(product ?? ''); setTab(target) }} />}
+          {tab === 'productivity' && <ShopProductivityView lockedStoreId={store.id} onOpenStore={(_, target, product) => { setOpenProfile(''); setOpenProduct(product ?? ''); setTab(target) }} />}
           {tab === 'orders'     && <OrdersTab store={store} />}
           {tab === 'customers'  && <CustomersTab store={store} />}
           {tab === 'payments'   && <PaymentsTab store={store} />}
           {tab === 'categories' && <CategoriesTab store={store} />}
           {tab === 'sites'      && <ConnectedSitesTab store={store} />}
-          {tab === 'feeds'      && <AiFeedsTab store={store} onOpen={(target, product) => { setOpenProfile(product ?? ''); setTab(target) }} />}
+          {tab === 'feeds'      && <AiFeedsTab store={store} onOpen={(target, product) => { setOpenProduct(''); setOpenProfile(product ?? ''); setTab(target) }} />}
           {tab === 'agent'      && <SalesAgentTab store={store} onOpenTab={setTab} />}
           {tab === 'live'       && <LiveTab store={store} />}
           {tab === 'shipping'   && <ShippingTab store={store} />}

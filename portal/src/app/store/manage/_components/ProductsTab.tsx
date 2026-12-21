@@ -40,6 +40,7 @@ export function ProductsTab({ store, openProductId = '', openProfileId = '', onO
   const [view, setView] = useState<'table' | 'sheet'>('table')
   const [studio, setStudio] = useState<StoreProduct | 'new' | null>(null)
   const [query, setQuery] = useState('')
+  const [missing, setMissing] = useState(false)   // a link named a product that is no longer in the list
   const [filter, setFilter] = useState<Filter>('all')
   const categoryNames = new Map(flatten(useCategories(store.id).data ?? []).map(([c]) => [c.id, c.name]))
   const q = query.trim().toLowerCase()
@@ -50,9 +51,11 @@ export function ProductsTab({ store, openProductId = '', openProfileId = '', onO
   useEffect(() => {
     if ((!openProductId && !openProfileId) || !products.data) return
     const wanted = products.data.find(p => p.id === (openProfileId || openProductId))
+    if (!wanted && products.isFetching) return   // the list is being re-read: keep the request until it lands
     if (wanted) { if (openProfileId) setProfileFor(wanted); else setEditing(wanted) }
+    else setMissing(true)
     onOpened?.()
-  }, [openProductId, openProfileId, products.data, onOpened])
+  }, [openProductId, openProfileId, products.data, products.isFetching, onOpened])
 
   if (studio) {
     return <CardStudio store={store} product={studio === 'new' ? undefined : studio} onClose={() => setStudio(null)}
@@ -68,6 +71,12 @@ export function ProductsTab({ store, openProductId = '', openProfileId = '', onO
 
   return (
     <div className="space-y-4">
+      {missing && (
+        <p className="text-sm text-amber-300" role="alert">
+          That product is no longer in this store's list.{' '}
+          <button type="button" className="underline" onClick={() => setMissing(false)}>Dismiss</button>
+        </p>
+      )}
       <div className="flex flex-wrap justify-end gap-2">
         {Boolean(products.data?.length) && (
           <div role="group" aria-label="View" className="me-auto flex overflow-hidden rounded-lg border border-white/10">

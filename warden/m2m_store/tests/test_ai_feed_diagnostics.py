@@ -1,16 +1,49 @@
 """Catalog Pro PR-C: AI Feeds diagnostics, readiness checks and crawler counters. No network, no key."""
-# ruff: noqa: F811, F401
 from __future__ import annotations
 
 import time
 
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
 
 from warden.m2m_store import ai_feed_diagnostics as dx
-from warden.m2m_store import ai_feeds, closure
+from warden.m2m_store import ai_feeds, closure, media, store_quota
 from warden.m2m_store.inventory import _conn, _db_lock
 
-from .test_ai_feeds import API, _enable, _get, _product, _profile, _store, client, fresh
+from .test_ai_feeds import API, _enable, _get, _product, _store
+
+
+@pytest.fixture(autouse=True)
+def fresh(tmp_path, monkeypatch):
+    monkeypatch.setenv("M2M_STORE_DB_PATH", str(tmp_path / "m2m.db"))
+    monkeypatch.setattr(store_quota, "_redis", lambda: None)
+    monkeypatch.setattr(ai_feeds, "_redis", lambda: None)
+    monkeypatch.setattr(media, "list_images", lambda pid: [{"id": f"img-{pid}"}])
+    monkeypatch.setattr(dx, "_pruned_hour", 0)
+    store_quota._local.clear()
+    ai_feeds._local.clear()
+    from warden.m2m_store import inventory as inv_mod
+    inv_mod._inventory = inv_mod.InventoryManager()
+    yield
+    store_quota._local.clear()
+    ai_feeds._local.clear()
+
+
+@pytest.fixture
+def client():
+    from warden.auth_guard import AuthResult, require_api_key
+    from warden.m2m_store.api import require_store_owner, router
+
+    app = FastAPI()
+    app.include_router(router)
+
+    def _auth(request: Request) -> AuthResult:
+        return AuthResult(api_key="k", tenant_id=request.headers.get("X-Test-Tenant", "tenant-a"))
+
+    app.dependency_overrides[require_api_key] = _auth
+    app.dependency_overrides[require_store_owner] = _auth
+    return TestClient(app)
 
 H = {"X-Test-Tenant": "tenant-a"}
 OTHER = {"X-Test-Tenant": "tenant-b"}
@@ -246,14 +279,39 @@ def test_a_failing_counter_is_rolled_back_and_never_touches_the_response(client)
     assert sum(r["n"] for r in _rows() if r["bot_family"] == "GPTBOT") == 2
 
 
-def test_old_counters_are_pruned(client):
+def test_old_counters_are_pruned_hidden_from_reads_and_the_export(client):
     sid = _store(client)
-    long_ago = int(time.time()) - dx.KEEP_SECONDS - 7200
+    now = 1_800_000_000 - 1_800_000_000 % 50
+    long_ago = now - dx.KEEP_SECONDS - 7200
     with _db_lock, _conn() as con:
         con.execute("INSERT INTO ai_feed_crawler_hits_hourly VALUES(?,?,?,?,?,?,?,?)",
                     (sid, "tenant-a", long_ago // 3600, "GPTBOT", "llms-txt", "2xx", 4, long_ago))
-    dx.record_hit("shop-a", "llms-txt", "GPTBot", 200, now=1_800_000_000 - 1_800_000_000 % 50)
-    assert all(r["hour"] > long_ago // 3600 for r in _rows())
+    # Expired rows are invisible before anything deletes them (an idle store, no write since).
+    assert dx.export_store(sid, "tenant-a", now=now)["ai_feed_crawler_hits_hourly"] == []
+    assert dx.crawler_summary(sid, "tenant-a", now=now)["counting_since"] is None
+    assert len(_rows()) == 1
+    # The next hit anywhere, at any second, prunes: no "divisible by 50" luck needed.
+    dx.record_hit("shop-a", "llms-txt", "GPTBot", 200, now=now + 7)
+    assert all(r["hour"] > long_ago // 3600 for r in _rows()) and len(_rows()) == 1
+
+
+def test_the_export_is_not_capped(client):
+    sid = _store(client)
+    now = int(time.time())
+    with _db_lock, _conn() as con:
+        con.executemany("INSERT INTO ai_feed_crawler_hits_hourly VALUES(?,?,?,?,?,?,?,?)",
+                        [(sid, "tenant-a", now // 3600 - h, fam, kind, st, 1, now)
+                         for h in range(700) for fam in dx.BOT_FAMILIES for kind in ai_feeds.KINDS
+                         for st in dx.STATUS_CLASSES][:20832])
+    assert len(dx.export_store(sid, "tenant-a")["ai_feed_crawler_hits_hourly"]) == 20832
+
+
+def test_a_hit_that_arrives_after_the_store_was_closed_leaves_no_row(client):
+    sid = _store(client)
+    _enable(client, sid)
+    closure.purge_tenant("tenant-a")
+    dx.record_hit("shop-a", "ucp-profile", "GPTBot", 200)
+    assert _rows() == [] and sid
 
 
 # ── refresh, preview, export, isolation ──────────────────────────────────────
@@ -337,7 +395,9 @@ def test_pruning_old_counters_uses_the_hour_index(client):
 def test_the_mcp_check_needs_both_the_visibility_and_the_feeds_switch_like_the_handler(client):
     sid = _store(client)
     _product(client, sid)
-    mcp = lambda: _by_id(_diag(client, sid).json()["checks"]["google_ucp"])["mcp"]["status"]   # noqa: E731
+    def mcp() -> str:
+        return _by_id(_diag(client, sid).json()["checks"]["google_ucp"])["mcp"]["status"]
+
     assert mcp() == "warn"                                           # feeds off
     _enable(client, sid)
     assert mcp() == "pass"                                           # both on: the handler answers
@@ -345,3 +405,33 @@ def test_the_mcp_check_needs_both_the_visibility_and_the_feeds_switch_like_the_h
     client.patch(f"{API}/stores/{sid}", json={"active": False}, headers=H)
     assert mcp() == "warn"                                           # hidden from buyers: the handler is a 404
     assert client.post(f"{API}/storefront/shop-a/agent/chat", json={"session_id": "0123456789abcdef", "message": "paint"}).status_code == 404
+
+
+def test_a_product_cut_by_the_row_cap_is_listed_with_a_capacity_reason(client, monkeypatch):
+    sid = _store(client)
+    ids = [_product(client, sid, name=f"Ready {n}") for n in range(3)]
+    _enable(client, sid)
+    monkeypatch.setattr(ai_feeds, "MAX_ITEMS", 2)
+    got = _diag(client, sid).json()["excluded"]
+    assert got["total"] == 1
+    assert "The feed is full (2 rows)" in got["items"][0]["missing_reasons"][0]
+    in_feed = {i["id"] for i in _get(client, "shop-a", "ucp-catalog").json()["items"]}
+    assert len(in_feed) == 2 and got["items"][0]["product_id"] not in in_feed and set(ids) == in_feed | {got["items"][0]["product_id"]}
+
+
+def test_a_refresh_is_a_success_only_when_the_cache_holds_the_fresh_files(client, monkeypatch):
+    sid = _store(client)
+    _product(client, sid, name="First")
+    _enable(client, sid)
+    _get(client, "shop-a", "ucp-catalog")                                   # warm the cache
+    _product(client, sid, name="Second")
+    # Invalidation silently fails (as it can on a Redis error): the old files would be served.
+    monkeypatch.setattr(ai_feeds, "invalidate_store", lambda _sid: None)
+    ok = client.post(f"{API}/stores/{sid}/ai-feeds/refresh", headers=H).json()
+    assert ok["rebuilt"] is True and ok["feeds"]["ucp-catalog"]["items"] == 2
+    assert len(_get(client, "shop-a", "ucp-catalog").json()["items"]) == 2  # fresh bodies were put back
+    # The cache refuses the new files: the report must not claim success.
+    monkeypatch.setattr(ai_feeds, "_cache_put", lambda *a, **k: None)
+    _product(client, sid, name="Third")
+    monkeypatch.setattr(ai_feeds, "_cache_get", lambda slug, kind: {"etag": "stale"})
+    assert client.post(f"{API}/stores/{sid}/ai-feeds/refresh", headers=H).json()["rebuilt"] is False
