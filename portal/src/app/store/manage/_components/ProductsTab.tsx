@@ -1,14 +1,13 @@
 'use client'
 import { fmt, useUi } from '@/lib/ui-i18n'
-import { useEffect, useRef, useState } from 'react'
-import type { ChangeEvent } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
-import { ImagePlus, Languages, LayoutGrid, List, Loader2, Package, Plus, Save, Sparkles, Tags, Trash2, X } from 'lucide-react'
+import { Languages, LayoutGrid, List, Loader2, Plus, Save, Sparkles, Tags, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui'
 import {
-  LOCALES, MAX_IMAGE_BYTES, SETTLEMENT_CURRENCY, orderCurrencies, errorMessage, formatMoney, fromMinor, storeApi, toMinor,
-  type ProductImage, type Store, type StoreProduct,
+  LOCALES, SETTLEMENT_CURRENCY, orderCurrencies, errorMessage, formatMoney, fromMinor, storeApi, toMinor,
+  type Store, type StoreProduct,
 } from '@/lib/storeApi'
 import { Barcode } from '@/components/ui/Barcode'
 import { checkGtin, isRestricted } from '@/lib/gtin'
@@ -17,6 +16,7 @@ import { flatten, useCategories } from './CategoriesTab'
 import { LabelsPanel } from './LabelsPanel'
 import { ListingCheck } from './ListingCheck'
 import { AgenticDrawer, ReadinessBadge } from './AgenticDrawer'
+import { ImagesPanel, Thumb } from './ProductImages'
 import { CardStudio } from './CardStudio'
 import { SalesSheetView } from './SalesSheetView'
 
@@ -28,8 +28,6 @@ const FILTERS: { id: Filter; label: string; match: (p: StoreProduct) => boolean 
   { id: 'nocode', label: 'No SKU/barcode', match: p => !p.sku && !p.gtin },
   { id: 'out', label: 'Out of stock', match: p => p.available <= 0 },
 ]
-
-const ACCEPT = 'image/jpeg,image/png,image/webp'
 
 export function ProductsTab({ store, openProductId = '', onOpened }: { store: Store; openProductId?: string; onOpened?: () => void }) {
   const { t } = useUi()
@@ -146,24 +144,6 @@ export function ProductsTab({ store, openProductId = '', onOpened }: { store: St
       )}
       {profileFor && <AgenticDrawer store={store} product={profileFor} onClose={() => setProfileFor(null)} />}
     </div>
-  )
-}
-
-/** A product photo, fetched with the session token (an <img src> cannot carry it). */
-function Thumb({ image, size = 40 }: { image?: ProductImage; size?: number }) {
-  const [src, setSrc] = useState<string | null>(null)
-  useEffect(() => {
-    if (!image) return
-    let url: string | null = null
-    let live = true
-    storeApi.imageBlobUrl(image).then(u => { url = u; if (live) setSrc(u) }).catch(() => {})
-    return () => { live = false; if (url) URL.revokeObjectURL(url) }
-  }, [image])
-  return (
-    <span className="flex shrink-0 items-center justify-center overflow-hidden rounded-lg bg-dark-700 text-slate-600"
-          style={{ width: size, height: size }}>
-      {src ? <img src={src} alt="" className="h-full w-full object-cover" /> : <Package className="h-4 w-4" />}
-    </span>
   )
 }
 
@@ -406,64 +386,6 @@ function ProductForm({ store, product, onDone, onCreated }: {
         </div>
       )}
     </div>
-  )
-}
-
-function ImagesPanel({ store, product }: { store: Store; product: StoreProduct }) {
-  const { t } = useUi()
-  const qc = useQueryClient()
-  const input = useRef<HTMLInputElement>(null)
-  const refresh = () => qc.invalidateQueries({ queryKey: ['m2m-products', store.id] })
-
-  const upload = useMutation({
-    mutationFn: (file: File) => storeApi.uploadImage(product.id, file),
-    onSuccess: () => { refresh(); toast.success(t('Photo added')) },
-    onError: e => toast.error(errorMessage(e)),
-  })
-  const remove = useMutation({
-    mutationFn: storeApi.deleteImage,
-    onSuccess: () => { refresh(); toast.success(t('Photo removed')) },
-    onError: e => toast.error(errorMessage(e)),
-  })
-
-  const onPick = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    if (!file) return
-    if (!ACCEPT.split(',').includes(file.type)) { toast.error(t('A photo is JPEG, PNG or WebP')); return }
-    if (file.size > MAX_IMAGE_BYTES) { toast.error(t('A photo is at most 2 MB')); return }
-    upload.mutate(file)
-  }
-
-  return (
-    <section className="space-y-3 rounded-xl border border-white/10 bg-dark-800 p-4 sm:p-6">
-      <div className="flex items-center justify-between">
-        <h4 className="text-xs font-semibold text-slate-400">{fmt(t('Photos ({n}/8)'), { n: product.images.length })}</h4>
-        <input ref={input} type="file" accept={ACCEPT} className="hidden" onChange={onPick} />
-        <Button variant="secondary" size="sm" disabled={upload.isPending || product.images.length >= 8}
-                onClick={() => input.current?.click()}>
-          {upload.isPending ? <Loader2 className="animate-spin" /> : <ImagePlus />} {t('Add photo')}
-        </Button>
-      </div>
-      <p className="text-xs text-slate-500">{t('JPEG, PNG or WebP, up to 2 MB. Location and camera data are removed on upload.')}</p>
-      {product.images.length > 0 && (
-        <ul className="flex flex-wrap gap-3">
-          {product.images.map(img => (
-            <li key={img.id} className="relative">
-              <Thumb image={img} size={96} />
-              <button
-                aria-label={t('Remove photo')}
-                disabled={remove.isPending}
-                onClick={() => remove.mutate(img.id)}
-                className="absolute -right-2 -top-2 flex h-6 w-6 items-center justify-center rounded-full border border-white/10 bg-dark-700 text-slate-300 hover:text-red-400 transition-colors"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
   )
 }
 
