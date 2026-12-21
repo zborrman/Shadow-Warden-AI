@@ -4,11 +4,11 @@
 # into app.routes — runtime serving is unaffected (both include patterns return
 # 200), only route-inventory introspection needed teaching to expand that node
 # (done: warden/tests/test_route_inventory.py). The old <0.136 / <1.0 cap is lifted.
-fastapi>=0.168.0
+fastapi>=0.168.3
 starlette>=1.10.0
-uvicorn[standard]>=0.56.0
+uvicorn[standard]>=0.58.0
 pydantic>=2.14.4
-python-multipart>=0.0.34
+python-multipart>=0.0.36
 
 # ── Rate limiting ─────────────────────────────────────────────────────────────
 # slowapi wraps limits.io for FastAPI; uses Redis as the shared state store
@@ -39,7 +39,7 @@ libsql-client>=0.3.1
 # ── Prometheus metrics ────────────────────────────────────────────────────────
 # Auto-instruments all FastAPI routes and exposes /metrics in Prometheus format.
 prometheus-fastapi-instrumentator>=8.1.1   # >=8.0 drops the starlette<1.0 cap (7.x pinned it)
-prometheus-client>=0.26.0
+prometheus-client>=0.27.0
 
 # ── ML / AI — CPU-only ────────────────────────────────────────────────────────
 # torch is intentionally NOT installed from PyPI here.
@@ -72,7 +72,7 @@ cryptography>=50.0.2
 # anthropic SDK — used by EvolutionEngine to call Claude Opus for auto rule
 # generation when a high-severity attack is blocked.
 # ANTHROPIC_API_KEY must be set in the environment / docker-compose.yml.
-anthropic>=2.20.0
+anthropic>=2.22.0
 
 # ── OpenTelemetry distributed tracing (optional, OTEL_ENABLED=true) ──────────
 # Install to enable Jaeger tracing across filter pipeline stages.

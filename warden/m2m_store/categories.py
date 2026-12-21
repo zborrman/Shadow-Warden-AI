@@ -231,7 +231,7 @@ def seller_tree(store_id: str, tenant_id: str) -> dict[str, Any]:
         elif link["pinned_rank"] is not None:
             pins.setdefault(link["category_id"], []).append(link["product_id"])
     saved = agentic.summaries(store_id, tenant_id)
-    nodes = {c["id"]: c | {"product_ids": members_of[c["id"]], "pinned_ids": pins.get(c["id"], []),
+    nodes: dict[str, dict[str, Any]] = {c["id"]: c | {"product_ids": members_of[c["id"]], "pinned_ids": pins.get(c["id"], []),
                            "excluded_ids": excluded.get(c["id"], []),
                            "direct_product_count": len(members_of[c["id"]]), "children": [],
                            "archetype": cct.resolve_archetype(cats, c["id"]),
