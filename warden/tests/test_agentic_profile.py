@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi import FastAPI, Request
@@ -15,7 +16,7 @@ API = "/m2m-store"
 
 
 def _full(**over) -> ap.ProfileIn:
-    base = dict(  # noqa: C408
+    base: dict[str, Any] = dict(  # noqa: C408
         brand_name="Acme", identifier_type="SKU", identifier_value="AC-100",
         plain_description="x" * 160,
         technical_attributes={"material": "steel", "volume": "1000 ml", "color": "RAL 9005",

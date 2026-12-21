@@ -453,7 +453,7 @@ def category_tree(store_id: str) -> list[dict[str, Any]]:
             " ORDER BY position, slug",
             (store_id,),
         ).fetchall()
-    nodes = {r["id"]: _category_row(r) | {"children": []} for r in rows}
+    nodes: dict[str, dict[str, Any]] = {r["id"]: _category_row(r) | {"children": []} for r in rows}
     roots: list[dict[str, Any]] = []
     for node in nodes.values():
         parent = nodes.get(node["parent_id"])
