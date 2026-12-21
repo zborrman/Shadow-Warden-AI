@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -30,6 +30,9 @@ from .models import MINOR_DIGITS
 from .security import PromptInjectionError, validate_content_string
 
 Mode = Literal["MANUAL", "SMART", "HYBRID"]
+Disclosure = Literal["ALLERGEN_NOTICE", "FLAMMABLE_HAZMAT", "AGE_RESTRICTED", "CHOKING_HAZARD",
+                     "PROP65_WARNING", "FEFO_EXPIRY_REQUIRED"]
+DISCLOSURES: tuple[str, ...] = get_args(Disclosure)
 
 
 class SmartRules(BaseModel):
@@ -66,6 +69,7 @@ class CategoryEdit(BaseModel):
     smart_rules: SmartRules | None = None
     is_visible: bool | None = None
     card_archetype: str | None = Field(default=None, max_length=40)  # "" = inherit
+    disclosures: list[Disclosure] | None = Field(default=None, max_length=len(DISCLOSURES))
 
 
 class Move(BaseModel):
@@ -89,6 +93,28 @@ class MembersIn(BaseModel):
     product_ids: list[str] = Field(min_length=1, max_length=100)
 
 
+def _disclosures(raw: str | None) -> list[str]:
+    """The stored list, kept to the known codes in their fixed order (a stored row is not trusted)."""
+    try:
+        found = set(json.loads(raw or "[]"))
+    except (TypeError, ValueError):
+        return []
+    return [d for d in DISCLOSURES if d in found]
+
+
+def resolved_disclosures(cats: list[dict[str, Any]], category_id: str) -> list[str]:
+    """Notices of the category and every ancestor, merged: a warning set on a parent still applies below."""
+    by_id = {c["id"]: c for c in cats}
+    found: set[str] = set()
+    seen: set[str] = set()
+    cur = by_id.get(category_id)
+    while cur is not None and cur["id"] not in seen:
+        seen.add(cur["id"])
+        found |= set(cur.get("disclosures") or [])
+        cur = by_id.get(cur.get("parent_id") or "")
+    return [d for d in DISCLOSURES if d in found]
+
+
 def rows(store_id: str) -> list[dict[str, Any]]:
     """Live categories of a store with every setting, in display order."""
     with _db_lock, sf._catalog_conn() as con:
@@ -100,6 +126,7 @@ def rows(store_id: str) -> list[dict[str, Any]]:
         "ai_buying_guide": r["ai_buying_guide"], "standard_taxonomy_path": r["standard_taxonomy_path"],
         "collection_mode": r["collection_mode"], "is_visible": bool(r["is_visible"]),
         "card_archetype": r["card_archetype"],
+        "disclosures": _disclosures(r["disclosures_json"]),
         "smart_rules": json.loads(r["smart_rules_json"] or "{}")} for r in found]
 
 
@@ -203,9 +230,12 @@ def seller_tree(store_id: str, tenant_id: str) -> dict[str, Any]:
             excluded.setdefault(link["category_id"], []).append(link["product_id"])
         elif link["pinned_rank"] is not None:
             pins.setdefault(link["category_id"], []).append(link["product_id"])
+    saved = agentic.summaries(store_id, tenant_id)
     nodes = {c["id"]: c | {"product_ids": members_of[c["id"]], "pinned_ids": pins.get(c["id"], []),
                            "excluded_ids": excluded.get(c["id"], []),
-                           "direct_product_count": len(members_of[c["id"]]), "children": []} for c in cats}
+                           "direct_product_count": len(members_of[c["id"]]), "children": [],
+                           "archetype": cct.resolve_archetype(cats, c["id"]),
+                           "resolved_disclosures": resolved_disclosures(cats, c["id"])} for c in cats}
     roots: list[dict[str, Any]] = []
     for node in nodes.values():
         parent = nodes.get(node["parent_id"])
@@ -216,7 +246,12 @@ def seller_tree(store_id: str, tenant_id: str) -> dict[str, Any]:
         below = set(node["product_ids"])
         for child in node["children"]:
             below |= total(child, depth + 1)
-        node["total_product_count"] = len(below)
+        node["total_product_count"] = node["sku_count"] = len(below)
+        scores = [saved[pid]["score"] for pid in below if pid in saved]
+        # Unknown, never zero: a category with no saved profile has no average.
+        node["avg_ai_score"] = round(sum(scores) / len(scores)) if scores else None
+        node["ai_ready_pct"] = (round(100 * sum(1 for pid in below if saved.get(pid, {}).get("tier") == "READY")
+                                      / len(below)) if below else None)
         return below
 
     for root in roots:
@@ -236,9 +271,9 @@ def public_view(store: dict[str, Any], products: list[Any]) -> tuple[set[str], d
     return shown, by_product
 
 
-def feed_categories(store: dict[str, Any], products: list[Any]) -> dict[str, tuple[str, str]]:
-    """{product_id: (taxonomy path, buying guide)} from the product's own category first,
-    walking up to the nearest parent that has one."""
+def feed_categories(store: dict[str, Any], products: list[Any]) -> dict[str, tuple[str, str, list[str]]]:
+    """{product_id: (taxonomy path, buying guide, disclosures)} from the product's own category first,
+    walking up to the nearest parent that has one (disclosures are merged up the chain)."""
     cats, members_of = resolve(store, products)
     by_id = {c["id"]: c for c in cats}
     shown = visible_ids(cats)
@@ -252,13 +287,14 @@ def feed_categories(store: dict[str, Any], products: list[Any]) -> dict[str, tup
             category_id = by_id[category_id]["parent_id"]
         return ""
 
-    out: dict[str, tuple[str, str]] = {}
+    out: dict[str, tuple[str, str, list[str]]] = {}
     for p in products:
         order = [p.category_id] + [c["id"] for c in cats if c["id"] != p.category_id]
         order = [cid for cid in order if cid in shown and p.id in members_of[cid]]
         path, guide = (next((v for v in (up(cid, key) for cid in order) if v), "")
                        for key in ("standard_taxonomy_path", "ai_buying_guide"))
-        out[p.id] = (path, guide)
+        notices = sorted({d for cid in order for d in resolved_disclosures(cats, cid)}, key=DISCLOSURES.index)
+        out[p.id] = (path, guide, notices)
     return out
 
 
@@ -296,7 +332,9 @@ def _screen(*texts: str | None) -> None:
 
 def edit(store_id: str, category_id: str, tenant_id: str, body: CategoryEdit) -> dict[str, Any]:
     sf.get_store(store_id, tenant_id)
-    given = body.model_dump(exclude_none=True, exclude={"smart_rules"})
+    given = body.model_dump(exclude_none=True, exclude={"smart_rules", "disclosures"})
+    if body.disclosures is not None:
+        given["disclosures_json"] = json.dumps(_disclosures(json.dumps(body.disclosures)))
     _screen(body.name)
     # Longer than the 500-char catalog screen allows: HTML and invisible characters out, injection refused.
     for field, limit in (("description", 2_000), ("ai_buying_guide", 600)):

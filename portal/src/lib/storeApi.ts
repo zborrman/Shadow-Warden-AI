@@ -37,6 +37,43 @@ export interface Category {
   children: Category[]
 }
 
+/** Notices a seller can attach to a category. The server keeps this list closed. */
+export const DISCLOSURES = [
+  ['ALLERGEN_NOTICE', 'Allergen notice'], ['FLAMMABLE_HAZMAT', 'Flammable / hazmat'],
+  ['AGE_RESTRICTED', 'Age restricted'], ['CHOKING_HAZARD', 'Choking hazard'],
+  ['PROP65_WARNING', 'California Prop 65 warning'], ['FEFO_EXPIRY_REQUIRED', 'Expiry date required (FEFO)'],
+] as const
+export type Disclosure = (typeof DISCLOSURES)[number][0]
+export const DISCLOSURE_LABEL: Record<string, string> = Object.fromEntries(DISCLOSURES)
+
+export type CollectionMode = 'MANUAL' | 'SMART' | 'HYBRID'
+export interface SmartRules {
+  in_stock_only?: boolean; min_ai_score?: number | null; min_price?: string | null; max_price?: string | null
+  brand_equals?: string | null; keyword_contains?: string | null
+}
+/** A node of the seller's category tree (portal route, with counts and the resolved archetype). */
+export interface CategoryNode {
+  id: string; parent_id: string; slug: string; name: string; sort_order: number; description: string
+  ai_buying_guide: string; standard_taxonomy_path: string; collection_mode: CollectionMode
+  is_visible: boolean; card_archetype: string; disclosures: Disclosure[]; smart_rules: SmartRules
+  archetype: { archetype: string; source: 'category' | 'ancestor' | 'default'; inherited_from: string | null }
+  resolved_disclosures: Disclosure[]
+  sku_count: number; avg_ai_score: number | null; ai_ready_pct: number | null
+  depth: number; children: CategoryNode[]
+}
+export interface CategoryEditBody {
+  name?: string; slug?: string; parent_id?: string; description?: string; ai_buying_guide?: string
+  standard_taxonomy_path?: string; collection_mode?: CollectionMode; smart_rules?: SmartRules
+  is_visible?: boolean; card_archetype?: string; disclosures?: Disclosure[]
+}
+/** What the profile form learns about the product's category (server-resolved). */
+export interface ProductCategoryContext {
+  id: string; name: string; slug: string; archetype: string; archetype_source: 'category' | 'ancestor' | 'default'
+  display_name: string
+  fields: { key: string; label: string; required: boolean; unit_hint: string | null; allowed_values: string[] | null }[]
+  disclosures: Disclosure[]; taxonomy_path: string
+}
+
 export type { Price } from './money'
 
 export interface ProductImage {
@@ -391,6 +428,13 @@ export const storeApi = {
   createCategory: (storeId: string, body: { slug: string; name: string; parent_id: string; position?: number }) =>
     send<Category>('post', `/stores/${storeId}/categories`, body),
   deleteCategory: (id: string) => del(`/categories/${id}`),
+  /** The seller's category tree with counts (portal route; the session token is attached by `api`). */
+  catalogTree: (storeId: string) =>
+    api.get<{ tree: CategoryNode[]; max_depth: number }>(`/stores/${storeId}/categories`).then(r => r.data),
+  editCategory: (storeId: string, categoryId: string, body: CategoryEditBody) =>
+    api.patch(`/stores/${storeId}/categories/${categoryId}`, body).then(r => r.data),
+  taxonomySearch: (q: string) =>
+    api.get<{ paths: string[] }>('/taxonomy/search', { params: { q } }).then(r => r.data.paths),
 
   products:      (storeId: string) => get<StoreProduct[]>(`/stores/${storeId}/products`),
   saveProduct:   (body: {
@@ -451,7 +495,7 @@ export const storeApi = {
     send<{ term: string; category: string; field: string; basis: string; suggestion: string }[]>('post', '/listing-lint', body),
   /** AI draft of a product's translations (every storefront language but English). Returns drafts; saves nothing. */
   agenticProfile: (productId: string) =>
-    get<{ profile: AgenticProfile; saved: boolean; evaluation: AgenticEvaluation }>(`/products/${productId}/agentic-profile`),
+    get<{ profile: AgenticProfile; saved: boolean; evaluation: AgenticEvaluation; category: ProductCategoryContext | null }>(`/products/${productId}/agentic-profile`),
   saveAgenticProfile: (productId: string, body: AgenticProfile) =>
     send<AgenticEvaluation>('put', `/products/${productId}/agentic-profile`, body),
   agenticDraft: (productId: string, body: { brand_name: string; technical_attributes: Record<string, string> }) =>

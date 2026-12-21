@@ -12,12 +12,13 @@ import { AlertTriangle, CheckCircle2, Loader2, Plus, Save, Sparkles, Trash2, X }
 import clsx from 'clsx'
 import { Button } from '@/components/ui'
 import {
-  errorMessage, storeApi,
-  type AgenticEvaluation, type AgenticProfile, type AgenticTier, type Store, type StoreProduct,
+  DISCLOSURE_LABEL, errorMessage, storeApi,
+  type AgenticEvaluation, type AgenticProfile, type AgenticTier, type ProductCategoryContext, type Store, type StoreProduct,
 } from '@/lib/storeApi'
 import { checkGtin } from '@/lib/gtin'
 import { previewScore } from '@/lib/profileScore'
 import { SelectInput, TextArea, TextInput } from './fields'
+import { ImagesPanel } from './ProductImages'
 
 const TIER: Record<AgenticTier, { label: string; tone: string; icon: React.ElementType }> = {
   READY: { label: 'Profile complete', tone: 'border-emerald-500/40 text-emerald-300', icon: CheckCircle2 },
@@ -48,9 +49,41 @@ export function ReadinessBadge({ product, onOpen }: { product: StoreProduct; onO
   )
 }
 
+function CategoryBanner({ ctx }: { ctx: ProductCategoryContext | null }) {
+  if (!ctx) {
+    return (
+      <p className="rounded-xl border border-dashed border-white/10 p-3 text-xs text-slate-400" role="note">
+        This product is not in a category yet. Put it in one (Categories tab) to get the facts that fit its kind.
+      </p>
+    )
+  }
+  return (
+    <section aria-label="Category" className="space-y-2 rounded-xl border border-white/10 p-3">
+      <p className="text-sm text-slate-200">
+        <span className="text-slate-500">Category</span> {ctx.name}
+        <span className="mx-2 text-slate-600" aria-hidden>·</span>
+        <span className="text-slate-500">Archetype</span> {ctx.display_name}
+        {ctx.archetype_source !== 'category' && <span className="ml-1 text-xs text-slate-500">({ctx.archetype_source === 'ancestor' ? 'inherited' : 'default'})</span>}
+      </p>
+      {ctx.disclosures.length > 0 && (
+        <ul className="flex flex-wrap gap-1.5" aria-label="Notices that apply">
+          {ctx.disclosures.map(d => (
+            <li key={d} className="inline-flex items-center gap-1 rounded border border-amber-400/40 px-2 py-0.5 text-xs text-amber-300">
+              <AlertTriangle className="h-3 w-3" aria-hidden /> {DISCLOSURE_LABEL[d] ?? d}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 export function AgenticDrawer({ store, product, onClose }: { store: Store; product: StoreProduct; onClose: () => void }) {
   const qc = useQueryClient()
   const loaded = useQuery({ queryKey: ['agentic', product.id], queryFn: () => storeApi.agenticProfile(product.id) })
+  // The list entry the drawer was opened with is a snapshot: photos added here show up in the cached list.
+  const list = useQuery({ queryKey: ['m2m-products', store.id], queryFn: () => storeApi.products(store.id) })
+  const current = list.data?.find(p => p.id === product.id) ?? product
   const [f, setF] = useState<AgenticProfile>(EMPTY)
   const [attrs, setAttrs] = useState<{ k: string; v: string }[]>([])
   const [uses, setUses] = useState('')
@@ -110,7 +143,7 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
   // The estimate needs the store's return policy: without it, an empty fallback would show a
   // drop the seller never made. Until the settings are here the saved score stands alone.
   const preview = result && settings.isSuccess ? previewScore(body(), {
-    productName: product.name, photos: product.images.length, storeReturnUrl,
+    productName: product.name, photos: current.images.length, storeReturnUrl,
     wordingPoints: result.flags.length ? 0 : 10,
   }) : null
   const delta = result && preview !== null ? preview - result.readiness_score : 0
@@ -134,6 +167,7 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
 
         {loaded.data && (
           <form className="mt-4 space-y-5" onSubmit={e => { e.preventDefault(); save.mutate() }}>
+            <CategoryBanner ctx={loaded.data.category} />
             {result && tier && (
               <section aria-label="Score" className="space-y-2 rounded-xl border border-white/10 p-4">
                 <div className="flex flex-wrap items-center gap-2">
@@ -176,9 +210,7 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
 
             <fieldset className="space-y-3">
               <legend className="text-xs font-semibold uppercase tracking-wider text-slate-500">Identity</legend>
-              <p className="text-xs text-slate-500">
-                Photos: {product.images.length} added. Add or change them in the product form.
-              </p>
+              <ImagesPanel store={store} product={current} />
               <div className="grid gap-3 sm:grid-cols-3">
                 <TextInput label="Brand" value={f.brand_name} maxLength={120} onChange={e => set('brand_name', e.target.value)} placeholder="As printed on the package" />
                 <SelectInput label="Identifier type" value={f.identifier_type}
@@ -195,6 +227,28 @@ export function AgenticDrawer({ store, product, onClose }: { store: Store; produ
 
             <fieldset className="space-y-2">
               <legend className="text-xs font-semibold uppercase tracking-wider text-slate-500">Confirmed attributes (4 or more)</legend>
+              {loaded.data.category && loaded.data.category.fields.length > 0 && (
+                <div aria-label="Quick add attributes">
+                  <p className="text-xs text-slate-500">Quick add for {loaded.data.category.display_name}. Add the ones you can confirm, then fill in the value.</p>
+                  <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                    {loaded.data.category.fields.map(fd => {
+                      const key = fd.unit_hint ? `${fd.label} (${fd.unit_hint})` : fd.label
+                      const has = attrs.some(a => a.k.trim().toLowerCase() === key.toLowerCase())
+                      return (
+                        <li key={fd.key}>
+                          <button type="button" disabled={has || attrs.length >= 20}
+                            title={fd.allowed_values?.length ? `One of: ${fd.allowed_values.join(', ')}` : undefined}
+                            onClick={() => setAttrs(p => [...p.filter(a => a.k.trim() || a.v.trim()), { k: key, v: '' }])}
+                            className={clsx('inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs disabled:opacity-50',
+                              fd.required ? 'border-sky-500/40 text-sky-300 hover:bg-sky-500/10' : 'border-white/10 text-slate-300 hover:bg-white/5')}>
+                            <Plus className="h-3 w-3" aria-hidden /> {key}{fd.required ? ' · required' : ''}
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </div>
+              )}
               {attrs.map((a, i) => (
                 <div key={i} className="flex items-end gap-2">
                   <div className="flex-1"><TextInput label={i === 0 ? 'Attribute' : 'Attribute '} value={a.k} maxLength={60}

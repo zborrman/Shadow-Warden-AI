@@ -316,13 +316,14 @@ def _native(store: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
             continue
         item = _native_item(store, p, prof, images, mine, ev["readiness_score"])
         if item is not None:
-            items.append(_categorised(item, placed.get(p.id, ("", ""))))
+            items.append(_categorised(item, placed.get(p.id, ("", "", []))))
     items.sort(key=lambda i: (-i["score"], i["id"]))
     return items, len(live) - len(items)
 
 
-def _categorised(item: dict[str, Any], placed: tuple[str, str]) -> dict[str, Any]:
-    return item | {"product_category": plain(placed[0], 200), "buying_guide": plain(placed[1], 600)}
+def _categorised(item: dict[str, Any], placed: tuple[str, str, list[str]]) -> dict[str, Any]:
+    return item | {"product_category": plain(placed[0], 200), "buying_guide": plain(placed[1], 600),
+                   "disclosures": list(placed[2])}
 
 
 def expand_variants(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -390,7 +391,7 @@ def preview(store_id: str, product_id: str, tenant_id: str) -> dict[str, Any]:
     item = _native_item(store, p, prof, images, mine, ev["readiness_score"])
     if item:
         placed = categories.feed_categories(store | {"tenant_id": tenant_id}, [p])
-        item = _categorised(item, placed.get(p.id, ("", "")))
+        item = _categorised(item, placed.get(p.id, ("", "", [])))
     rows = expand_variants([item]) if item else []
     warnings = list(ev["missing_requirements"])
     checks = (
@@ -511,8 +512,8 @@ def _catalog_item(i: dict[str, Any]) -> dict[str, Any]:
     keep = ("id", "source_type", "seller_domain", "title", "localized_titles", "description", "url",
             "image_link", "price", "availability", "brand", "identifier_type", "identifier_value",
             "technical_attributes", "use_cases", "not_suitable_for", "question_and_answer",
-            "item_group_id", "sku", "product_category")
-    return {k: i[k] for k in keep if k in i and (k != "product_category" or i[k])}
+            "item_group_id", "sku", "product_category", "disclosures")
+    return {k: i[k] for k in keep if k in i and (k not in ("product_category", "disclosures") or i[k])}
 
 
 def _render_catalog(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -532,7 +533,7 @@ def _render_openai(store: dict[str, Any], items: list[dict[str, Any]]) -> dict[s
             "brand": i["brand"], "is_eligible_search": True, "enable_search": True,
             "is_eligible_checkout": i["checkout"], "enable_checkout": i["checkout"],
         }
-        for key in ("gtin", "sku", "item_group_id", "product_category"):
+        for key in ("gtin", "sku", "item_group_id", "product_category", "disclosures"):
             if i.get(key):
                 row[key] = i[key]
         if i["return_policy_url"]:
