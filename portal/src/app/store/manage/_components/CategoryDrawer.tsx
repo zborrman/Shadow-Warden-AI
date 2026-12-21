@@ -9,7 +9,7 @@ import { Loader2, Save, X } from 'lucide-react'
 import clsx from 'clsx'
 import { Button } from '@/components/ui'
 import {
-  DISCLOSURES, SLUG_RE, errorMessage, storeApi,
+  DISCLOSURES, errorMessage, storeApi,
   type CategoryEditBody, type CategoryNode, type CollectionMode, type Disclosure, type SmartRules, type Store,
 } from '@/lib/storeApi'
 import { SelectInput, TextArea, TextInput } from './fields'
@@ -36,6 +36,7 @@ export function CategoryDrawer({ store, node, all, onClose }: {
 }) {
   const qc = useQueryClient()
   const closeRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const [name, setName] = useState(node.name)
   const [slug, setSlug] = useState(node.slug)
   const [parent, setParent] = useState(node.parent_id)
@@ -49,10 +50,20 @@ export function CategoryDrawer({ store, node, all, onClose }: {
   const [showTax, setShowTax] = useState(false)
 
   useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null
     closeRef.current?.focus()
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { onClose(); return }
+      if (e.key !== 'Tab' || !panelRef.current) return
+      const items = panelRef.current.querySelectorAll<HTMLElement>(
+        'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])')
+      if (!items.length) return
+      const first = items[0], last = items[items.length - 1]
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
+    }
     document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
+    return () => { document.removeEventListener('keydown', onKey); opener?.focus() }
   }, [onClose])
 
   const templates = useQuery({ queryKey: ['m2m-card-templates'], queryFn: storeApi.cardTemplates, staleTime: 3_600_000 })
@@ -74,7 +85,7 @@ export function CategoryDrawer({ store, node, all, onClose }: {
   const inherited = parent ? flat.find(c => c.id === parent)?.archetype.archetype : undefined
   const shown = byArch.get(arche || inherited || templates.data?.default || '')
 
-  const slugError = slug && !SLUG_RE.test(slug) ? 'Lowercase letters, digits and hyphens.' : undefined
+  const slugError = slug && (slug.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) ? 'Lowercase letters, digits and hyphens.' : undefined
   const taxOk = !tax || tax === node.standard_taxonomy_path || (found.data ?? []).includes(tax)
   const bad = !name.trim() || !slug || Boolean(slugError) || !taxOk
 
@@ -111,7 +122,7 @@ export function CategoryDrawer({ store, node, all, onClose }: {
   return (
     <div role="dialog" aria-modal="true" aria-label={`Edit category ${node.name}`}
       className="fixed inset-0 z-50 flex justify-end bg-slate-900/40">
-      <div className="flex h-full w-full max-w-2xl flex-col overflow-y-auto border-l border-white/10 bg-dark-800 p-4 sm:p-6">
+      <div ref={panelRef} className="flex h-full w-full max-w-2xl flex-col overflow-y-auto border-l border-white/10 bg-dark-800 p-4 sm:p-6">
         <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-3">
           <div className="min-w-0">
             <h2 className="text-lg font-semibold text-slate-100">Edit category</h2>

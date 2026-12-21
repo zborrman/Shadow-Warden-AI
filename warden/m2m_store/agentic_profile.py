@@ -258,7 +258,7 @@ def category_context(product: Any) -> dict[str, Any] | None:
     from . import categories  # late: categories imports this module
     from . import category_card_templates as cct
 
-    store = {"id": product.store_id, "tenant_id": product.tenant_id}
+    store = sf.get_store(product.store_id, product.tenant_id) | {"tenant_id": product.tenant_id}
     cats, members_of = categories.resolve(store, [product])
     by_id = {c["id"]: c for c in cats}
     # The product's own category first (a manual assignment), then any collection that holds it.

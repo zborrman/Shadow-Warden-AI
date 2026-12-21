@@ -75,6 +75,17 @@ def test_the_profile_knows_its_category_archetype_and_notices(portal, store_clie
     assert other.status_code == 404
 
 
+def test_the_profile_still_loads_when_the_store_has_a_smart_category(portal, store_client):
+    sid, pid = _open_store(store_client)
+    top = _cat(store_client, sid, "top")
+    smart = _cat(store_client, sid, "smart-one")
+    assert _edit(portal, sid, smart, collection_mode="SMART",
+                 smart_rules={"in_stock_only": True}).status_code == 200
+    assert _members(portal, sid, top, "assign", pid).status_code == 200
+    got = store_client.get(f"{API}/products/{pid}/agentic-profile")
+    assert got.status_code == 200 and got.json()["category"]["slug"] in {"top", "smart-one"}
+
+
 def test_disclosures_and_taxonomy_reach_both_feeds(portal, store_client):
     sid, pid = _open_store(store_client)
     top = _cat(store_client, sid, "top")

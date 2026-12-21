@@ -59,7 +59,7 @@ export function ImagesPanel({ store, product }: { store: Store; product: StorePr
       <div className="flex items-center justify-between">
         <h4 className="text-xs font-semibold text-slate-400">{fmt(t('Photos ({n}/8)'), { n: product.images.length })}</h4>
         <input ref={input} type="file" accept={ACCEPT} className="hidden" onChange={onPick} />
-        <Button variant="secondary" size="sm" disabled={upload.isPending || product.images.length >= 8}
+        <Button type="button" variant="secondary" size="sm" disabled={upload.isPending || product.images.length >= 8}
                 onClick={() => input.current?.click()}>
           {upload.isPending ? <Loader2 className="animate-spin" /> : <ImagePlus />} {t('Add photo')}
         </Button>
@@ -71,6 +71,7 @@ export function ImagesPanel({ store, product }: { store: Store; product: StorePr
             <li key={img.id} className="relative">
               <Thumb image={img} size={96} />
               <button
+                type="button"
                 aria-label={t('Remove photo')}
                 disabled={remove.isPending}
                 onClick={() => remove.mutate(img.id)}
