@@ -5,10 +5,10 @@
 # 200), only route-inventory introspection needed teaching to expand that node
 # (done: warden/tests/test_route_inventory.py). The old <0.136 / <1.0 cap is lifted.
 fastapi>=0.168.3
-starlette>=1.10.0
+starlette>=1.11.1
 uvicorn[standard]>=0.58.0
 pydantic>=2.14.4
-python-multipart>=0.0.36
+python-multipart>=0.0.37
 
 # ── Rate limiting ─────────────────────────────────────────────────────────────
 # slowapi wraps limits.io for FastAPI; uses Redis as the shared state store
@@ -54,7 +54,7 @@ prometheus-client>=0.27.0
 # ‼ Do NOT add torch here — it would let pip pull the CUDA build from PyPI.
 
 # Transformers (HuggingFace) — used by SemanticGuard for embedding-based analysis
-transformers>=5.25.0   # CVE-2026-145808 (serve /load_model)
+transformers>=5.27.1   # CVE-2026-145808 (serve /load_model)
 
 # Fast sentence embeddings — local, no API calls, GDPR-safe
 sentence-transformers>=6.3.0
@@ -72,7 +72,7 @@ cryptography>=50.0.2
 # anthropic SDK — used by EvolutionEngine to call Claude Opus for auto rule
 # generation when a high-severity attack is blocked.
 # ANTHROPIC_API_KEY must be set in the environment / docker-compose.yml.
-anthropic>=2.22.0
+anthropic>=2.23.0
 
 # ── OpenTelemetry distributed tracing (optional, OTEL_ENABLED=true) ──────────
 # Install to enable Jaeger tracing across filter pipeline stages.
@@ -165,7 +165,7 @@ clickhouse-connect>=1.14.0
 # py-webauthn — server-side WebAuthn library for FIDO2 passkey registration and
 # authentication.  Required by warden/auth/fido.py for production passkey flows.
 # Falls back to stub mode when not installed (returns _stub:true in responses).
-webauthn>=3.0.1
+webauthn>=3.1.0
 
 # ── Office document parsing (C2 Local File Scanner — docx/xlsx) ───────────────
 # python-docx — extract paragraphs + table cells from .docx files
