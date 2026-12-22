@@ -209,17 +209,70 @@ def test_a_payer_naming_another_tenant_is_not_charged(client, payment_spy, handl
     assert handler_spy == []
 
 
-def test_a_payer_naming_its_own_identity_is_charged_once(
-    client, payment_spy, handler_spy, monkeypatch
-):
-    from warden.marketplace import x402_gate
+@pytest.fixture()
+def signed_payer(monkeypatch, client):
+    """Gate on; a real Ed25519-signed PAYMENT-SIGNATURE and a charge recorder.
 
-    monkeypatch.setattr(x402_gate, "_extract_agent_id", lambda _sig: _DID)
+    Only the payment gate is stubbed: the claim precheck runs the production
+    signature extractor on the real header.
+    """
+    import base64
+    import json
+    import time
+    import uuid
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from warden.marketplace.agent import pubkey_to_agent_id
+    from warden.marketplace.x402_gate import _canonical_payment_msg
+    from warden.mcp import gateway
+
+    priv = Ed25519PrivateKey.generate()
+    pub_b64 = base64.b64encode(priv.public_key().public_bytes_raw()).decode()
+    did = pubkey_to_agent_id(pub_b64)
+    nonce, issued_at = str(uuid.uuid4()), int(time.time())
+    header = base64.b64encode(json.dumps({
+        "agent_id": did,
+        "public_key": pub_b64,
+        "signature": base64.b64encode(
+            priv.sign(_canonical_payment_msg(did, nonce, issued_at))
+        ).decode(),
+        "nonce": nonce,
+        "issued_at": issued_at,
+    }).encode()).decode()
+
+    monkeypatch.setenv("X402_GATE_ENABLED", "true")
+    charged: list[str] = []
+
+    async def _paid(request, tool_name, version=None):
+        charged.append(tool_name)
+        return did, None
+
+    monkeypatch.setattr(gateway, "_check_payment", _paid)
+    return {"did": did, "header": header, "charged": charged}
+
+
+def test_a_signed_payer_naming_its_own_did_is_charged_once(
+    client, signed_payer, handler_spy
+):
     r = client.post(
         "/mcp/",
-        json=_rpc("crm_search", {"tenant_id": _DID}),
-        headers={"PAYMENT-SIGNATURE": "signed"},
+        json=_rpc("crm_search", {"tenant_id": signed_payer["did"]}),
+        headers={"PAYMENT-SIGNATURE": signed_payer["header"]},
     )
     assert r.json()["result"]["isError"] is False
-    assert payment_spy == ["crm_search"]
-    assert handler_spy == [("crm_search", _DID)]
+    assert signed_payer["charged"] == ["crm_search"]
+    assert handler_spy == [("crm_search", signed_payer["did"])]
+
+
+def test_a_signed_payer_naming_another_tenant_is_refused_uncharged(
+    client, signed_payer, handler_spy
+):
+    r = client.post(
+        "/mcp/",
+        json=_rpc("crm_search", {"tenant_id": "tenant-a"}),
+        headers={"PAYMENT-SIGNATURE": signed_payer["header"]},
+    )
+    assert r.json()["error"]["code"] == -32602
+    assert signed_payer["charged"] == []
+    assert handler_spy == []
