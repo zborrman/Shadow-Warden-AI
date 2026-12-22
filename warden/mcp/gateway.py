@@ -657,6 +657,12 @@ async def mcp_endpoint(request: Request) -> JSONResponse:
                 version=version,
             )
 
+        if not isinstance(arguments, dict):
+            return _err(
+                req_id, _INVALID_PARAMS, "Invalid params: arguments must be an object",
+                version=version,
+            )
+
         # Whose records: decided before anything is charged, so a refused claim
         # costs the caller nothing — by the key, or for a keyless payer by the
         # identity its signature proves.

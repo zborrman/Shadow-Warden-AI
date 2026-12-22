@@ -97,6 +97,19 @@ def test_a_customer_cannot_read_another_tenants_records(client, handler_spy, too
     assert handler_spy == []
 
 
+@pytest.mark.parametrize("arguments", [["x"], "tenant-b", 7])
+def test_non_object_arguments_are_invalid_params_not_a_500(client, handler_spy, arguments):
+    r = client.post(
+        "/mcp/",
+        json={"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+              "params": {"name": "crm_search", "arguments": arguments}},
+        headers={"X-API-Key": _KEY_A},
+    )
+    assert r.status_code == 200
+    assert r.json()["error"]["code"] == -32602
+    assert handler_spy == []
+
+
 def test_a_customer_who_names_no_tenant_acts_on_its_own(client, handler_spy):
     """Not on "default": that is the gateway's own rows."""
     r = client.post(
