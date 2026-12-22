@@ -236,7 +236,7 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="rounded-lg border border-white/10 px-3 py-1.5 font-mono text-xs text-slate-300"
                         title="From the last full read: products accepted, rows rejected, and products with a complete profile">
-                    Accepted: <strong>{s.last_parsed_count || s.imported_sku_count}</strong> · Rejected: <strong className={s.last_rejected_count ? 'text-amber-300' : ''}>{s.last_rejected_count}</strong> · Complete: <strong className="text-emerald-300">{s.ai_ready_sku_count}</strong>
+                    Accepted: <strong>{s.last_sync_status === 'OK' || s.last_sync_status === 'NOT_MODIFIED' ? (s.last_parsed_count ?? s.imported_sku_count) : '—'}</strong> · Rejected: <strong className={s.last_rejected_count ? 'text-amber-300' : ''}>{s.last_rejected_count}</strong> · Complete: <strong className="text-emerald-300">{s.ai_ready_sku_count}</strong>
                   </span>
                   {s.status !== 'PENDING_VERIFICATION' && (
                     <label className="inline-flex items-center gap-1.5 text-xs text-slate-400">
