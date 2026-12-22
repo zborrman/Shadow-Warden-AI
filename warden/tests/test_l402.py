@@ -170,6 +170,20 @@ def test_mcp_macaroon_buys_one_call_not_many(monkeypatch, tmp_path):
     assert second == [("agent-1", "mcp:tools/call:filter_text")]
 
 
+def test_mcp_macaroon_for_another_payer_is_not_spent(monkeypatch, tmp_path):
+    # The tenant claim is checked against the signed payer (agent-1); a macaroon
+    # issued to another DID must neither pay for nor be consumed by that call.
+    monkeypatch.setenv("L402_DB_PATH", str(tmp_path / "l402.db"))
+    from warden.payments.l402 import consume_macaroon, issue_macaroon, verify_macaroon
+    tok = issue_macaroon("agent-2", "filter_text", 1)
+    assert _gateway_call(monkeypatch, f"L402 {tok}:", "filter_text") == [
+        ("agent-1", "mcp:tools/call:filter_text")
+    ]
+    ok, claims = verify_macaroon(tok, "")
+    assert ok
+    assert consume_macaroon(tok, claims.get("expires_at", 0)) is True
+
+
 def test_unrecordable_macaroon_is_not_honoured(monkeypatch):
     import warden.payments.l402 as l402
 

@@ -412,10 +412,13 @@ async def _check_payment(
                 mac, preimage = parse_authorization_header(authz)
                 ok, claims = verify_macaroon(mac, preimage)
                 # A macaroon is issued for one tool at one price: one paid for a
-                # cheap tool must not open an expensive one.
+                # cheap tool must not open an expensive one. It is also spent only
+                # by the payer whose signature the tenant claim was checked
+                # against, so a macaroon naming another DID is never consumed.
                 if (
                     ok
                     and claims.get("tool_name") == tool_name
+                    and claims.get("agent_id") == agent_id
                     and consume_macaroon(mac, claims.get("expires_at", 0))
                 ):
                     log.debug("mcp: L402 OK agent=%s tool=%s", claims.get("agent_id"), tool_name)
