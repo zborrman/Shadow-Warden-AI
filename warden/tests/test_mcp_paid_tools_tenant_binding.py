@@ -184,3 +184,42 @@ def test_a_payer_without_an_identity_reaches_no_records(paid_as, handler_spy, pa
     r = paid_as(payer).post("/mcp/", json=_rpc("get_ticket", {}))
     assert r.json()["error"]["code"] == -32602
     assert handler_spy == []
+
+
+@pytest.fixture()
+def payment_spy(monkeypatch, client):
+    """Gate on; records each charge and reports the payer as _DID."""
+    from warden.mcp import gateway
+
+    monkeypatch.setenv("X402_GATE_ENABLED", "true")
+    charged: list[str] = []
+
+    async def _paid(request, tool_name, version=None):
+        charged.append(tool_name)
+        return _DID, None
+
+    monkeypatch.setattr(gateway, "_check_payment", _paid)
+    return charged
+
+
+def test_a_payer_naming_another_tenant_is_not_charged(client, payment_spy, handler_spy):
+    r = client.post("/mcp/", json=_rpc("crm_search", {"tenant_id": "tenant-a"}))
+    assert r.json()["error"]["code"] == -32602
+    assert payment_spy == []
+    assert handler_spy == []
+
+
+def test_a_payer_naming_its_own_identity_is_charged_once(
+    client, payment_spy, handler_spy, monkeypatch
+):
+    from warden.marketplace import x402_gate
+
+    monkeypatch.setattr(x402_gate, "_extract_agent_id", lambda _sig: _DID)
+    r = client.post(
+        "/mcp/",
+        json=_rpc("crm_search", {"tenant_id": _DID}),
+        headers={"PAYMENT-SIGNATURE": "signed"},
+    )
+    assert r.json()["result"]["isError"] is False
+    assert payment_spy == ["crm_search"]
+    assert handler_spy == [("crm_search", _DID)]

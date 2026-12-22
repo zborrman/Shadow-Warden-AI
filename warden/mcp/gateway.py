@@ -163,6 +163,22 @@ def bind_key_tenant(request: Request, arguments: dict) -> str | None:
         raise TenantClaimRefusedError(str(exc.detail)) from None
 
 
+def precheck_payer_claim(request: Request, arguments: dict) -> None:
+    """Refuse a keyless caller's foreign tenant claim before anything is charged.
+
+    The payer's identity is read from the signature without spending its
+    nonce; the payment gate still verifies and spends it. A call that names no
+    tenant is left to the payment gate, which answers an unpaid stranger.
+    """
+    from warden.marketplace.x402_gate import _extract_agent_id
+
+    claim = _claimed_tenant(arguments)
+    if not claim:
+        return
+    if claim != _extract_agent_id(request.headers.get("PAYMENT-SIGNATURE", "")):
+        raise TenantClaimRefusedError("This caller cannot act on another tenant.")
+
+
 def bind_payer_tenant(agent_id: str | None, arguments: dict) -> str:
     """The tenant of a keyless caller: the signed identity that paid.
 
@@ -638,10 +654,13 @@ async def mcp_endpoint(request: Request) -> JSONResponse:
                 version=version,
             )
 
-        # Whose records: a key decides before anything is charged, so a refused
-        # claim costs the caller nothing.
+        # Whose records: decided before anything is charged, so a refused claim
+        # costs the caller nothing — by the key, or for a keyless payer by the
+        # identity its signature proves.
         try:
             tenant = bind_key_tenant(request, arguments)
+            if tenant is None:
+                precheck_payer_claim(request, arguments)
         except TenantClaimRefusedError as exc:
             return _err(req_id, _INVALID_PARAMS, str(exc), version=version)
 
