@@ -17,11 +17,14 @@ log = logging.getLogger("warden.workers.connected_sites_sync")
 
 
 async def sync_scheduled_connected_sites(ctx: dict) -> dict:
+    # One failed feed is handled inside run_scheduled. A failure of the whole tick (the database
+    # unreachable) is re-raised so the worker wrapper records it as failed and does not move the
+    # last-success metric.
     try:
         from warden.m2m_store import connected_sites
         counts = await asyncio.to_thread(connected_sites.run_scheduled)
     except Exception as exc:
         log.error("scheduled connected-site reads failed: %s", type(exc).__name__)
-        return {"ok": False, "error": type(exc).__name__}
+        raise
     log.info("scheduled connected-site reads: %s", counts)
     return {"ok": True, **counts}

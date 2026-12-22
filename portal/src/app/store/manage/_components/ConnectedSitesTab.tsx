@@ -405,6 +405,8 @@ function CurrencyConfirm({ store, site }: { store: Store; site: ConnectedSite })
       toast.success(`Currency set to ${cur}. Read the feed again to load prices.`)
       qc.invalidateQueries({ queryKey: ['m2m-sites', store.id] })
       qc.invalidateQueries({ queryKey: ['m2m-site-items', site.id] })
+      // The currency change dropped the stored validators: an open diagnostics panel reads again now.
+      qc.invalidateQueries({ queryKey: ['m2m-site-diag', site.id] })
     },
     onError: e => toast.error(errorMessage(e)),
   })

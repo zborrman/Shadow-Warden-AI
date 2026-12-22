@@ -709,17 +709,25 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
+def _one_currency(own: Any, feed: Any) -> Any:
+    """The currency a price names itself and the feed's currency field must agree. Two different
+    currencies for one price give no currency, so the price is reported as unknown, never kept."""
+    own_s = str(own or "").strip()
+    feed_s = str(feed or "").strip()
+    if own_s and feed_s and own_s.upper() != feed_s.upper():
+        return None
+    return own_s or feed or None
+
+
 def _split_price(raw: Any, currency: Any) -> tuple[Any, Any]:
-    """"19.99 USD" (Google's form) or a bare amount next to a currency field."""
+    """"19.99 USD" (Google's form), {"amount", "currency"}, or a bare amount next to a currency field."""
     if isinstance(raw, dict):
-        return raw.get("amount", raw.get("value")), raw.get("currency") or currency
+        return raw.get("amount", raw.get("value")), _one_currency(raw.get("currency"), currency)
     text = str(raw if raw is not None else "").strip()
     amount, sep, cur = text.partition(" ")
     if not sep:
         return text, currency
-    if currency and str(currency).strip().upper() != cur.strip().upper():
-        return amount, None          # two currencies for one price: no price, reported as unknown
-    return amount, cur
+    return amount, _one_currency(cur, currency)
 
 
 def _row_item(get: Any, row: int, report: ParseReport) -> dict[str, Any] | None:
@@ -1007,25 +1015,38 @@ def _verify_failed(site_id: str, tenant_id: str, code: str, message: str) -> NoR
     raise sf.StoreInvalidError(message)
 
 
-def _record_failure(site_id: str, tenant_id: str, status: str, errors: list[dict[str, Any]]) -> None:
+def _record_failure(site_id: str, tenant_id: str, status: str, errors: list[dict[str, Any]],
+                    rejected: int = 0) -> None:
     """A failed read keeps the items and the status it had; it only records what went wrong.
 
-    The validators are dropped: the next read is a full one, never a 304 that would vouch for a
-    read that did not succeed.
+    The counts describe this read (nothing accepted), so they never pass off the previous read's
+    figures as its own. The stored items and ``imported_sku_count`` stay as the last clean read
+    left them. The validators are dropped: the next read is a full one, never a 304 that would
+    vouch for a read that did not succeed.
     """
     with _db_lock, _conn() as con:
         con.execute(
             "UPDATE m2m_connected_sites SET last_sync_status=?, last_checked_at=?, last_errors_json=?,"
+            " last_parsed_count=0, last_rejected_count=?,"
             " last_etag=NULL, last_modified_header=NULL WHERE id=? AND tenant_id=?",
-            (status, _now(), json.dumps(errors[:MAX_ERROR_KINDS]), site_id, tenant_id))
+            (status, _now(), json.dumps(errors[:MAX_ERROR_KINDS]), max(0, int(rejected)),
+             site_id, tenant_id))
 
 
-def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
+def sync_site(site_id: str, store_id: str, tenant_id: str, *, scheduled: bool = False) -> dict[str, Any]:
+    """Read one source. ``scheduled`` reads never touch a quarantined source: a quarantine clears
+    only on the owner's own read."""
     site = _owned(site_id, store_id, tenant_id)
     if not site["verified_at"] or site["status"] == "PENDING_VERIFICATION":
         raise sf.StoreConflictError("verify the domain before syncing")
     if site["status"] == "PAUSED":
         raise sf.StoreConflictError("the source is paused; resume it first")
+    if scheduled and site["status"] == "QUARANTINED":
+        raise sf.StoreConflictError("a quarantined source is read only on the owner's request")
+    # A read that started on a source outside quarantine must not lift a quarantine that another
+    # read entered while this one's fetch was in flight; only a read that started on the
+    # quarantined source (the owner's recovery read) may clear it. The database decides.
+    started_quarantined = 1 if site["status"] == "QUARANTINED" else 0
     accept = {"MERCHANT_XML": "application/xml,text/xml", "SHOPIFY_JSON": "application/json",
               "SCHEMA_JSONLD": "text/html", "CSV_FEED": "text/csv,text/plain",
               "TSV_FEED": "text/tab-separated-values,text/plain",
@@ -1046,12 +1067,17 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
         raise
     if res.status == 304:
         with _db_lock, _conn() as con:
+            # The 304 vouches only for the snapshot whose validators were sent: a full read committed
+            # while this request was in flight changes last_full_read_at or the validators, and then
+            # nothing is written. IS compares NULL safely.
             cur = con.execute(
                 "UPDATE m2m_connected_sites SET last_sync_status='NOT_MODIFIED', last_checked_at=?,"
                 " last_confirmed_at=?, last_etag=COALESCE(?, last_etag),"
                 " last_modified_header=COALESCE(?, last_modified_header)"
-                " WHERE id=? AND tenant_id=? AND status='ACTIVE' AND items_eligible=1",
-                (_now(), _now(), res.etag, res.last_modified, site_id, tenant_id))
+                " WHERE id=? AND tenant_id=? AND status='ACTIVE' AND items_eligible=1"
+                " AND last_full_read_at IS ? AND last_etag IS ? AND last_modified_header IS ?",
+                (_now(), _now(), res.etag, res.last_modified, site_id, tenant_id,
+                 site.get("last_full_read_at"), site.get("last_etag"), site.get("last_modified_header")))
         if cur.rowcount != 1:
             raise sf.StoreConflictError("the source changed while it was being read; nothing was changed")
         log.info("connected site not modified")
@@ -1067,7 +1093,7 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
     except sf.StoreInvalidError as exc:
         _record_failure(site_id, tenant_id, "PARSE_ERROR",
                         [{"field": "feed", "reason": str(exc)[:200], "count": 1, "first_row": 0},
-                         *report.summary()])
+                         *report.summary()], rejected=report.rejected)
         raise
     except QuarantineError as exc:
         _record_failure(site_id, tenant_id, "QUARANTINED",
@@ -1100,17 +1126,19 @@ def sync_site(site_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
             " last_checked_at=?, last_confirmed_at=?, last_full_read_at=?, last_parsed_count=?,"
             " last_rejected_count=?, last_errors_json=?, last_etag=?, last_modified_header=?"
             " WHERE id=? AND tenant_id=? AND status!='PAUSED' AND verified_at IS NOT NULL"
-            " AND default_currency=? AND currency_confirmed=?",
+            " AND default_currency=? AND currency_confirmed=? AND (status='QUARANTINED')=?",
             (len(scored), ready, _now(), _now(), _now(), _now(), len(scored), report.rejected,
              json.dumps(report.summary()), res.etag, res.last_modified,
-             site_id, tenant_id, site["default_currency"], 1 if site["currency_confirmed"] else 0))
+             site_id, tenant_id, site["default_currency"], 1 if site["currency_confirmed"] else 0,
+             started_quarantined))
         if cur.rowcount != 1:
             gone = con.execute("SELECT 1 FROM m2m_connected_sites WHERE id=? AND tenant_id=?",
                                (site_id, tenant_id)).fetchone() is None
             if gone:
                 raise sf.StoreNotFoundError("connected site")
             raise sf.StoreConflictError(
-                "the source was paused or its currency changed while it was being read; nothing was changed")
+                "the source was paused, quarantined or its currency changed while it was being read;"
+                " nothing was changed")
         con.execute("DELETE FROM m2m_connected_items WHERE site_id=?", (site_id,))
         con.executemany(
             "INSERT OR REPLACE INTO m2m_connected_items(site_id, ext_id, tenant_id, store_id, title,"
@@ -1252,7 +1280,7 @@ def run_scheduled(now: datetime | None = None, *, limit: int = SCHEDULE_BATCH,
             continue
         touched.add(site["store_id"])
         try:
-            res = sync_site(site["id"], site["store_id"], site["tenant_id"])
+            res = sync_site(site["id"], site["store_id"], site["tenant_id"], scheduled=True)
             counts["not_modified" if res.get("last_sync_status") == "NOT_MODIFIED" else "read"] += 1
         except (sf.StoreNotFoundError, sf.StoreConflictError, sf.StoreInvalidError, SiteUnavailableError) as exc:
             counts["failed"] += 1

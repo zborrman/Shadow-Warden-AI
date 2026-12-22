@@ -232,6 +232,26 @@ def test_a_price_column_and_a_currency_column_go_together():
     assert b["price_amount"] is None                     # two currencies for one price: no price
 
 
+@pytest.mark.parametrize(("raw", "feed", "want"), [
+    ({"amount": "5", "currency": "EUR"}, "USD", ("5", None)),
+    ({"amount": "5", "currency": "eur"}, "EUR", ("5", "eur")),
+    ({"amount": "5"}, "USD", ("5", "USD")),
+    ("5 EUR", "USD", ("5", None)),
+    ("5 EUR", "eur", ("5", "EUR")),
+    ("5", "USD", ("5", "USD")),
+])
+def test_object_and_text_prices_go_through_one_currency_check(raw, feed, want):
+    assert cs._split_price(raw, feed) == want
+
+
+def test_an_object_price_in_another_currency_than_the_feed_is_not_kept():
+    doc = {"items": [{"id": "x", "title": "T", "price": {"amount": "5", "currency": "EUR"}, "currency": "USD"}]}
+    rep = cs.ParseReport()
+    (item,) = cs.parse_json_feed(json.dumps(doc).encode(), rep)
+    assert item["price_amount"] is None                   # no EUR price shown as a USD one
+    assert ("price", "unknown_currency") in {(e["field"], e["reason"]) for e in rep.summary()}
+
+
 def test_json_feed_shapes_and_values():
     doc = {"items": [
         {"id": "j1", "title": "Lamp", "price": 19.9, "currency": "USD", "availability": True,
@@ -288,6 +308,25 @@ def test_a_parse_error_is_recorded_and_the_old_items_are_kept(client, net):
     d = _diag(client, sid, site["id"]).json()
     assert d["last_sync_status"] == "PARSE_ERROR" and d["imported"] == 2 and not d["conditional"]["etag"]
     assert d["errors"][0]["field"] == "feed"
+    assert d["accepted"] == 0 and d["rejected"] == 0      # this read's counts, not the last clean one's
+    items = client.get(f"{API}/stores/{sid}/connected-sites/{site['id']}/items").json()
+    assert items["total"] == 2                            # the items of the last clean read stay
+
+
+def test_a_fetch_error_resets_the_read_counts_and_keeps_the_items(client, net):
+    sid = _store(client)
+    net.put(DOMAIN, "/feed.csv", CSV)
+    site = _verified(client, net, sid, connector_type="CSV_FEED", feed_url=f"https://{DOMAIN}/feed.csv")
+    assert _diag(client, sid, site["id"]).json()["accepted"] == 0
+    _sync(client, sid, site["id"])
+    d = _diag(client, sid, site["id"]).json()
+    assert (d["accepted"], d["rejected"]) == (2, 2)
+    net.put(DOMAIN, "/feed.csv", b"", 503)
+    assert _sync(client, sid, site["id"]).status_code in (422, 502, 503)
+    d = _diag(client, sid, site["id"]).json()
+    assert d["last_sync_status"] == "FETCH_ERROR" and (d["accepted"], d["rejected"]) == (0, 0)
+    assert d["imported"] == 2
+    assert client.get(f"{API}/stores/{sid}/connected-sites/{site['id']}/items").json()["total"] == 2
 
 
 # ── Freshness and diagnostics ─────────────────────────────────────────────────
@@ -426,7 +465,7 @@ def test_the_worker_registers_the_cron():
     assert any("sync_scheduled_connected_sites" in n for n in names)
 
 
-def test_the_worker_job_reports_counts_and_never_raises(monkeypatch):
+def test_the_worker_job_reports_counts_and_lets_a_failed_tick_raise(monkeypatch):
     import asyncio
 
     from warden.workers.connected_sites_sync import sync_scheduled_connected_sites
@@ -436,7 +475,109 @@ def test_the_worker_job_reports_counts_and_never_raises(monkeypatch):
     def boom():
         raise RuntimeError("db down")
     monkeypatch.setattr(cs, "run_scheduled", boom)
-    assert asyncio.run(sync_scheduled_connected_sites({})) == {"ok": False, "error": "RuntimeError"}
+    with pytest.raises(RuntimeError):      # a failed tick is a failed job, never a "complete" one
+        asyncio.run(sync_scheduled_connected_sites({}))
+
+
+def test_a_failed_tick_does_not_move_the_last_success_metric(monkeypatch):
+    import asyncio
+    # The settings module parses REDIS_URL at import (memory:// in tests); nothing connects.
+    monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
+    try:   # without arq the settings module cannot be imported here
+        from warden.workers import settings as ws
+    except (ImportError, RuntimeError):
+        pytest.skip("worker settings are not importable in this environment")
+    from warden.workers.connected_sites_sync import sync_scheduled_connected_sites
+
+    def boom():
+        raise RuntimeError("db down")
+    monkeypatch.setattr(cs, "run_scheduled", boom)
+    task = "sync_scheduled_connected_sites"
+    gauge = ws.ARQ_JOB_LAST_SUCCESS.labels(task=task)
+    failed = ws.ARQ_JOBS_TOTAL.labels(task=task, status="failed")
+    before_success, before_failed = gauge._value.get(), failed._value.get()
+    with pytest.raises(RuntimeError):
+        asyncio.run(ws._instrument(sync_scheduled_connected_sites)({}))
+    assert gauge._value.get() == before_success
+    assert failed._value.get() == before_failed + 1
+
+
+# ── Races between a read in flight and another write ──────────────────────────
+
+def _during_fetch(monkeypatch, action):
+    """Run ``action`` after the fetch answered and before sync_site writes its result."""
+    real = cs.fetch_conditional
+
+    def wrapped(*a, **k):
+        res = real(*a, **k)
+        action()
+        return res
+    monkeypatch.setattr(cs, "fetch_conditional", wrapped)
+
+
+def _row(site_id):
+    with _db_lock, cs._conn() as con:
+        return dict(con.execute("SELECT * FROM m2m_connected_sites WHERE id=?", (site_id,)).fetchone())
+
+
+def test_a_scheduled_read_refuses_a_quarantined_source_before_fetching(client, net):
+    sid = _store(client)
+    site = _verified(client, net, sid)
+    _sync(client, sid, site["id"])
+    _set(site["id"], status="QUARANTINED", items_eligible=0)
+    before = len(_feed_requests(net))
+    with pytest.raises(sf.StoreConflictError):
+        cs.sync_site(site["id"], sid, "tenant-a", scheduled=True)
+    assert len(_feed_requests(net)) == before and _row(site["id"])["status"] == "QUARANTINED"
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_a_quarantine_entered_during_a_read_is_never_lifted_by_it(client, net, monkeypatch, scheduled):
+    sid = _store(client)
+    site = _verified(client, net, sid)
+    _sync(client, sid, site["id"])
+    net.etag = '"v2"'                                     # a clean, full body comes back
+    _during_fetch(monkeypatch, lambda: _set(site["id"], status="QUARANTINED", items_eligible=0,
+                                            quarantine_reason="INJECTION"))
+    if scheduled:
+        client.patch(f"{API}/stores/{sid}/connected-sites/{site['id']}/schedule", json={"sync_interval_minutes": 60})
+        counts = cs.run_scheduled(datetime.now(UTC) + timedelta(hours=2))
+        assert counts["due"] == 1 and counts["failed"] == 1 and counts["read"] == 0
+    else:
+        assert _sync(client, sid, site["id"]).status_code == 409
+    row = _row(site["id"])
+    assert row["status"] == "QUARANTINED" and row["items_eligible"] == 0
+    assert row["quarantine_reason"] == "INJECTION" and row["last_etag"] == '"v1"'
+
+
+def test_the_owner_read_still_clears_a_quarantine_with_a_clean_feed(client, net):
+    sid = _store(client)
+    site = _verified(client, net, sid)
+    _sync(client, sid, site["id"])
+    _set(site["id"], status="QUARANTINED", items_eligible=0, quarantine_reason="INJECTION")
+    done = _sync(client, sid, site["id"]).json()
+    assert done["status"] == "ACTIVE" and done["last_sync_status"] == "OK"
+
+
+def test_a_304_never_overwrites_a_full_read_committed_while_it_was_in_flight(client, net, monkeypatch):
+    sid = _store(client)
+    site = _verified(client, net, sid)
+    _sync(client, sid, site["id"])
+    newer = (datetime.now(UTC) + timedelta(seconds=5)).isoformat(timespec="seconds")
+    _during_fetch(monkeypatch, lambda: _set(site["id"], last_etag='"v2"', last_full_read_at=newer))
+    assert _sync(client, sid, site["id"]).status_code == 409
+    assert _feed_requests(net)[-1].headers["if-none-match"] == '"v1"'      # it was a 304 read
+    row = _row(site["id"])
+    assert row["last_etag"] == '"v2"' and row["last_full_read_at"] == newer
+    assert row["last_sync_status"] == "OK"
+
+
+def test_a_304_is_kept_when_nothing_changed_meanwhile(client, net):
+    sid = _store(client)
+    site = _verified(client, net, sid)
+    _sync(client, sid, site["id"])
+    assert _sync(client, sid, site["id"]).json()["last_sync_status"] == "NOT_MODIFIED"
+    assert _row(site["id"])["last_etag"] == '"v1"'
 
 
 # ── Verification tester ───────────────────────────────────────────────────────
