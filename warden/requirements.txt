@@ -27,10 +27,10 @@ arq>=0.25.0
 # Used by: OpenAI proxy, LangChain callback, SIEM integration, alerting.
 httpx>=0.29.0
 
-# ── Turso / libSQL distributed SQLite ─────────────────────────────────────────
-# HTTP-based sync client for Turso databases. Falls back to local SQLite when
-# TURSO_URL_* env vars are not set — no code changes needed.
-libsql-client>=0.3.1
+# ── Turso / libSQL ────────────────────────────────────────────────────────────
+# No package: warden/db/turso.py speaks the libSQL HTTP pipeline API through httpx.
+# libsql-client was never imported, and it pulled Sphinx (and its docutils cap)
+# into the runtime image. Turso is off in production (all data stays in the EU).
 
 # ── Lemon Squeezy billing ─────────────────────────────────────────────────────
 # Pure-stdlib implementation (urllib + hmac) — no extra package needed.
@@ -54,7 +54,7 @@ prometheus-client>=0.27.0
 # ‼ Do NOT add torch here — it would let pip pull the CUDA build from PyPI.
 
 # Transformers (HuggingFace) — used by SemanticGuard for embedding-based analysis
-transformers>=5.24.1
+transformers>=5.25.0   # CVE-2026-145808 (serve /load_model)
 
 # Fast sentence embeddings — local, no API calls, GDPR-safe
 sentence-transformers>=6.3.0
