@@ -30,7 +30,7 @@ import json
 import logging
 import os
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -49,6 +49,9 @@ from warden.staff.boundaries import (
     get_registry,
 )
 from warden.staff.dispatcher import staff_dispatch
+
+if TYPE_CHECKING:
+    from warden.auth_guard import AuthResult
 
 log = logging.getLogger("warden.mcp.gateway")
 
@@ -103,7 +106,7 @@ def payment_gate_enabled() -> bool:
 
 def _operator_tenant(request: Request) -> str | None:
     """The tenant behind the caller's gateway API key, or None for a stranger."""
-    from warden.auth_guard import require_api_key  # noqa: PLC0415
+    from warden.auth_guard import require_api_key
 
     try:
         return require_api_key(request.headers.get("x-api-key")).tenant_id
@@ -113,6 +116,85 @@ def _operator_tenant(request: Request) -> str | None:
 
 def paid_tools_offered(request: Request) -> bool:
     return payment_gate_enabled() or _operator_tenant(request) is not None
+
+
+# ── Whose records a paid tool acts on ────────────────────────────────────────
+# Every paid tool reads or writes per-tenant rows keyed by a `tenant_id`
+# keyword (leads, tickets, SAR drafts, budget proposals), and `arguments` is
+# caller-written JSON passed to the handler as **kwargs. The schemas do not
+# list `tenant_id`, but nothing stopped a caller from adding it: any paying
+# caller could read or change another tenant's records by naming that tenant,
+# and a caller who named nobody landed in "default" — the gateway's own rows.
+# The tenant now comes only from who the caller is: the API key (through
+# `bind_tenant`, so only the operator may name another tenant), or, for a
+# keyless caller who paid with a signed identity, that identity.
+class TenantClaimRefusedError(Exception):
+    """A paid tool call that may not act on the tenant it named, or on any."""
+
+
+def _key_auth(request: Request) -> AuthResult | None:
+    from warden.auth_guard import require_api_key  # noqa: PLC0415
+
+    try:
+        return require_api_key(request.headers.get("x-api-key"))
+    except HTTPException:
+        return None
+
+
+def _claimed_tenant(arguments: dict) -> str:
+    claim = arguments.get("tenant_id")
+    return "" if claim is None else str(claim).strip()
+
+
+def bind_key_tenant(request: Request, arguments: dict) -> str | None:
+    """The key's tenant for this call, or None when no valid key was sent.
+
+    Raises TenantClaimRefusedError when the arguments name another tenant and
+    the caller is not the operator.
+    """
+    from warden.auth_guard import bind_tenant
+
+    auth = _key_auth(request)
+    if auth is None:
+        return None
+    try:
+        return bind_tenant(auth, _claimed_tenant(arguments), request.headers.get("x-admin-key"))
+    except HTTPException as exc:
+        raise TenantClaimRefusedError(str(exc.detail)) from None
+
+
+def precheck_payer_claim(request: Request, arguments: dict) -> None:
+    """Refuse a keyless caller's foreign tenant claim before anything is charged.
+
+    The payer's identity is read from the signature without spending its
+    nonce; the payment gate still verifies and spends it. A call that names no
+    tenant is left to the payment gate, which answers an unpaid stranger.
+    """
+    from warden.marketplace.x402_gate import _extract_agent_id
+
+    claim = _claimed_tenant(arguments)
+    if not claim:
+        return
+    if claim != _extract_agent_id(request.headers.get("PAYMENT-SIGNATURE", "")):
+        raise TenantClaimRefusedError("This caller cannot act on another tenant.")
+
+
+def bind_payer_tenant(agent_id: str | None, arguments: dict) -> str:
+    """The tenant of a keyless caller: the signed identity that paid.
+
+    A payer with no verified identity (a payment check that errored, an
+    unsigned credit spend) shares nothing with anyone, so the call is refused
+    rather than run against "default".
+    """
+    if not agent_id or not agent_id.startswith("did:"):
+        raise TenantClaimRefusedError(
+            "This tool acts on one tenant's records. Send your API key in "
+            "X-API-Key, or pay with a signed PAYMENT-SIGNATURE identity."
+        )
+    claim = _claimed_tenant(arguments)
+    if claim and claim != agent_id:
+        raise TenantClaimRefusedError("This caller cannot act on another tenant.")
+    return agent_id
 
 # Protocol revisions this endpoint answers, newest first.
 #
@@ -330,10 +412,13 @@ async def _check_payment(
                 mac, preimage = parse_authorization_header(authz)
                 ok, claims = verify_macaroon(mac, preimage)
                 # A macaroon is issued for one tool at one price: one paid for a
-                # cheap tool must not open an expensive one.
+                # cheap tool must not open an expensive one. It is also spent only
+                # by the payer whose signature the tenant claim was checked
+                # against, so a macaroon naming another DID is never consumed.
                 if (
                     ok
                     and claims.get("tool_name") == tool_name
+                    and claims.get("agent_id") == agent_id
                     and consume_macaroon(mac, claims.get("expires_at", 0))
                 ):
                     log.debug("mcp: L402 OK agent=%s tool=%s", claims.get("agent_id"), tool_name)
@@ -572,6 +657,22 @@ async def mcp_endpoint(request: Request) -> JSONResponse:
                 version=version,
             )
 
+        if not isinstance(arguments, dict):
+            return _err(
+                req_id, _INVALID_PARAMS, "Invalid params: arguments must be an object",
+                version=version,
+            )
+
+        # Whose records: decided before anything is charged, so a refused claim
+        # costs the caller nothing — by the key, or for a keyless payer by the
+        # identity its signature proves.
+        try:
+            tenant = bind_key_tenant(request, arguments)
+            if tenant is None:
+                precheck_payer_claim(request, arguments)
+        except TenantClaimRefusedError as exc:
+            return _err(req_id, _INVALID_PARAMS, str(exc), version=version)
+
         # DPI: scan argument strings for injection / obfuscation before payment
         dpi_err = _dpi_scan(req_id, tool_name, arguments, version)
         if dpi_err is not None:
@@ -585,6 +686,13 @@ async def mcp_endpoint(request: Request) -> JSONResponse:
                     version=version,
                 )
             return pay_err
+
+        if tenant is None:
+            try:
+                tenant = bind_payer_tenant(agent_id, arguments)
+            except TenantClaimRefusedError as exc:
+                return _err(req_id, _INVALID_PARAMS, str(exc), version=version)
+        arguments = {**arguments, "tenant_id": tenant}
 
         try:
             principal = _mcp_principal(agent_id)
