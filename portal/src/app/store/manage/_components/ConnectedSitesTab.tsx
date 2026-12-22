@@ -99,7 +99,7 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
       refresh()
       qc.invalidateQueries({ queryKey: ['m2m-site-items', s.id] })
       if (s.status === 'QUARANTINED') toast.error(`${s.domain} was quarantined: ${QUARANTINE_TEXT[s.quarantine_reason ?? ''] ?? 'the feed failed a safety check'}.`)
-      else toast.success(`Read ${s.imported_sku_count} products, ${s.ai_ready_sku_count} with a complete profile.`)
+      else toast.success(`Read ${count(s.imported_sku_count)} products, ${count(s.ai_ready_sku_count)} with a complete profile.`)
     },
     onError: fail,
   })
@@ -236,7 +236,7 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="rounded-lg border border-white/10 px-3 py-1.5 font-mono text-xs text-slate-300"
                         title="From the last full read: products accepted, rows rejected, and products with a complete profile">
-                    Accepted: <strong>{s.last_sync_status === 'OK' || s.last_sync_status === 'NOT_MODIFIED' ? (s.last_parsed_count ?? s.imported_sku_count) : '—'}</strong> · Rejected: <strong className={s.last_rejected_count ? 'text-amber-300' : ''}>{s.last_rejected_count}</strong> · Complete: <strong className="text-emerald-300">{s.ai_ready_sku_count}</strong>
+                    Accepted: <strong>{s.last_sync_status === 'OK' || s.last_sync_status === 'NOT_MODIFIED' ? count(s.last_parsed_count ?? s.imported_sku_count) : '—'}</strong> · Rejected: <strong className={s.last_rejected_count ? 'text-amber-300' : ''}>{count(s.last_rejected_count)}</strong> · Complete: <strong className="text-emerald-300">{count(s.ai_ready_sku_count)}</strong>
                   </span>
                   {s.status !== 'PENDING_VERIFICATION' && (
                     <label className="inline-flex items-center gap-1.5 text-xs text-slate-400">
@@ -336,6 +336,8 @@ const REASON_TEXT: Record<string, string> = {
   off_domain_link: 'a product link pointed to another domain', prompt_injection: 'a product text looked like instructions to an AI',
 }
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 'never')
+/** Counts in the reader's locale (1,284 / 1.284); a missing count shows a dash. */
+const count = (n: number | null | undefined) => (n == null ? '—' : new Intl.NumberFormat().format(n))
 
 function Diagnostics({ store, site }: { store: Store; site: ConnectedSite }) {
   const d = useQuery({
@@ -359,7 +361,7 @@ function Diagnostics({ store, site }: { store: Store; site: ConnectedSite }) {
         <div><dt className="text-slate-500">Last checked</dt><dd>{when(x.last_checked_at)}</dd></div>
         <div><dt className="text-slate-500">Last full read</dt><dd>{when(x.last_full_read_at)}</dd></div>
         <div><dt className="text-slate-500">Schedule</dt><dd>{SCHEDULES.find(o => o.value === x.sync_interval_minutes)?.label ?? 'Manual'}{x.next_sync_at ? ` · next ${when(x.next_sync_at)}` : ''}</dd></div>
-        <div><dt className="text-slate-500">Accepted / rejected</dt><dd className="font-mono">{x.accepted} / {x.rejected}</dd></div>
+        <div><dt className="text-slate-500">Accepted / rejected</dt><dd className="font-mono">{count(x.accepted)} / {count(x.rejected)}</dd></div>
         <div><dt className="text-slate-500">Conditional request</dt><dd>{x.conditional.etag || x.conditional.last_modified ? `Yes (${[x.conditional.etag && 'ETag', x.conditional.last_modified && 'Last-Modified'].filter(Boolean).join(', ')})` : 'No validator yet'}</dd></div>
       </dl>
       {x.quarantine_reason && (
