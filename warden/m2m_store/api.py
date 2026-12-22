@@ -1378,6 +1378,8 @@ SITE_CREATE_LIMITS = ((3600, 10),)             # registrations per store an hour
 SITE_VERIFY_LIMITS = ((60, 3), (3600, 20))     # outbound ownership checks per store
 SITE_SYNC_LIMITS = ((60, 2), (3600, 20))       # outbound feed fetches per store
 SITE_HANDOFF_LIMITS = ((60, 60),)
+SITE_SCHEDULE_LIMITS = ((60, 10),)             # schedule changes per store a minute (no outbound call)
+SITE_DIAG_LIMITS = ((60, 60),)                 # diagnostics reads per store a minute
 
 
 @contextmanager
@@ -1392,11 +1394,17 @@ def _site_errors() -> Iterator[None]:
 class ConnectedSiteIn(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     domain: str = Field(max_length=253)
-    connector_type: Literal["MERCHANT_XML", "SHOPIFY_JSON", "SCHEMA_JSONLD"]
+    connector_type: Literal["MERCHANT_XML", "SHOPIFY_JSON", "SCHEMA_JSONLD", "CSV_FEED", "TSV_FEED", "JSON_FEED"]
     feed_url: str = Field(max_length=500)
     verification_method: Literal["WELL_KNOWN_FILE", "DNS_TXT"] = "WELL_KNOWN_FILE"
     handoff_mode: Literal["PRODUCT_LINK", "SHOPIFY_CART_PERMALINK", "WOOCOMMERCE_QUERY"] = "PRODUCT_LINK"
-    sync_interval_minutes: int = Field(default=60, ge=15, le=1440)
+    # None = read only on the owner's request (the default); otherwise hourly, every 6 h or daily.
+    sync_interval_minutes: Literal[60, 360, 1440] | None = None
+
+
+class ConnectedSiteSchedule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sync_interval_minutes: Literal[60, 360, 1440] | None
 
 
 class ConnectedSitePatch(BaseModel):
@@ -1482,6 +1490,36 @@ async def patch_connected_site(store_id: str, site_id: str, body: ConnectedSiteP
                                            body.status)
     finally:
         await asyncio.to_thread(ai_feeds.invalidate_store, store_id)
+
+
+def _site_schedule_blocking(store_id: str, site_id: str, tenant_id: str, minutes: int | None) -> dict[str, Any]:
+    csites.get_site(site_id, store_id, tenant_id)                    # a stranger's site is a 404 first
+    store_quota.enforce("site_schedule", tenant_id, store_id, SITE_SCHEDULE_LIMITS)
+    return csites.set_schedule(site_id, store_id, tenant_id, minutes)
+
+
+@router.patch("/stores/{store_id}/connected-sites/{site_id}/schedule", response_model=dict)
+async def schedule_connected_site(store_id: str, site_id: str, body: ConnectedSiteSchedule,
+                                  auth: AuthResult = OwnerDep):
+    """Manual, hourly, every 6 hours or daily. A scheduled read is the same read as the button."""
+    import asyncio
+    with _site_errors():
+        return await asyncio.to_thread(_site_schedule_blocking, store_id, site_id, auth.tenant_id,
+                                       body.sync_interval_minutes)
+
+
+def _site_diag_blocking(store_id: str, site_id: str, tenant_id: str) -> dict[str, Any]:
+    csites.get_site(site_id, store_id, tenant_id)
+    store_quota.enforce("site_diagnostics", tenant_id, store_id, SITE_DIAG_LIMITS)
+    return csites.diagnostics(site_id, store_id, tenant_id)
+
+
+@router.get("/stores/{store_id}/connected-sites/{site_id}/diagnostics", response_model=dict)
+async def connected_site_diagnostics(store_id: str, site_id: str, auth: AuthResult = OwnerDep):
+    """The last read: counts, field reason codes, freshness and quarantine reason. No feed text."""
+    import asyncio
+    with _site_errors():
+        return await asyncio.to_thread(_site_diag_blocking, store_id, site_id, auth.tenant_id)
 
 
 @router.delete("/stores/{store_id}/connected-sites/{site_id}", status_code=204)

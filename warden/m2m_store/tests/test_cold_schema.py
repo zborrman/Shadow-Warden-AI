@@ -26,7 +26,13 @@ TASK20_TABLES = ("warehouse_locations", "warehouse_inventory", "fulfillment_ship
 TASK21_TABLES = ("m2m_product_unit_economics",)
 PRC_TABLES = ("ai_feed_crawler_hits_hourly",)
 TASK13_COLUMNS = (("m2m_connected_items", ("price_amount", "currency", "in_stock")),
-                  ("m2m_connected_sites", ("default_currency", "currency_confirmed")))
+                  ("m2m_connected_sites", ("default_currency", "currency_confirmed",
+                                           # Catalog Pro PR-D: schedule, validators, last-read summary
+                                           "auto_sync_minutes", "next_sync_at", "last_etag",
+                                           "last_modified_header", "last_sync_status", "last_checked_at",
+                                           "last_confirmed_at", "last_full_read_at", "last_parsed_count",
+                                           "last_rejected_count", "last_errors_json", "last_verify_result",
+                                           "last_verify_at")))
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +51,7 @@ def _make_cold() -> None:
     con = open_persistent_db("m2m_store", _get_db_path())
     for table in TASK14_TABLES + TASK18_TABLES + TASK19_TABLES + TASK20_TABLES + TASK21_TABLES + PRC_TABLES:
         con.execute(f"DROP TABLE IF EXISTS {table}")
+    con.execute("DROP INDEX IF EXISTS idx_m2m_connected_sites_due")   # an indexed column cannot be dropped
     for table, cols in TASK13_COLUMNS:
         for col in cols:
             con.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
@@ -88,6 +95,19 @@ def test_public_routes_survive_a_database_older_than_tasks_13_and_14(client):
     assert _count_hits() >= 1
     for table, cols in TASK13_COLUMNS:
         assert set(cols) <= _columns(table)
+    assert "idx_m2m_connected_sites_due" in _indexes()
+    # A legacy site was stored with sync_interval_minutes=60 and never read on a schedule: the new
+    # schedule column starts empty, so no existing site is read automatically after the upgrade.
+    assert client.get(f"{API}/stores/{sid}/connected-sites").json()[0]["sync_interval_minutes"] is None
+    assert cs.due_sites() == []
+
+
+def _indexes() -> set[str]:
+    con = open_db_readonly(_get_db_path(), row_factory=False)
+    try:
+        return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+    finally:
+        con.close()
 
 
 def test_unit_economics_creates_its_own_table_on_a_cold_database(client):

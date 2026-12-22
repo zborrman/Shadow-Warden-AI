@@ -277,7 +277,12 @@ export function errorMessage(err: unknown): string {
 
 // ── Calls ─────────────────────────────────────────────────────────────────────
 
-export type SiteConnector = 'MERCHANT_XML' | 'SHOPIFY_JSON' | 'SCHEMA_JSONLD'
+export type SiteConnector = 'MERCHANT_XML' | 'SHOPIFY_JSON' | 'SCHEMA_JSONLD' | 'CSV_FEED' | 'TSV_FEED' | 'JSON_FEED'
+/** null = read only when the owner asks (the default); otherwise hourly, every 6 hours or daily. */
+export type SyncInterval = 60 | 360 | 1440 | null
+export type SyncStatus = 'NEVER' | 'OK' | 'NOT_MODIFIED' | 'PARSE_ERROR' | 'FETCH_ERROR' | 'QUARANTINED'
+export type SiteFreshness = 'FRESH' | 'STALE' | 'NEVER_READ' | SiteStatus
+export interface FeedError { field: string; reason: string; count: number; first_row: number }
 export type SiteVerification = 'WELL_KNOWN_FILE' | 'DNS_TXT'
 export type SiteHandoff = 'PRODUCT_LINK' | 'SHOPIFY_CART_PERMALINK' | 'WOOCOMMERCE_QUERY'
 export type SiteStatus = 'PENDING_VERIFICATION' | 'ACTIVE' | 'QUARANTINED' | 'PAUSED'
@@ -289,7 +294,8 @@ export interface ConnectedSite {
   verification_method: SiteVerification
   verification_token: string
   handoff_mode: SiteHandoff
-  sync_interval_minutes: number
+  sync_interval_minutes: SyncInterval
+  next_sync_at: string | null
   status: SiteStatus
   quarantine_reason: string | null
   imported_sku_count: number
@@ -299,6 +305,16 @@ export interface ConnectedSite {
   /** Task 13: Shopify feeds carry no currency; prices are read only after the seller names one. */
   default_currency: string
   currency_confirmed: boolean
+  /** Catalog Pro PR-D: the last read, as counts and reason codes. */
+  last_sync_status: SyncStatus
+  last_checked_at: string | null
+  last_confirmed_at: string | null
+  last_parsed_count: number
+  last_rejected_count: number
+  last_errors: FeedError[]
+  last_verify_result: string | null
+  freshness: SiteFreshness
+  stale: boolean
 }
 export interface ConnectedSiteInput {
   domain: string
@@ -306,7 +322,18 @@ export interface ConnectedSiteInput {
   feed_url: string
   verification_method: SiteVerification
   handoff_mode: SiteHandoff
-  sync_interval_minutes: number
+  sync_interval_minutes: SyncInterval
+}
+export interface SiteDiagnostics {
+  site_id: string; domain: string; connector_type: SiteConnector; status: SiteStatus
+  verified: boolean; verified_at: string | null; last_verify_result: string | null; last_verify_at: string | null
+  sync_interval_minutes: SyncInterval; next_sync_at: string | null; last_sync_status: SyncStatus
+  last_checked_at: string | null; last_synced_at: string | null; last_confirmed_at: string | null
+  last_full_read_at: string | null; freshness: SiteFreshness; stale: boolean; stale_after_hours: number
+  quarantine_reason: string | null; accepted: number; rejected: number; imported: number; ai_ready: number
+  errors: FeedError[]
+  conditional: { etag: boolean; last_modified: boolean; full_read_every_hours: number }
+  note: string
 }
 export interface ConnectedItem { ext_id: string; title: string; brand: string; gtin: string; url: string; score: number; tier: AgenticTier; publish_eligible: boolean }
 export interface Handoff { url: string; quantity: number; expires_at: string; signature: string; note: string }
@@ -533,6 +560,10 @@ export const storeApi = {
     send<ConnectedSite>('patch', `/stores/${storeId}/connected-sites/${id}`,
       { default_currency: currency, currency_confirmed: true }),
   deleteConnectedSite: (storeId: string, id: string) => del(`/stores/${storeId}/connected-sites/${id}`),
+  setConnectedSiteSchedule: (storeId: string, id: string, minutes: SyncInterval) =>
+    send<ConnectedSite>('patch', `/stores/${storeId}/connected-sites/${id}/schedule`, { sync_interval_minutes: minutes }),
+  connectedSiteDiagnostics: (storeId: string, id: string) =>
+    get<SiteDiagnostics>(`/stores/${storeId}/connected-sites/${id}/diagnostics`),
   connectedItems: (storeId: string, id: string, limit = 50, offset = 0) =>
     get<{ items: ConnectedItem[]; total: number; source_status: SiteStatus }>(
       `/stores/${storeId}/connected-sites/${id}/items?limit=${limit}&offset=${offset}`),

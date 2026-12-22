@@ -264,7 +264,7 @@ def test_quarantine_alerts_the_ops_channel_once_per_transition(portal, store_cli
     def refuse(*_a, **_k):
         raise cs.QuarantineError("off_domain_link")
 
-    monkeypatch.setattr(cs, "fetch", lambda *a, **k: b"")
+    monkeypatch.setattr(cs, "fetch_conditional", lambda *a, **k: cs.FetchResult(200, b""))
     monkeypatch.setattr(cs, "parse_feed", refuse)
     for _ in range(2):
         cs.sync_site("s1", sid, "tenant-a")

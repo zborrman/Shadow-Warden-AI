@@ -241,7 +241,8 @@ def fresh(tmp_path, monkeypatch):
     monkeypatch.setenv("M2M_STORE_DB_PATH", str(tmp_path / "m2m.db"))
     monkeypatch.setenv("M2M_STORE_HANDOFF_KEY", "h" * 48)
     monkeypatch.setattr(store_quota, "_redis", lambda: None)
-    for name in ("SITE_CREATE_LIMITS", "SITE_VERIFY_LIMITS", "SITE_SYNC_LIMITS", "SITE_HANDOFF_LIMITS"):
+    for name in ("SITE_CREATE_LIMITS", "SITE_VERIFY_LIMITS", "SITE_SYNC_LIMITS", "SITE_HANDOFF_LIMITS",
+                 "SITE_SCHEDULE_LIMITS", "SITE_DIAG_LIMITS"):
         monkeypatch.setattr(f"warden.m2m_store.api.{name}", ((60, 1000),))
     store_quota._local.clear()
     from warden.m2m_store import inventory as inv_mod
@@ -693,13 +694,13 @@ def test_a_pause_during_a_sync_is_not_undone(client, net, monkeypatch):
     v = _verified(client, net, sid)
     base = f"{API}/stores/{sid}/connected-sites/{v['id']}"
     net.put(DOMAIN, "/feed.xml", RSS)
-    real = cs.fetch
+    real = cs.fetch_conditional    # the read a sync makes
 
     def fetch_then_pause(*a, **k):
         data = real(*a, **k)
         client.patch(base, json={"status": "PAUSED"})              # the owner pauses while the read is in flight
         return data
-    monkeypatch.setattr(cs, "fetch", fetch_then_pause)
+    monkeypatch.setattr(cs, "fetch_conditional", fetch_then_pause)
     r = client.post(f"{base}/sync")
     assert r.status_code == 409 and "paused" in r.json()["detail"]
     assert client.get(f"{base}/items").json()["total"] == 0
@@ -712,13 +713,13 @@ def test_a_delete_during_a_sync_does_not_resurrect_rows(client, net, monkeypatch
     v = _verified(client, net, sid)
     base = f"{API}/stores/{sid}/connected-sites/{v['id']}"
     net.put(DOMAIN, "/feed.xml", RSS)
-    real = cs.fetch
+    real = cs.fetch_conditional    # the read a sync makes
 
     def fetch_then_delete(*a, **k):
         data = real(*a, **k)
         client.delete(base)
         return data
-    monkeypatch.setattr(cs, "fetch", fetch_then_delete)
+    monkeypatch.setattr(cs, "fetch_conditional", fetch_then_delete)
     assert client.post(f"{base}/sync").status_code == 404
     from warden.m2m_store.inventory import _conn
     with _conn() as con:
@@ -779,7 +780,7 @@ def test_the_dns_txt_lookup_is_a_resolver_query_not_an_http_fetch(monkeypatch):
 def test_every_connected_site_route_requires_the_store_owner():
     from warden.m2m_store.api import require_store_owner, router
     routes = [r for r in router.routes if "connected-sites" in getattr(r, "path", "")]
-    assert len(routes) == 8
+    assert len(routes) == 10
     for r in routes:
         assert any(d.call is require_store_owner for d in r.dependant.dependencies), r.path
 

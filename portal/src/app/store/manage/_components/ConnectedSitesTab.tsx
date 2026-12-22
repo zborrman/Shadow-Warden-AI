@@ -1,5 +1,6 @@
 'use client'
-// Connected client sites (Task 10). English only (owner, 2026-12-05).
+// Connected client sites (Task 10; Catalog Pro PR-D adds presets, schedules and diagnostics).
+// English only (owner, 2026-12-05).
 //
 // A seller connects a client's own web shop: prove the domain, read its public product feed,
 // see each product's readiness score. Read-only: nothing is written to the shop, no money moves,
@@ -9,12 +10,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import clsx from 'clsx'
 import {
-  AlertTriangle, Check, CheckCircle2, Copy, ExternalLink, Globe, Link2, Loader2, PauseCircle, PlayCircle,
-  Plus, RefreshCw, ShieldAlert, ShieldCheck, Trash2, X } from 'lucide-react'
+  AlertTriangle, Check, CheckCircle2, Clock, Copy, ExternalLink, Globe, Link2, ListChecks, Loader2, PauseCircle,
+  PlayCircle, Plus, RefreshCw, ShieldAlert, ShieldCheck, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui'
 import {
   errorMessage, storeApi,
-  type ConnectedSite, type ConnectedSiteInput, type Handoff, type SiteStatus, type Store,
+  type ConnectedSite, type ConnectedSiteInput, type Handoff, type SiteConnector, type SiteFreshness, type SiteStatus,
+  type Store, type SyncInterval,
 } from '@/lib/storeApi'
 import { EmptyState, SelectInput, TextInput } from './fields'
 
@@ -30,7 +32,44 @@ const QUARANTINE_TEXT: Record<string, string> = {
 }
 const EMPTY: ConnectedSiteInput = {
   domain: '', connector_type: 'MERCHANT_XML', feed_url: '', verification_method: 'WELL_KNOWN_FILE',
-  handoff_mode: 'PRODUCT_LINK', sync_interval_minutes: 60,  // stored by the server, not used: there is no scheduler
+  handoff_mode: 'PRODUCT_LINK', sync_interval_minutes: null,   // manual until the owner picks a schedule
+}
+
+/** Platform presets: the format the gateway parses and where that platform usually serves its feed. */
+const PRESETS: { id: SiteConnector; label: string; path: string; hint: string }[] = [
+  { id: 'MERCHANT_XML', label: 'Google Merchant XML / RSS', path: '/feeds/google-merchant.xml',
+    hint: 'An RSS 2.0 or Atom feed with g:id, title, link, g:price ("19.99 USD") and g:image_link.' },
+  { id: 'SHOPIFY_JSON', label: 'Shopify JSON (/products.json)', path: '/products.json',
+    hint: "Shopify's public products.json. It carries no currency: you confirm one after the first read." },
+  { id: 'CSV_FEED', label: 'CSV product feed', path: '/feeds/products.csv',
+    hint: 'Comma-separated, header row first. Needs id and title columns; price as "19.99 USD" or with a currency column.' },
+  { id: 'TSV_FEED', label: 'TSV product feed', path: '/feeds/products.tsv',
+    hint: 'Tab-separated, header row first, with the same column names as the CSV feed.' },
+  { id: 'JSON_FEED', label: 'Custom JSON feed', path: '/feeds/products.json',
+    hint: 'A list of products, or {"items": [...]}, with Merchant-style names: id, title, link, price, image_link.' },
+  { id: 'SCHEMA_JSONLD', label: 'Schema.org Product JSON-LD page', path: '/collections/all',
+    hint: 'A page whose <script type="application/ld+json"> blocks describe Product items.' },
+]
+const PRESET_LABEL = Object.fromEntries(PRESETS.map(p => [p.id, p.label])) as Record<SiteConnector, string>
+
+const SCHEDULES: { value: SyncInterval; label: string }[] = [
+  { value: null, label: 'Manual' }, { value: 60, label: 'Hourly' },
+  { value: 360, label: 'Every 6h' }, { value: 1440, label: 'Daily' },
+]
+
+const FRESHNESS: Record<SiteFreshness, { label: string; tone: string } | null> = {
+  FRESH: { label: 'Fresh', tone: 'border-emerald-500/40 text-emerald-300' },
+  STALE: { label: 'Stale > 24h', tone: 'border-amber-400/40 text-amber-300' },
+  NEVER_READ: { label: 'Not read yet', tone: 'border-white/15 text-slate-400' },
+  QUARANTINED: { label: 'Quarantined', tone: 'border-red-500/40 text-red-300' },
+  ACTIVE: null, PAUSED: null, PENDING_VERIFICATION: null,
+}
+
+const VERIFY_TEXT: Record<string, string> = {
+  FILE_UNREACHABLE: 'The verification file could not be read. Check that it is published over https with no redirect to another domain.',
+  FILE_EMPTY: 'The verification file is empty. Paste the token into it exactly as shown.',
+  NO_TXT_RECORD: 'No TXT record was found yet. DNS changes can take a while to appear.',
+  TOKEN_MISMATCH: 'Something was found, but it is not this token. Replace it with the token shown.',
 }
 
 export function ConnectedSitesTab({ store }: { store: Store }) {
@@ -60,7 +99,7 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
       refresh()
       qc.invalidateQueries({ queryKey: ['m2m-site-items', s.id] })
       if (s.status === 'QUARANTINED') toast.error(`${s.domain} was quarantined: ${QUARANTINE_TEXT[s.quarantine_reason ?? ''] ?? 'the feed failed a safety check'}.`)
-      else toast.success(`Read ${s.imported_sku_count} products, ${s.ai_ready_sku_count} with a complete profile.`)
+      else toast.success(`Read ${count(s.imported_sku_count)} products, ${count(s.ai_ready_sku_count)} with a complete profile.`)
     },
     onError: fail,
   })
@@ -76,6 +115,16 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
     mutationFn: (id: string) => storeApi.deleteConnectedSite(store.id, id),
     onSuccess: refresh, onError: fail,
   })
+  const schedule = useMutation({
+    mutationFn: ({ id, minutes }: { id: string; minutes: SyncInterval }) => storeApi.setConnectedSiteSchedule(store.id, id, minutes),
+    onSuccess: s => {
+      refresh()
+      toast.success(s.sync_interval_minutes === null ? `${s.domain} is read only when you ask.`
+        : `${s.domain} will be read ${SCHEDULES.find(x => x.value === s.sync_interval_minutes)?.label.toLowerCase()}.`)
+    },
+    onError: fail,
+  })
+  const [diagOpen, setDiagOpen] = useState<string | null>(null)
   const busyId = [verify, sync, toggle, remove].find(m => m.isPending)?.variables as string | ConnectedSite | undefined
   const isBusy = (id: string) => (typeof busyId === 'string' ? busyId : busyId?.id) === id
 
@@ -106,11 +155,10 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
           <div className="grid gap-3 sm:grid-cols-3">
             <TextInput label="Client domain" value={form.domain} required spellCheck={false} placeholder="shop.client-brand.com"
                        hint="Hostname only: no https://, port or path." onChange={e => set('domain', e.target.value)} />
-            <SelectInput label="Feed format" value={form.connector_type}
+            <SelectInput label="Platform preset" value={form.connector_type}
+                         hint={PRESETS.find(p => p.id === form.connector_type)?.hint}
                          onChange={e => set('connector_type', e.target.value as ConnectedSiteInput['connector_type'])}>
-              <option value="MERCHANT_XML">Google Merchant XML / RSS</option>
-              <option value="SHOPIFY_JSON">Shopify public JSON (/products.json)</option>
-              <option value="SCHEMA_JSONLD">Schema.org Product JSON-LD page</option>
+              {PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
             </SelectInput>
             <SelectInput label="Ownership proof" value={form.verification_method}
                          onChange={e => set('verification_method', e.target.value as ConnectedSiteInput['verification_method'])}>
@@ -121,7 +169,8 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="sm:col-span-2">
               <TextInput label="Feed address (https, same domain)" type="url" value={form.feed_url} required spellCheck={false}
-                         placeholder="https://shop.client-brand.com/feeds/products.xml" onChange={e => set('feed_url', e.target.value)} />
+                         placeholder={`https://${form.domain.trim() || 'shop.client-brand.com'}${PRESETS.find(p => p.id === form.connector_type)?.path ?? ''}`}
+                         onChange={e => set('feed_url', e.target.value)} />
             </div>
             <SelectInput label="Link a product opens" value={form.handoff_mode}
                          onChange={e => set('handoff_mode', e.target.value as ConnectedSiteInput['handoff_mode'])}>
@@ -130,8 +179,19 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
               <option value="WOOCOMMERCE_QUERY">WooCommerce add-to-cart link</option>
             </SelectInput>
           </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <SelectInput label="Sync schedule" value={String(form.sync_interval_minutes ?? '')}
+                         hint="Manual reads only when you press Read feed now."
+                         onChange={e => set('sync_interval_minutes', (e.target.value ? Number(e.target.value) : null) as SyncInterval)}>
+              {SCHEDULES.map(o => <option key={o.label} value={o.value ?? ''}>{o.label}</option>)}
+            </SelectInput>
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3">
-            <p className="text-xs text-slate-500">Feeds are read only when you press &quot;Read the feed now&quot;. There is no automatic refresh.</p>
+            <p className="max-w-xl text-xs text-slate-500">
+              A schedule reads the feed at most once per interval, only after the domain is verified, and never while the
+              source is paused or quarantined. An unchanged feed is confirmed with a conditional request; it is read in full
+              at least once a day. A schedule says when we read, not that the client&apos;s shop is up to date.
+            </p>
             <Button type="submit" disabled={create.isPending}>
               {create.isPending ? <Loader2 className="animate-spin" /> : <ShieldCheck />} Register and get the token
             </Button>
@@ -161,7 +221,12 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
                     <span className={clsx('inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs', st.tone)}>
                       <st.icon className="h-3.5 w-3.5" aria-hidden /> {st.label}
                     </span>
-                    <span className="rounded border border-white/10 px-2 py-0.5 font-mono text-[11px] text-slate-400">{s.connector_type}</span>
+                    <span className="rounded border border-white/10 px-2 py-0.5 text-[11px] text-slate-400">{PRESET_LABEL[s.connector_type] ?? s.connector_type}</span>
+                    {FRESHNESS[s.freshness] && s.status !== 'QUARANTINED' && (
+                      <span className={clsx('inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs', FRESHNESS[s.freshness]!.tone)}>
+                        <Clock className="h-3.5 w-3.5" aria-hidden /> {FRESHNESS[s.freshness]!.label}
+                      </span>
+                    )}
                   </div>
                   <a href={s.feed_url} target="_blank" rel="noopener noreferrer"
                      className="mt-1 inline-flex max-w-full items-center gap-1 truncate font-mono text-xs text-slate-500 hover:text-slate-300">
@@ -169,16 +234,28 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
                   </a>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-lg border border-white/10 px-3 py-1.5 font-mono text-xs text-slate-300">
-                    Products: <strong>{s.imported_sku_count}</strong> · Complete: <strong className="text-emerald-300">{s.ai_ready_sku_count}</strong>
+                  <span className="rounded-lg border border-white/10 px-3 py-1.5 font-mono text-xs text-slate-300"
+                        title="From the last full read: products accepted, rows rejected, and products with a complete profile">
+                    Accepted: <strong>{s.last_sync_status === 'OK' || s.last_sync_status === 'NOT_MODIFIED' ? count(s.last_parsed_count ?? s.imported_sku_count) : '—'}</strong> · Rejected: <strong className={s.last_rejected_count ? 'text-amber-300' : ''}>{count(s.last_rejected_count)}</strong> · Complete: <strong className="text-emerald-300">{count(s.ai_ready_sku_count)}</strong>
                   </span>
+                  {s.status !== 'PENDING_VERIFICATION' && (
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-400">
+                      <span className="sr-only sm:not-sr-only">Schedule</span>
+                      <select value={String(s.sync_interval_minutes ?? '')} aria-label={`Sync schedule for ${s.domain}`}
+                              disabled={schedule.isPending && schedule.variables?.id === s.id}
+                              onChange={e => schedule.mutate({ id: s.id, minutes: (e.target.value ? Number(e.target.value) : null) as SyncInterval })}
+                              className="rounded-lg border border-white/15 bg-dark-900 px-2 py-1.5 text-xs text-slate-100">
+                        {SCHEDULES.map(o => <option key={o.label} value={o.value ?? ''}>{o.label}</option>)}
+                      </select>
+                    </label>
+                  )}
                   {s.status === 'PENDING_VERIFICATION' ? (
                     <Button size="sm" disabled={busy} onClick={() => verify.mutate(s.id)}>
                       {busy ? <Loader2 className="animate-spin" /> : <ShieldCheck />} Verify ownership
                     </Button>
                   ) : (
                     <Button size="sm" disabled={busy || s.status === 'PAUSED'} onClick={() => sync.mutate(s.id)}>
-                      <RefreshCw className={busy ? 'animate-spin' : ''} /> Read the feed now
+                      <RefreshCw className={busy ? 'animate-spin' : ''} /> Read feed now
                     </Button>
                   )}
                   {s.status !== 'PENDING_VERIFICATION' && s.status !== 'QUARANTINED' && (
@@ -202,6 +279,9 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
                   ) : (
                     <p className="mt-1">Add a DNS TXT record on <span className="font-mono">_shadow-warden-verify.{s.domain}</span> with this value:</p>
                   )}
+                  {s.last_verify_result && VERIFY_TEXT[s.last_verify_result] && (
+                    <p className="mt-2 text-amber-200" role="status">Last check: {VERIFY_TEXT[s.last_verify_result]}</p>
+                  )}
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <code className="break-all rounded border border-white/10 px-2 py-1 font-mono text-slate-100">{s.verification_token}</code>
                     <Button size="sm" variant="outline" onClick={() => copy(s.id, s.verification_token)}>
@@ -222,17 +302,93 @@ export function ConnectedSitesTab({ store }: { store: Store }) {
                 </p>
               )}
 
-              {s.imported_sku_count > 0 && (
-                <Button size="sm" variant="outline" onClick={() => setOpen(open === s.id ? null : s.id)} aria-expanded={open === s.id}>
-                  <Link2 /> {open === s.id ? 'Hide products' : 'Show products'}
-                </Button>
-              )}
+              <div className="flex flex-wrap gap-2">
+                {s.imported_sku_count > 0 && (
+                  <Button size="sm" variant="outline" onClick={() => setOpen(open === s.id ? null : s.id)} aria-expanded={open === s.id}>
+                    <Link2 /> {open === s.id ? 'Hide products' : 'Show products'}
+                  </Button>
+                )}
+                {s.status !== 'PENDING_VERIFICATION' && (
+                  <Button size="sm" variant="outline" onClick={() => setDiagOpen(diagOpen === s.id ? null : s.id)}
+                          aria-expanded={diagOpen === s.id} aria-controls={`diag-${s.id}`}>
+                    <ListChecks /> {diagOpen === s.id ? 'Hide feed diagnostics' : 'Feed diagnostics'}
+                  </Button>
+                )}
+              </div>
+              {diagOpen === s.id && <Diagnostics store={store} site={s} />}
               {open === s.id && <Items store={store} site={s} />}
             </li>
           )
         })}
       </ul>
     </div>
+  )
+}
+
+const SYNC_TEXT: Record<string, string> = {
+  NEVER: 'Not read yet', OK: 'Read in full', NOT_MODIFIED: 'Unchanged since the last read (HTTP 304)',
+  PARSE_ERROR: 'The feed could not be parsed', FETCH_ERROR: 'The feed could not be fetched', QUARANTINED: 'Quarantined by the safety screen',
+}
+const REASON_TEXT: Record<string, string> = {
+  missing: 'missing', invalid: 'not a valid value (dropped)', not_public_https: 'not a public https address (dropped)',
+  invalid_amount: 'not a readable amount (no price shown)', unknown_currency: 'no supported currency (no price shown)',
+  not_an_object: 'not a product object', row_limit_reached: 'past the 2,000-product limit',
+  off_domain_link: 'a product link pointed to another domain', prompt_injection: 'a product text looked like instructions to an AI',
+}
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 'never')
+/** Counts in the reader's locale (1,284 / 1.284); a missing count shows a dash. */
+const count = (n: number | null | undefined) => (n == null ? '—' : new Intl.NumberFormat().format(n))
+
+function Diagnostics({ store, site }: { store: Store; site: ConnectedSite }) {
+  const d = useQuery({
+    queryKey: ['m2m-site-diag', site.id, site.last_checked_at, site.status, site.sync_interval_minutes],
+    queryFn: () => storeApi.connectedSiteDiagnostics(store.id, site.id),
+  })
+  if (d.isLoading) return <p id={`diag-${site.id}`} className="text-sm text-slate-400" role="status">Loading diagnostics…</p>
+  if (d.isError || !d.data) {
+    return (
+      <p id={`diag-${site.id}`} className="text-sm text-red-300" role="alert">
+        {errorMessage(d.error)} <button type="button" className="underline" onClick={() => d.refetch()}>Retry</button>
+      </p>
+    )
+  }
+  const x = d.data
+  return (
+    <section id={`diag-${site.id}`} aria-label={`Feed diagnostics for ${site.domain}`}
+             className="space-y-3 rounded-lg border border-white/10 p-3 text-xs text-slate-300">
+      <dl className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-3">
+        <div><dt className="text-slate-500">Last result</dt><dd className="text-slate-100">{SYNC_TEXT[x.last_sync_status] ?? x.last_sync_status}</dd></div>
+        <div><dt className="text-slate-500">Last checked</dt><dd>{when(x.last_checked_at)}</dd></div>
+        <div><dt className="text-slate-500">Last full read</dt><dd>{when(x.last_full_read_at)}</dd></div>
+        <div><dt className="text-slate-500">Schedule</dt><dd>{SCHEDULES.find(o => o.value === x.sync_interval_minutes)?.label ?? 'Manual'}{x.next_sync_at ? ` · next ${when(x.next_sync_at)}` : ''}</dd></div>
+        <div><dt className="text-slate-500">Accepted / rejected</dt><dd className="font-mono">{count(x.accepted)} / {count(x.rejected)}</dd></div>
+        <div><dt className="text-slate-500">Conditional request</dt><dd>{x.conditional.etag || x.conditional.last_modified ? `Yes (${[x.conditional.etag && 'ETag', x.conditional.last_modified && 'Last-Modified'].filter(Boolean).join(', ')})` : 'No validator yet'}</dd></div>
+      </dl>
+      {x.quarantine_reason && (
+        <p className="text-red-300" role="alert">Quarantine trigger: {REASON_TEXT[x.quarantine_reason] ?? x.quarantine_reason}. Nothing from that read was kept.</p>
+      )}
+      {x.errors.length === 0 ? (
+        <p className="text-slate-400">No field problems in the last read.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <caption className="sr-only">Field problems in the last read</caption>
+            <thead className="text-slate-500"><tr><th scope="col" className="py-1 pe-3 font-medium">Field</th><th scope="col" className="py-1 pe-3 font-medium">Problem</th><th scope="col" className="py-1 pe-3 text-end font-medium">Rows</th><th scope="col" className="py-1 text-end font-medium">First row</th></tr></thead>
+            <tbody className="divide-y divide-white/[0.06]">
+              {x.errors.map(e => (
+                <tr key={`${e.field}-${e.reason}`}>
+                  <td className="py-1 pe-3 font-mono text-slate-200">{e.field}</td>
+                  <td className="py-1 pe-3">{REASON_TEXT[e.reason] ?? e.reason}</td>
+                  <td className="py-1 pe-3 text-end font-mono">{e.count}</td>
+                  <td className="py-1 text-end font-mono">{e.first_row || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="text-slate-500">{x.note} A feed counts as stale when it has not been read or confirmed for {x.stale_after_hours} hours.</p>
+    </section>
   )
 }
 
@@ -251,6 +407,8 @@ function CurrencyConfirm({ store, site }: { store: Store; site: ConnectedSite })
       toast.success(`Currency set to ${cur}. Read the feed again to load prices.`)
       qc.invalidateQueries({ queryKey: ['m2m-sites', store.id] })
       qc.invalidateQueries({ queryKey: ['m2m-site-items', site.id] })
+      // The currency change dropped the stored validators: an open diagnostics panel reads again now.
+      qc.invalidateQueries({ queryKey: ['m2m-site-diag', site.id] })
     },
     onError: e => toast.error(errorMessage(e)),
   })
