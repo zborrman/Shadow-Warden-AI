@@ -124,7 +124,7 @@ updates:
       # Found by the first grouped PR (#601, 76 updates), which cannot resolve
       # while any one of these is in it. Each was isolated by re-resolving the
       # batch on Python 3.11 and holding back one package at a time.
-      # Python 3.11 wall (lift with the move to 3.12, like scipy/sphinx above):
+      # Python 3.11 wall (lift with the move to 3.12, like scipy above):
       - dependency-name: "numpy"
         versions: [">=2.5"]
       - dependency-name: "deprecated"      # 3.x not installable on 3.11 (#604)
