@@ -106,7 +106,7 @@ def payment_gate_enabled() -> bool:
 
 def _operator_tenant(request: Request) -> str | None:
     """The tenant behind the caller's gateway API key, or None for a stranger."""
-    from warden.auth_guard import require_api_key  # noqa: PLC0415
+    from warden.auth_guard import require_api_key
 
     try:
         return require_api_key(request.headers.get("x-api-key")).tenant_id
@@ -152,7 +152,7 @@ def bind_key_tenant(request: Request, arguments: dict) -> str | None:
     Raises TenantClaimRefusedError when the arguments name another tenant and
     the caller is not the operator.
     """
-    from warden.auth_guard import bind_tenant  # noqa: PLC0415
+    from warden.auth_guard import bind_tenant
 
     auth = _key_auth(request)
     if auth is None:
@@ -166,9 +166,9 @@ def bind_key_tenant(request: Request, arguments: dict) -> str | None:
 def bind_payer_tenant(agent_id: str | None, arguments: dict) -> str:
     """The tenant of a keyless caller: the signed identity that paid.
 
-    A payer with no verified identity (the fail-open path, an unsigned credit
-    spend) shares nothing with anyone, so the call is refused rather than run
-    against "default".
+    A payer with no verified identity (a payment check that errored, an
+    unsigned credit spend) shares nothing with anyone, so the call is refused
+    rather than run against "default".
     """
     if not agent_id or not agent_id.startswith("did:"):
         raise TenantClaimRefusedError(
