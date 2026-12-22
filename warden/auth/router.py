@@ -43,12 +43,12 @@ PORTAL_LOGIN_URL = "https://portal.shadow-warden-ai.com/login"
 PORTAL_REGISTER_URL = "https://portal.shadow-warden-ai.com/register"
 
 try:
-    from jose import JWTError as _JWTError
-    from jose import jwt as _jwt
-    _JOSE_OK = True
+    import jwt as _jwt
+    _JWTError: type[Exception] = _jwt.PyJWTError
+    _JWT_OK = True
 except ImportError:  # pragma: no cover
-    _JOSE_OK = False
-    _JWTError = Exception  # type: ignore[assignment,misc]
+    _JWT_OK = False
+    _JWTError = Exception
 
 
 def _secret() -> str:
@@ -62,7 +62,7 @@ def _secret() -> str:
 
 
 def _decode(token: str) -> dict[str, Any] | None:
-    if not _JOSE_OK:
+    if not _JWT_OK:
         return None
     try:
         return _jwt.decode(token, _secret(), algorithms=[_ALG])

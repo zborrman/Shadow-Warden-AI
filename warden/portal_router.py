@@ -37,11 +37,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import bcrypt
+import jwt
 import pyotp
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
 from limits import parse as parse_limit
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import text
@@ -192,7 +192,7 @@ def _issue_totp_setup_session(user_id: str, password_hash: str) -> str:
 def _decode_token(token: str) -> dict:
     try:
         return jwt.decode(token, _JWT_SECRET, algorithms=[_JWT_ALGORITHM])
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         raise HTTPException(status_code=401, detail=f"Invalid token: {exc}") from exc
 
 

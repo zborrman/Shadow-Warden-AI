@@ -26,7 +26,7 @@ def client():
 
 
 def _token(email: str, secret: str) -> str:
-    from jose import jwt
+    import jwt
     now = int(time.time())
     return jwt.encode({"sub": email, "iat": now, "exp": now + 600}, secret, algorithm="HS256")
 
@@ -96,8 +96,8 @@ class TestJwtHelpers:
             monkeypatch.delenv(k, raising=False)
         assert auth_router._decode("anything") is None
 
-    def test_decode_without_jose_returns_none(self, monkeypatch):
-        monkeypatch.setattr(auth_router, "_JOSE_OK", False)
+    def test_decode_without_jwt_returns_none(self, monkeypatch):
+        monkeypatch.setattr(auth_router, "_JWT_OK", False)
         assert auth_router._decode("anything") is None
 
 

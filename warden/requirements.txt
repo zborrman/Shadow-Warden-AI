@@ -64,8 +64,7 @@ numpy>=1.26.0
 
 # ── Warden Syndicates — Zero-Trust Tunnel cryptography ───────────────────────
 # X25519 ECDH key exchange + HKDF-SHA256 + AES-256-GCM
-# The cryptography package is already pulled in by python-jose[cryptography],
-# but we pin it explicitly here so the version is visible and enforced.
+# Pinned explicitly so the version is visible and enforced.
 cryptography>=50.0.2
 
 # ── Claude API (Evolution Loop) ──────────────────────────────────────────────
@@ -115,8 +114,10 @@ plotly>=7.2.0
 bcrypt>=5.1.0
 
 # ── Portal authentication (customer portal JWT + TOTP MFA) ────────────────────
-# python-jose — signs and verifies JWTs for the customer portal.
-python-jose[cryptography]>=3.3.0
+# PyJWT — signs and verifies portal, site-session, invite and SAML session JWTs.
+# python-jose was removed: it pulled in ecdsa, whose side-channel advisory
+# (PYSEC-2026-1325) has no fix.
+PyJWT>=2.15.1
 # email-validator — required by pydantic EmailStr used in portal_router models.
 email-validator>=2.4.0
 # pyotp — RFC 6238 TOTP for Google Authenticator MFA.
@@ -124,10 +125,8 @@ pyotp>=2.12.5
 
 # ── SAML 2.0 SSO (optional — only required when SAML_SP_ENTITY_ID is set) ────
 # python3-saml — SAML 2.0 SP; wraps lxml + xmlsec for signature validation.
-# PyJWT — signs and verifies session JWTs issued after successful SAML login.
 # Install separately if SAML SSO is not needed (saves ~50 MB of native deps).
 python3-saml>=1.16.0
-PyJWT>=2.15.1
 
 # ── Shadow AI network-level discovery (optional) ─────────────────────────────
 # scapy — ARP/ICMP host pre-probe for ShadowAIDetector.scan().

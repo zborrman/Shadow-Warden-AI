@@ -88,14 +88,6 @@ distro==1.9.0
 dnspython==2.9.2
 docstring_parser==0.18.0
 docutils==0.23.2
-# ecdsa: transitive via python-jose (not imported directly anywhere in warden).
-# PYSEC-2026-1325 (side-channel class) has NO published fix version, so the CI
-# pip-audit gate — which only fails on FIXABLE CVEs — already treats it as
-# informational; do NOT add it to .github/pip-audit-ignore (that file is for
-# stuck *fixable* CVEs only). Not exploited: session JWTs are signed with HS256
-# (HMAC), never ECDSA. Excising it means migrating jose→PyJWT (auth/router.py,
-# portal_router.py, syndicates/invites_router.py) — tracked, not done here.
-ecdsa==0.19.2
 email-validator==2.4.0
 et_xmlfile==2.0.0
 eth-account==0.13.7
@@ -239,7 +231,6 @@ python-baseconv==1.2.2
 python-dateutil==2.9.0.post0
 python-docx==1.2.0
 python-dotenv==1.2.4
-python-jose==3.5.0
 python-multipart==0.0.37
 python3-saml==1.16.0
 pyunormalize==18.0.0
@@ -252,7 +243,6 @@ rich==15.0.0
 rlp==5.0.0
 roman-numerals==4.1.0
 rpds-py==2026.9.1
-rsa==4.9.1
 ruff==0.17.8
 s3transfer==0.19.4
 safetensors==0.8.0
