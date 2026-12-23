@@ -1177,27 +1177,35 @@ def _sb_cancel_event(store_client, wh, ref, external, event_id):
     from urllib.parse import urlsplit
 
     from .test_fulfillment_3pl import _sb_headers
-    raw = json.dumps({"data": {"reference_id": ref, "order_id": int(external)}}).encode()
+    data = {"reference_id": ref} | ({"order_id": int(external)} if external else {})
+    raw = json.dumps({"data": data}).encode()
     return store_client.post(urlsplit(wh["webhook_url"]).path, content=raw,
                              headers=_sb_headers(raw, event_id=event_id, topic="order.shipment.cancelled"))
 
 
-def _dispute_then_cancel(monkeypatch, store_client, wh, cs, *, cancel_fails):
+def _dispute_then_cancel(monkeypatch, store_client, wh, cs, *, cancel_fails, with_number=True, event_at="cancel"):
     real = f3._adapter
 
     def adapter(w):
         client = real(w)
         create = client.create_order
 
+        def event(external):  # the warehouse reports the cancel before our call returns
+            row = _raw_shipment()
+            r = _sb_cancel_event(store_client, wh, row["idempotency_uuid"], external if with_number else "",
+                                 "msg_cancel_" + external)
+            assert r.status_code == 200 and r.json()["applied"] is False, r.text
+
         def create_then_dispute(*a, **kw):
             external = create(*a, **kw)
             _dispute_now(cs)
+            if event_at == "create":  # before the row has the order's number
+                event(external)
             return external
 
         def cancel_with_event(external, address):
-            row = _raw_shipment()  # the warehouse reports the cancel before our call returns
-            r = _sb_cancel_event(store_client, wh, row["idempotency_uuid"], external, "msg_cancel_" + external)
-            assert r.status_code == 200 and r.json()["applied"] is False, r.text
+            if event_at == "cancel":
+                event(external)
             if cancel_fails:
                 raise f3.providers.ProviderError("cancel_failed")
 
@@ -1239,3 +1247,27 @@ def test_a_failed_dispute_cancel_keeps_the_live_order_and_its_events(psp, portal
     row = _raw_shipment()  # the kept cancel event is applied once the order's number is recorded
     assert row["external_order_id"] == "9001" and row["idempotency_uuid"] == reference
     assert row["state"] == "CANCELED"
+
+
+@pytest.mark.parametrize(("cancel_fails", "event_at"), [(False, "create"), (True, "create"), (False, "cancel")])
+def test_a_reference_only_cancel_event_during_a_dispute_cancel_is_kept_too(psp, portal, store_client, shipbob,
+                                                                          alerts, monkeypatch, cancel_fails,
+                                                                          event_at):
+    sid, pid, wh = _setup(portal, store_client)
+    shipbob.state["status"] = 503
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    shipbob.state["status"] = 201
+    cs, ship_id = order["checkout_session_id"], _raw_shipment()["id"]
+    before_on_sale = _stock(pid)
+    _dispute_then_cancel(monkeypatch, store_client, wh, cs, cancel_fails=cancel_fails, with_number=False,
+                         event_at=event_at)
+    f3.submit(ship_id)
+    row = _raw_shipment()
+    if cancel_fails:  # the order is live after all: its kept cancel applies with its number
+        assert (row["state"], row["external_order_id"]) == ("CANCELED", "9001")
+    else:
+        assert (row["state"], row["hold_or_exception_reason"]) == ("ON_HOLD", "PAYMENT_DISPUTED")
+        assert _stock(pid) == before_on_sale
+    with _db_lock, f3._conn() as con:
+        assert not con.execute("SELECT 1 FROM fulfillment_pending_events").fetchone()
