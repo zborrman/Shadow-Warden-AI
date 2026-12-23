@@ -1021,13 +1021,15 @@ def test_a_send_that_failed_once_waits_for_the_seller_not_the_sweep(psp, portal,
 
 # ── Review fixes, round 6 (#971) ──────────────────────────────────────────────
 
-def _failing_create(monkeypatch, cs, *, refund=True):
+def _failing_create(monkeypatch, cs, *, refund=True, attempted=None):
     real = f3._adapter
 
     def adapter(wh):
         client = real(wh)
 
         def create(*a, **kw):
+            if attempted is not None:
+                attempted.append(True)
             if refund:
                 _refund_now(cs)  # the refund commits while the warehouse call fails
             raise f3.providers.ProviderError("timeout", transient=True)
@@ -1051,16 +1053,22 @@ def test_a_refund_during_a_failed_create_cancels_and_restocks_once(psp, portal, 
 def test_a_refund_just_before_the_final_write_is_still_caught(psp, portal, store_client, shipbob, alerts,
                                                              monkeypatch):
     sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
-    _failing_create(monkeypatch, cs)
-    real, calls = f3._send_blocked, []
+    attempted, injected = [], []
+    _failing_create(monkeypatch, cs, refund=False, attempted=attempted)
+    real = f3._send_blocked
 
     def checked(con, session_id):
-        calls.append(session_id)
-        return "" if len(calls) == 2 else real(con, session_id)  # the check after the failure ran first
+        answer = real(con, session_id)  # every check reads the real payment state
+        if attempted and not injected:
+            # The first check after the failed create has read "not refunded"; the refund commits
+            # with that read, so only the final write can still see it.
+            con.execute("UPDATE checkout_sessions SET state='REFUNDED' WHERE id=?", (session_id,))
+            injected.append(answer)
+        return answer
 
     monkeypatch.setattr(f3, "_send_blocked", checked)
     f3.submit(ship_id)
-    assert len(calls) == 3
+    assert injected == [""]
     row = _raw_shipment()
     assert (row["state"], row["hold_or_exception_reason"]) == ("EXCEPTION", "REFUNDED_CHECK_WAREHOUSE")
     assert row["create_uncertain"] == 1 and _stock(pid) == before - 2  # nothing back until the seller checks
@@ -1128,6 +1136,7 @@ def test_a_disputed_order_on_a_warehouse_without_lookup_can_be_sent_again(psp, p
 def test_a_dispute_during_the_warehouse_call_takes_the_order_back_and_holds_it(psp, portal, store_client, shipbob,
                                                                                alerts, monkeypatch):
     sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    reference = _raw_shipment()["idempotency_uuid"]
     real = f3._adapter
 
     def adapter(wh):
@@ -1148,6 +1157,7 @@ def test_a_dispute_during_the_warehouse_call_takes_the_order_back_and_holds_it(p
     row = _raw_shipment()
     assert (row["state"], row["hold_or_exception_reason"]) == ("ON_HOLD", "PAYMENT_DISPUTED")
     assert row["external_order_id"] == "" and row["reservation_open"] == 1
+    assert row["idempotency_uuid"] != reference  # the cancelled order's events no longer match the row
     monkeypatch.setattr(f3, "_adapter", real)
     sent = len(_creates(shipbob))
     r = store_client.post(f"{API}/stores/{sid}/shipments/{ship_id}/retry-or-reroute", json={})

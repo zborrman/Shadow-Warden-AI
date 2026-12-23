@@ -756,6 +756,7 @@ def submit(shipment_id: str) -> None:
     state, reason, external = "QUEUED", "", ""
     uncertain = prior = s["create_uncertain"]
     stopped = False  # the buyer was refunded during the send and the warehouse took the cancel
+    rekey = False  # a dispute took the new order back: its reference must not match this row again
     try:
         if wh is None or not s["encrypted_shipping_pii"]:
             raise providers.ProviderError("address_unavailable" if wh else "warehouse_removed")
@@ -786,7 +787,7 @@ def submit(shipment_id: str) -> None:
                 if after == "payment_refunded":
                     stopped = True
                 else:  # held for the seller, as if the dispute had come first; a retry sends it anew
-                    state, reason, external = "ON_HOLD", "PAYMENT_DISPUTED", ""
+                    state, reason, external, rekey = "ON_HOLD", "PAYMENT_DISPUTED", "", True
             except providers.ProviderError as exc:
                 log.warning("3pl cancel after a reversal failed: %s", exc.code)
     except providers.ProviderError as exc:
@@ -839,6 +840,11 @@ def submit(shipment_id: str) -> None:
                 " WHERE id=? AND state='QUEUED'", (state, reason or None, _now(), shipment_id)).rowcount
             if state == "SUBMITTED" and current:
                 _close_reservation(con, s, shipped=True)
+            if rekey and current:
+                # The cancelled order's events must not find this row and close the hold.
+                con.execute("UPDATE fulfillment_shipments SET attempt=?, idempotency_uuid=? WHERE id=?",
+                            (s["attempt"] + 1, order_uuid(s["store_id"], s["checkout_session_id"], s["attempt"] + 1),
+                             shipment_id))
             if state == "ON_HOLD" and current:
                 con.execute("UPDATE checkout_aftercare SET note='disputed_on_hold', updated_at=?"
                             " WHERE checkout_session_id=? AND note='disputed_check_shipment'",
