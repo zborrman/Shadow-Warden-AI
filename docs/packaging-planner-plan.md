@@ -17,7 +17,7 @@ weight into a corrugated box, a pallet pattern and a container load, in US or me
 Browser only: no fetch, no API, no AI, nothing stored. Code: `portal/src/lib/packaging.ts`
 (arithmetic), `portal/src/lib/packagingPdf.ts`, `portal/src/app/packaging/`. Tests:
 `portal/e2e/packaging.test.mjs` (numbers) and `warden/tests/test_portal_packaging.py` (rules).
-The screen is English only; the menu label is translated.
+The screen is English only; the menu label is translated, except in Russian (owner decision).
 
 ## Sources (checked 2026-12-23)
 

@@ -112,7 +112,7 @@ or hold payments", and drafts are still sent from the seller's own email (SP-03)
 **US Patents (2026-12-03, R8.5e):** a new screen, written in all eleven languages from the
 start (`portal/src/lib/i18n/patent.ts`). APEX, USPTO, DOCX, Brand Registry, "Patent Pending"
 and fee codes stay as written in English; the claim-chart CSV stays English.
-**Packaging & Pallets (2026-12-23):** English only for now, like Trademark & IP; the menu label is translated.
+**Packaging & Pallets (2026-12-23):** English only for now, like Trademark & IP; the menu label is translated except in Russian, where it stays English (owner, 2026-12-23).
 All signed-in portal screens now have their own text in the eleven languages. Still English:
 server error and claim-basis text, barcode errors, unit names in the unit picker, and
 the labels/CSV files the portal generates. Those follow screen by screen. Machine-assisted drafts, no
