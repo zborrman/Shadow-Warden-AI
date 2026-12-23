@@ -887,8 +887,6 @@ def _apply_reversal(store: Any, provider: str, event: dict[str, Any], r: Any) ->
         raise CheckoutError(409, "amount_mismatch", "The event does not match the order.")
     state = event["state"]
     amount = event["amount_minor"] if type(event["amount_minor"]) is int else 0
-    if state == "REFUNDED" and provider == "payplus" and amount != r["total_minor"]:
-        state = "PARTIALLY_REFUNDED"  # PayPlus sends the refunded amount, not a "whole refund" flag
     now = datetime.now(UTC).isoformat()
     held = fresh = False
     with immediate_tx() as con:
@@ -905,6 +903,14 @@ def _apply_reversal(store: Any, provider: str, event: dict[str, Any], r: Any) ->
                 (provider, event["event_id"], r["id"], event["type"][:80], now)).rowcount == 1
             con.execute("DELETE FROM checkout_pending_reversals WHERE provider=? AND provider_event_id=?",
                         (provider, event["event_id"]))
+        if fresh and state == "REFUNDED" and provider == "payplus":
+            # PayPlus sends each refund's own amount, not a "whole refund" flag: the refunds of an
+            # order add up (each event id once), and the one that reaches the total refunds it.
+            before = con.execute("SELECT refunded_minor FROM checkout_aftercare WHERE checkout_session_id=?",
+                                 (r["id"],)).fetchone()
+            amount += int(before[0]) if before else 0
+            if amount < r["total_minor"]:
+                state = "PARTIALLY_REFUNDED"
         note = _reverse(con, r, provider, state, amount, now) if not held and fresh else ""
     if held:
         return {"received": True, "applied": False, "held": True}

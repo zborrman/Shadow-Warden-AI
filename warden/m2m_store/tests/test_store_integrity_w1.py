@@ -1468,3 +1468,65 @@ def test_a_refund_after_the_warehouse_cancelled_restocks_nothing_more(psp, porta
     r = _refund(store_client, "pi_wh_cancel", order["total_minor"])
     assert r.status_code == 200 and _row(cs)["state"] == "REFUNDED", r.text
     assert _stock(pid) == before  # the warehouse cancel already holds the one restock
+
+
+# ── Review fixes, round 10 (#971) ─────────────────────────────────────────────
+
+def test_a_warehouse_cancel_during_a_cancel_without_restock_keeps_the_units_off_sale(psp, portal, store_client,
+                                                                                    shipbob, alerts, monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+    assert ship["state"] == "SUBMITTED"
+
+    def cancel_while_the_warehouse_cancels(s, wh, **kw):
+        _apply("CANCELED")  # the warehouse's own cancel event commits during the provider call
+        return s["external_order_id"]
+
+    monkeypatch.setattr(f3, "_cancel_at_provider", cancel_while_the_warehouse_cancels)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    assert r.status_code == 200, r.text
+    assert r.json()["restocked"] is False and r.json()["state"] == "CANCELED"
+    assert _stock(pid) == before - 2  # the seller still owes the goods
+    with _db_lock, f3._conn() as con:
+        assert not con.execute("SELECT 1 FROM fulfillment_stock_restorations").fetchone()
+        assert not con.execute("SELECT 1 FROM fulfillment_cancel_intents").fetchone()
+
+
+def test_a_cancel_of_an_order_paid_before_debits_were_recorded_asks_for_a_count(psp, portal, store_client,
+                                                                               shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    shipbob.state["status"] = 503
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    with _db_lock, nc._conn() as con:  # as an order paid before this change
+        con.execute("DELETE FROM checkout_stock_debits WHERE checkout_session_id=?", (order["checkout_session_id"],))
+    ship = _shipments(store_client, sid)[0]
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel", json={"restock": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["restocked"] is False and r.json()["check_stock"] is True
+
+
+def _payplus_refund(store_client, order, uid, minor):
+    return _payplus_raw(store_client, {"transaction_type": "Refund", "transaction": {
+        "uid": uid, "status_code": "000", "more_info": order["checkout_session_id"],
+        "amount": minor / 100, "currency": "USD"}})
+
+
+def test_payplus_part_refunds_that_add_up_to_the_total_refund_the_order(portal, store_client, psp):
+    from .test_native_checkout import _payplus_hook, _row
+    _, pid = _store(portal, store_client, "payplus")
+    order = _buy(store_client, pid).json()
+    _payplus_hook(store_client, order)
+    cs, total = order["checkout_session_id"], order["total_minor"]
+    assert _row(cs)["state"] == "PAID"
+    first = total // 2
+    assert _payplus_refund(store_client, order, "rf-1", first).status_code == 200
+    assert _payplus_refund(store_client, order, "rf-1", first).json()["applied"] is False  # a replay adds nothing
+    assert _row(cs)["state"] == "PAID"
+    assert _payplus_refund(store_client, order, "rf-2", total - first).json()["applied"] is True
+    assert _row(cs)["state"] == "REFUNDED"
+    with _db_lock, nc._conn() as con:
+        assert con.execute("SELECT refunded_minor FROM checkout_aftercare WHERE checkout_session_id=?",
+                           (cs,)).fetchone()[0] == total

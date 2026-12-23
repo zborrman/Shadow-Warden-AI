@@ -56,5 +56,5 @@ export const fulfillmentApi = {
     post<Shipment>(`/stores/${storeId}/shipments/${id}/retry-or-reroute`, { warehouse_id: warehouseId }),
   // restock: put the order's units back on sale; off when the seller ships the order another way
   cancel: (storeId: string, id: string, restock = false) =>
-    post<Shipment & { restocked: boolean }>(`/stores/${storeId}/shipments/${id}/cancel`, { restock }),
+    post<Shipment & { restocked: boolean; check_stock?: boolean }>(`/stores/${storeId}/shipments/${id}/cancel`, { restock }),
 }

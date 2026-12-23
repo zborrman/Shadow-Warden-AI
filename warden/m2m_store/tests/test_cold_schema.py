@@ -24,7 +24,7 @@ TASK18_TABLES = ("store_payment_configs", "checkout_sessions", "checkout_webhook
 TASK19_TABLES = ("m2m_product_variants", "m2m_product_category_links")
 TASK20_TABLES = ("warehouse_locations", "warehouse_inventory", "fulfillment_shipments",
                  "warehouse_inbounds", "fulfillment_webhook_events", "fulfillment_stock_restorations",
-                 "fulfillment_dispute_holds", "fulfillment_dispatch_due")
+                 "fulfillment_dispute_holds", "fulfillment_dispatch_due", "fulfillment_cancel_intents")
 TASK21_TABLES = ("m2m_product_unit_economics",)
 PRC_TABLES = ("ai_feed_crawler_hits_hourly",)
 TASK13_COLUMNS = (("m2m_connected_items", ("price_amount", "currency", "in_stock")),

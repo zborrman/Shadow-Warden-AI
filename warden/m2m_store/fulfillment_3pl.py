@@ -125,6 +125,15 @@ register("m2m_store", "fulfillment_3pl", """
         version             INTEGER NOT NULL DEFAULT 1,
         updated_at          TEXT NOT NULL
     );
+    -- A seller's cancel that keeps the units off sale, while its warehouse call runs: the
+    -- warehouse's own CANCELED event in that window must not put them back (_seller_keeps_units).
+    CREATE TABLE IF NOT EXISTS fulfillment_cancel_intents (
+        shipment_id    TEXT PRIMARY KEY,
+        store_id       TEXT NOT NULL,
+        tenant_id      TEXT NOT NULL,
+        dispatch_token TEXT NOT NULL,
+        created_at     TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS fulfillment_dispatch_due (
         shipment_id TEXT PRIMARY KEY,
         store_id    TEXT NOT NULL,
@@ -1491,6 +1500,11 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str, restock: bo
     try:
         if _RANK[s["state"]] >= _RANK["SHIPPED"] or s["shipped_at"]:
             raise FulfillmentError(409, "closed", "This order has left the warehouse or is already closed.")
+        if not restock:  # before the call: the warehouse's own cancel event may land during it
+            with _db_lock, _conn() as con:
+                con.execute("INSERT OR REPLACE INTO fulfillment_cancel_intents(shipment_id, store_id, tenant_id,"
+                            " dispatch_token, created_at) VALUES(?,?,?,?,?)",
+                            (shipment_id, s["store_id"], s["tenant_id"], s["dispatch_token"], _now()))
         _cancel_recording(s, wh)
         with _db_lock, _conn() as con:
             _still_mine(con, s)
@@ -1519,16 +1533,22 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str, restock: bo
                     restore_order_stock(con, s["checkout_session_id"],
                                         "payment_refunded" if refunded else "shipment_canceled")
             r = _owned_shipment(con, shipment_id, store_id, tenant_id)
-            restocked = bool(con.execute("SELECT 1 FROM fulfillment_stock_restorations"
-                                         " WHERE checkout_session_id=?", (s["checkout_session_id"],)).fetchone())
+            # An order paid before its debits were recorded gets a ledger row but no units back.
+            restored = con.execute("SELECT reason FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
+                                   (s["checkout_session_id"],)).fetchone()
+            check_stock = bool(restored) and str(restored[0]).endswith(UNRECORDED)
+            restocked = bool(restored) and not check_stock
     finally:
+        with _db_lock, _conn() as con:
+            con.execute("DELETE FROM fulfillment_cancel_intents WHERE shipment_id=? AND dispatch_token=?",
+                        (shipment_id, s["dispatch_token"]))
         _unclaim(shipment_id, s["dispatch_token"])
     if left:
         _alert_by_id(shipment_id)
         raise FulfillmentError(409, "shipped_meanwhile",
                                "The warehouse reported this order shipped while it was being cancelled. "
                                "Nothing was put back in stock; check with the warehouse whether it left.")
-    return _shipment_view(r) | {"payment_refunded": False, "restocked": restocked}
+    return _shipment_view(r) | {"payment_refunded": False, "restocked": restocked, "check_stock": check_stock}
 
 
 def retry_or_reroute(shipment_id: str, store_id: str, tenant_id: str, warehouse_id: str = "") -> dict[str, Any]:
@@ -1798,6 +1818,15 @@ def _apply_pending(con: Any, shipment_id: str) -> None:
     con.execute("DELETE FROM fulfillment_pending_events WHERE warehouse_id=? AND external_order_id=?", key)
 
 
+def _seller_keeps_units(con: Any, s: Any) -> bool:
+    """A seller's cancel without restock holds this row's claim, and the order was not refunded."""
+    if not con.execute("SELECT 1 FROM fulfillment_cancel_intents WHERE shipment_id=? AND dispatch_token=?",
+                       (s["id"], s["dispatch_token"])).fetchone():
+        return False
+    return not con.execute("SELECT 1 FROM checkout_sessions WHERE id=? AND state='REFUNDED'",
+                           (s["checkout_session_id"],)).fetchone()
+
+
 def _apply_event(con: Any, s: Any, event: dict[str, Any]) -> tuple[bool, bool]:
     """(applied, state changed). States only move forward; a final one is never undone."""
     if event["at"] and event["at"] < s["provider_state_at"]:
@@ -1822,7 +1851,9 @@ def _apply_event(con: Any, s: Any, event: dict[str, Any]) -> tuple[bool, bool]:
         return True, False
     if new == "CANCELED":
         _close_reservation(con, s, shipped=False)
-        if not s["shipped_at"]:  # cancelled at the warehouse before it left: back on sale, once
+        # Cancelled at the warehouse before it left: back on sale, once, unless the seller is
+        # cancelling it right now to send the goods another way.
+        if not s["shipped_at"] and not _seller_keeps_units(con, s):
             restore_order_stock(con, s["checkout_session_id"], "shipment_canceled")
     elif new not in ("ON_HOLD", "EXCEPTION"):
         # A hold or a fault before the warehouse took the order keeps the stock reserved: only a
@@ -1908,7 +1939,8 @@ def wipe_store(con: Any, store_id: str) -> None:
     """A deleted store keeps no 3PL rows. Runs inside the store's own delete transaction."""
     con.execute("DELETE FROM fulfillment_webhook_events WHERE warehouse_id IN"
                 " (SELECT id FROM warehouse_locations WHERE store_id=?)", (store_id,))
-    for table in ("fulfillment_pending_events", "fulfillment_dispatch_due", "fulfillment_shipments",
+    for table in ("fulfillment_pending_events", "fulfillment_dispatch_due", "fulfillment_cancel_intents",
+                  "fulfillment_shipments",
                   "fulfillment_stock_restorations", "fulfillment_dispute_holds", "warehouse_inbounds",
                   "warehouse_inventory", "warehouse_locations"):
         con.execute(f"DELETE FROM {table} WHERE store_id=?", (store_id,))
@@ -1920,6 +1952,7 @@ PURGE_SQL = {
                                   " (SELECT id FROM warehouse_locations WHERE tenant_id=?)",
     "fulfillment_pending_events": "DELETE FROM fulfillment_pending_events WHERE tenant_id=?",
     "fulfillment_dispatch_due": "DELETE FROM fulfillment_dispatch_due WHERE tenant_id=?",
+    "fulfillment_cancel_intents": "DELETE FROM fulfillment_cancel_intents WHERE tenant_id=?",
     "fulfillment_dispute_holds": "DELETE FROM fulfillment_dispute_holds WHERE tenant_id=?",
     "fulfillment_shipments": "DELETE FROM fulfillment_shipments WHERE tenant_id=?",
     "fulfillment_stock_restorations": "DELETE FROM fulfillment_stock_restorations WHERE tenant_id=?",
