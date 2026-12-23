@@ -45,10 +45,15 @@ export function NumField({ label, value, onChange, kind, units, help, min = 0, m
   const [text, setText] = useState(() => show(value, units, kind))
   // Follow outside changes (unit switch, a new board or marketplace), not our own typing.
   useEffect(() => {
-    setText(t => {
-      const mine = parse(t, units, kind)
-      return mine !== null && value !== null && Math.abs(mine - value) < 1e-9 ? t : value === null ? t : show(value, units, kind)
-    })
+    const mine = parse(text, units, kind)
+    if (value === null) {
+      // Refused text can be a good number in the other units: "25,4" is 25.4 mm.
+      if (mine !== null) onChange(mine)
+    } else if (mine === null || Math.abs(mine - value) >= 1e-9) {
+      setText(show(value, units, kind))
+    }
+    // Typing is handled by onChange below; this runs only when the value or its units change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, units, kind])
   const bad = value === null || value < min || (max !== undefined && value > max)
   const unit = UNIT[units][kind]
