@@ -130,7 +130,7 @@ export default function PackagingPage() {
     return { box, pallet, loads, load, list: checks(box, pallet, market, plan.input, { len: v => len(v, units), kg: v => mass(v, units) }) }
   }, [plan, chosen, container, market, units])
 
-  const alternate = useMemo(() => (result && interlocked ? alternateLayer(result.pallet.layer, base.l, base.w) : null), [result, interlocked, base])
+  const alternate = useMemo(() => (result && interlocked && result.pallet.layers > 1 ? alternateLayer(result.pallet.layer, base.l, base.w) : null), [result, interlocked, base])
 
   const shipment = result && total && total > 0 && Number.isInteger(total) ? (() => {
     const boxes = Math.ceil(total / result.box.units)
@@ -177,7 +177,9 @@ export default function PackagingPage() {
     if (!result || !rows) return
     const { planPdf } = await import('@/lib/packagingPdf')
     const c = container
-    const layersText = !interlocked ? 'In columns' : alternate ? 'Interlocked, strength halved'
+    const layersText = !interlocked ? 'In columns'
+      : result.pallet.layers === 1 ? 'One layer, nothing to interlock. Strength is still halved'
+      : alternate ? 'Interlocked, strength halved'
       : 'In columns: these boxes cannot interlock. Strength is still halved'
     planPdf({
       title: name.trim() || 'Packing plan',
@@ -396,7 +398,7 @@ export default function PackagingPage() {
                         <figcaption className="text-center text-xs text-slate-400">One layer from above{alternate && '. Turn every second layer, as drawn'}{result.pallet.layer.length > 400 && '. Too many boxes to draw one by one'}</figcaption>
                       </figure>
                     </div>
-                    {interlocked && !alternate && (
+                    {interlocked && !alternate && result.pallet.layers > 1 && (
                       <p className="text-sm text-amber-200">These boxes do not interlock: the layer looks the same whichever way you turn it, so they still stand in columns. Pick another arrangement, or choose “In columns” to get the full strength.</p>
                     )}
                     <Facts rows={rows.pallet} />
