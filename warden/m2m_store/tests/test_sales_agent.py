@@ -274,13 +274,13 @@ def test_without_a_signing_key_a_handoff_is_a_503_and_a_quote_still_works(client
     assert _plan(client, [{"product_id": pid, "quantity": 1}]).status_code == 200
 
 
-def test_the_native_hold_is_45_seconds_when_checkout_is_enabled(client, monkeypatch):
+def test_no_plan_claims_a_stock_hold_even_with_the_old_switch_on(client, monkeypatch):
     _, pid = _open_store(client)
     monkeypatch.setattr(sales_agent, "native_checkout_enabled", lambda: True)
     plan = _plan(client, [{"product_id": pid, "quantity": 1}]).json()
-    assert plan["action_type"] == "NATIVE_CHECKOUT_RESERVATION" and plan["stock_lock_ttl_seconds"] == 45
+    assert plan["action_type"] == "QUOTE_ONLY" and plan["stock_lock_ttl_seconds"] is None
     other = _plan(client, [{"product_id": pid, "quantity": 1}], session_id="fedcba9876543210")
-    assert other.status_code == 422                                  # held by the first buyer
+    assert other.status_code == 200                                  # nothing is held, so nothing blocks
 
 
 # 5 ── chat grounding ───────────────────────────────────────────────────────────
@@ -513,12 +513,12 @@ def test_an_unpriced_item_does_not_clash_with_a_priced_currency(client):
     assert r.status_code == 200 and r.json()["currency"] == "EUR" and r.json()["subtotal_amount"] is None
 
 
-def test_a_native_hold_is_taken_from_chat_too(client, monkeypatch):
+def test_chat_takes_no_stock_hold_either(client, monkeypatch):
     _open_store(client)
     monkeypatch.setattr(sales_agent, "native_checkout_enabled", lambda: True)
-    assert _chat(client, message="buy paint").json()["checkout_plan"]["action_type"] == "NATIVE_CHECKOUT_RESERVATION"
+    assert _chat(client, message="buy paint").json()["checkout_plan"]["action_type"] == "QUOTE_ONLY"
     other = _chat(client, message="buy paint", session_id="fedcba9876543210").json()
-    assert other["checkout_plan"] is None and "holding" in other["reply_text"]
+    assert other["checkout_plan"]["action_type"] == "QUOTE_ONLY" and "holding" not in other["reply_text"]
 
 
 def test_a_declared_oversize_body_is_413_before_anything_else(client):

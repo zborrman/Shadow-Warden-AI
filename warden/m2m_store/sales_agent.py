@@ -56,7 +56,6 @@ CheckoutHandoffMode = Literal["PRODUCT_LINK", "SHOPIFY_CART_PERMALINK", "WOOCOMM
 MAX_SEARCH_RESULTS = 8
 MAX_COMPARE_ITEMS = 4
 MAX_CART_LINES = 20
-NATIVE_STOCK_LOCK_TTL_SECONDS = 45
 SESSION_MAX_TURNS = 20
 SESSION_TTL = 3600
 MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -392,11 +391,10 @@ def prepare_server_priced_checkout(
     if hosted_checkout:  # the seller's own payment page (Task 18); no stock is held for it
         return PreparedCheckoutPlan(action_type="NATIVE_CHECKOUT", currency=currency,
                                     subtotal_amount=float(subtotal), line_items=lines_out)
-    return PreparedCheckoutPlan(
-        action_type="NATIVE_CHECKOUT_RESERVATION" if native_checkout_enabled else "QUOTE_ONLY",
-        currency=currency, subtotal_amount=float(subtotal),
-        stock_lock_ttl_seconds=NATIVE_STOCK_LOCK_TTL_SECONDS if native_checkout_enabled else None,
-        line_items=lines_out)
+    # No stock is held for an agent plan: the 45-second hold was never reachable and is removed, so a
+    # plan never claims a lock (``native_checkout_enabled`` no longer changes the answer).
+    return PreparedCheckoutPlan(action_type="QUOTE_ONLY", currency=currency,
+                                subtotal_amount=float(subtotal), line_items=lines_out)
 
 
 # ── Catalog from the store ────────────────────────────────────────────────────

@@ -20,6 +20,7 @@ import pytest
 from fastapi import FastAPI
 
 from warden import app_factory
+from warden.db.connect import open_persistent_db
 from warden.m2m_store import fulfillment_3pl as f3
 from warden.m2m_store import native_checkout as nc
 from warden.m2m_store import order_requests as orq
@@ -184,7 +185,8 @@ def test_a_short_line_takes_nothing(portal, store_client, psp):
 def test_accept_waits_for_another_workers_write_instead_of_failing(portal, store_client, psp):
     _, pid = _quote_shop(portal, store_client)
     rid = _request(store_client, pid)["id"]
-    other = sqlite3.connect(_get_db_path(), timeout=5, isolation_level=None)  # a second worker
+    other = open_persistent_db("m2m_store", _get_db_path())  # a second worker's own connection
+    other.commit()
     other.execute("BEGIN IMMEDIATE")
     other.execute("UPDATE m2m_order_requests SET locale='fr' WHERE id=?", (rid,))
     done: dict[str, object] = {}
