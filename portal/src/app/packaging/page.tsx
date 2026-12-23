@@ -140,6 +140,7 @@ export default function PackagingPage() {
 
   const steps = [
     'Keep every box inside the pallet edge. An overhanging wall carries far less.',
+    ...(alternate ? ['Interlock the layers: turn every second layer, as drawn.'] : []),
     'Put the heaviest boxes at the bottom, then stretch-wrap the load down to the pallet.',
     ...(market ? ['Put a pallet label on each of the four sides and a box label on every box.'] : []),
     'For shipping abroad, use wooden pallets with the ISPM 15 heat-treatment stamp.',
@@ -176,12 +177,14 @@ export default function PackagingPage() {
     if (!result || !rows) return
     const { planPdf } = await import('@/lib/packagingPdf')
     const c = container
+    const layersText = !interlocked ? 'In columns' : alternate ? 'Interlocked, strength halved'
+      : 'In columns: these boxes cannot interlock. Strength is still halved'
     planPdf({
       title: name.trim() || 'Packing plan',
       made: `Made ${new Date().toISOString().slice(0, 10)}. ${STYLES[style].name}, ${board.name}. ${market?.name ?? 'Own limits'}.`,
       note: 'Planning estimate, not a test result. Your box maker sets the final blank; confirm strength with a compression test and limits with the marketplace and carrier.',
       sections: [
-        { title: 'Box', rows: rows.box }, { title: 'Pallet', rows: [['Pallet', base.name], ...rows.pallet] },
+        { title: 'Box', rows: rows.box }, { title: 'Pallet', rows: [['Pallet', base.name], ['Layers', layersText], ...rows.pallet] },
         { title: 'Container', rows: [['Container', c.name], ['Pallets', n(result.load.pallets)], ['Boxes', n(result.load.boxes)], ['Pieces', n(result.load.units)], ['Cargo weight', K(result.load.kg)]] },
         ...(shipment ? [{ title: 'Shipment', rows: [['Pieces', n(total!)], ['Boxes', n(shipment.boxes)], ['Pallets', n(shipment.pallets)], ['Containers', n(shipment.containers)]] as [string, string][] }] : []),
       ],
@@ -191,6 +194,7 @@ export default function PackagingPage() {
       dielineCaption: `Not to scale. ${L(result.box.dieline.width)} × ${L(result.box.dieline.height)}. Solid lines are cut, dashed lines are creased. The DXF file is full size.`,
       floors: [
         { caption: `One pallet layer, ${plural(result.pallet.layer.length, 'box', 'boxes')}`, l: base.l, w: base.w, rects: result.pallet.layer },
+        ...(alternate ? [{ caption: 'Every second layer, turned', l: base.l, w: base.w, rects: alternate }] : []),
         { caption: `${c.name} floor, doors on the right`, l: c.l, w: c.w, rects: result.load.floor },
       ],
     }).save(file('pdf'))
