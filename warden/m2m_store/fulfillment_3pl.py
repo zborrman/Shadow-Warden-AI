@@ -720,16 +720,18 @@ def _load(con: Any, shipment_id: str) -> tuple[Any, dict[str, Any] | None]:
 REFUND_REASONS = ("PAYMENT_REFUNDED", "REFUNDED_CHECK_WAREHOUSE")
 
 
-def _stop_after_refund(s: Any, wh: dict[str, Any] | None, uncertain: int) -> tuple[str, str, int]:
+def _stop_after_refund(s: Any, wh: dict[str, Any] | None, uncertain: int) -> tuple[str, str, int, str]:
     """A refunded order whose send did not complete. When a create got no answer the warehouse may
     hold the order: it is looked up and cancelled before the stock goes back. If the warehouse
-    cannot say, the shipment waits for the seller (who can cancel it) and nothing is restocked."""
+    cannot say, the shipment waits for the seller (who can cancel it) and nothing is restocked.
+    The last value is the warehouse's number for an order found and cancelled, else ""."""
+    learned = ""
     if uncertain:
         try:
-            _cancel_at_provider(dict(s) | {"create_uncertain": 1}, wh, resend=False)
+            learned = _cancel_at_provider(dict(s) | {"create_uncertain": 1}, wh, resend=False)
         except (FulfillmentError, providers.ProviderError):
-            return "EXCEPTION", "REFUNDED_CHECK_WAREHOUSE", 1
-    return "CANCELED", "PAYMENT_REFUNDED", 0
+            return "EXCEPTION", "REFUNDED_CHECK_WAREHOUSE", 1, ""
+    return "CANCELED", "PAYMENT_REFUNDED", 0, learned
 
 
 def submit(shipment_id: str) -> None:
@@ -767,7 +769,7 @@ def submit(shipment_id: str) -> None:
             if not blocked:
                 con.execute("UPDATE fulfillment_shipments SET create_uncertain=1 WHERE id=?", (shipment_id,))
         if blocked == "payment_refunded":
-            state, reason, uncertain = _stop_after_refund(s, wh, prior)
+            state, reason, uncertain, external = _stop_after_refund(s, wh, prior)
             raise FulfillmentError(409, reason.lower(), "")
         if blocked:  # a refund, a dispute or a kept reversal that committed after the claim
             raise FulfillmentError(409, blocked, "")
@@ -797,7 +799,8 @@ def submit(shipment_id: str) -> None:
         with _db_lock, _conn() as con:
             refunded = _send_blocked(con, s["checkout_session_id"]) == "payment_refunded"
         if refunded:
-            state, reason, uncertain = _stop_after_refund(s, wh, uncertain)
+            state, reason, uncertain, learned = _stop_after_refund(s, wh, uncertain)
+            external = external or learned
     if stopped or reason == "PAYMENT_REFUNDED":
         state, reason = "CANCELED", "PAYMENT_REFUNDED"
     late = None
@@ -817,12 +820,24 @@ def submit(shipment_id: str) -> None:
             (external, external, uncertain, external, shipment_id, token)).rowcount
         if mine and state == "CANCELED":
             # Refunded before the warehouse kept the order: stopped, and the units go back once.
-            if con.execute(
+            # Events the warehouse sent for its order number before the row had it come first:
+            # one that says the parcel left must keep the units off sale.
+            if external:
+                _apply_pending(con, shipment_id)
+            now_row = con.execute("SELECT * FROM fulfillment_shipments WHERE id=?", (shipment_id,)).fetchone()
+            if _left(now_row):
+                # The warehouse took the cancel yet reports the parcel gone: the seller settles it.
+                if _may_move(now_row["state"], "EXCEPTION", _floor(now_row)):
+                    con.execute("UPDATE fulfillment_shipments SET state='EXCEPTION',"
+                                " hold_or_exception_reason='CANCELED_AFTER_SHIPPED', updated_at=? WHERE id=?",
+                                (_now(), shipment_id))
+            # Any unshipped state: a webhook (picking, a hold) may have moved it during the cancel.
+            elif now_row["state"] != "CANCELED" and con.execute(
                     "UPDATE fulfillment_shipments SET state='CANCELED', hold_or_exception_reason=?,"
                     " terminal_at=COALESCE(terminal_at, ?), updated_at=?, encrypted_shipping_pii=NULL,"
-                    " pii_scrubbed_at=? WHERE id=? AND state='QUEUED'",
-                    (reason, _now(), _now(), _now(), shipment_id)).rowcount:
-                _close_reservation(con, s, shipped=False)
+                    " pii_scrubbed_at=? WHERE id=? AND state=? AND shipped_at IS NULL",
+                    (reason, _now(), _now(), _now(), shipment_id, now_row["state"])).rowcount:
+                _close_reservation(con, now_row, shipped=False)
                 restore_order_stock(con, s["checkout_session_id"], "payment_refunded")
             # Whoever closed it, this send or the warehouse's own cancel event meanwhile: once the
             # units are back the note says so, or says to count them when nothing was recorded.
@@ -1386,12 +1401,14 @@ def _reconcile(s: Any, wh: dict[str, Any] | None, *, resend: bool = True) -> str
         raise unsure from exc
 
 
-def _cancel_at_provider(s: Any, wh: dict[str, Any] | None, *, resend: bool = True) -> None:
+def _cancel_at_provider(s: Any, wh: dict[str, Any] | None, *, resend: bool = True) -> str:
+    """Cancel the shipment's order at the warehouse. Returns the order number cancelled ("" when
+    there was none); one learned by ``_reconcile`` is not on the row yet (``_record_learned``)."""
     external = s["external_order_id"]
     if not external and s["create_uncertain"]:
         external = _reconcile(s, wh, resend=resend)
     if not external:
-        return
+        return ""
     if wh is None:
         raise FulfillmentError(409, "warehouse_removed", "Cancel it in the warehouse system.")
     address = open_pii(s["encrypted_shipping_pii"], tenant_id=s["tenant_id"],
@@ -1402,6 +1419,23 @@ def _cancel_at_provider(s: Any, wh: dict[str, Any] | None, *, resend: bool = Tru
         message = ("The warehouse already started picking, so it can no longer be cancelled here."
                    if exc.code == "cancel_locked" else "The warehouse system did not cancel the order.")
         raise FulfillmentError(409 if not exc.transient else 502, exc.code, message) from exc
+    return external
+
+
+def _left(row: Any) -> bool:
+    """The parcel has left the warehouse; a reported cancel is not "left"."""
+    return bool(row["shipped_at"]) or (row["state"] != "CANCELED" and _RANK[row["state"]] >= _RANK["SHIPPED"])
+
+
+def _record_learned(s: Any, learned: str) -> None:
+    """An order number learned while cancelling: kept on the row, and the events the warehouse sent
+    for it before we knew it (``_hold_event``) applied now, so a shipped one is not missed."""
+    if not learned or s["external_order_id"]:
+        return
+    with _db_lock, _conn() as con:
+        if con.execute("UPDATE fulfillment_shipments SET external_order_id=? WHERE id=? AND dispatch_token=?"
+                       " AND external_order_id=''", (learned, s["id"], s["dispatch_token"])).rowcount:
+            _apply_pending(con, s["id"])
 
 
 def _claim(shipment_id: str, store_id: str, tenant_id: str) -> tuple[Any, dict[str, Any] | None]:
@@ -1435,15 +1469,14 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str) -> dict[str
     try:
         if _RANK[s["state"]] >= _RANK["SHIPPED"] or s["shipped_at"]:
             raise FulfillmentError(409, "closed", "This order has left the warehouse or is already closed.")
-        _cancel_at_provider(s, wh)
+        _record_learned(s, _cancel_at_provider(s, wh))
         with _db_lock, _conn() as con:
             _still_mine(con, s)
             # Read again inside the transaction: a SHIPPED webhook can commit during the provider call
             # (it does not wait for the claim), and the row read before the call would miss it.
             now_row = con.execute("SELECT * FROM fulfillment_shipments WHERE id=?", (shipment_id,)).fetchone()
             # A cancel the warehouse reported meanwhile is not "left": it lands as a plain cancel below.
-            left = bool(now_row["shipped_at"]) or (
-                now_row["state"] != "CANCELED" and _RANK[now_row["state"]] >= _RANK["SHIPPED"])
+            left = _left(now_row)
             if left:
                 # The warehouse says it shipped and also that it cancelled: the two disagree. Nothing
                 # goes back on sale and the shipped mark stays; the order becomes an exception for the
@@ -1510,7 +1543,9 @@ def _reroute(s: Any, wh: dict[str, Any] | None, store_id: str, warehouse_id: str
                                "There is no address for this order. Ship it from your payment provider's record.")
     if s["state"] == "QUEUED" and (not warehouse_id or warehouse_id == s["warehouse_id"]):
         return  # the same request again, under the same reference
-    _cancel_at_provider(s, wh)  # never two live orders for one payment
+    # Never two live orders for one payment. A number learned on the way, and what the warehouse
+    # reported for it meanwhile, go on the row first: a shipped one refuses the requeue below.
+    _record_learned(s, _cancel_at_provider(s, wh))
     with _db_lock, _conn() as con:
         _still_mine(con, s)
         _refused_if_refunded(con, s["checkout_session_id"])  # a refund during the provider call

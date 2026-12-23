@@ -1210,3 +1210,118 @@ def test_a_refund_note_follows_a_warehouse_cancel_that_closed_the_row_first(psp,
     f3.submit(ship_id)
     assert _raw_shipment()["state"] == "CANCELED" and _stock(pid) == before
     assert _aftercare(cs) == "refunded_restocked"
+
+
+# ── Review fixes, round 8 (#971) ──────────────────────────────────────────────
+
+def _hold_shipped(external):
+    """What handle_webhook keeps for a Custom3PL "shipped" event that names only the order number."""
+    with _db_lock, f3._conn() as con:
+        wh_id = con.execute("SELECT warehouse_id FROM fulfillment_shipments").fetchone()[0]
+        wh = dict(con.execute("SELECT * FROM warehouse_locations WHERE id=?", (wh_id,)).fetchone())
+        f3._hold_event(con, wh, {"ref": "", "external": external, "state": "SHIPPED", "at": "", "carrier": "",
+                                 "number": "", "url": "", "topic": "shipped"})
+
+
+def _refund_in_create(monkeypatch, cs, during_cancel):
+    real = f3._adapter
+
+    def adapter(w):
+        client = real(w)
+        create, cancel = client.create_order, client.cancel
+
+        def create_then_refund(*a, **kw):
+            external = create(*a, **kw)
+            _refund_now(cs)  # the refund commits while the warehouse answers
+            return external
+
+        def cancel_with_event(external, address):
+            during_cancel(external)
+            return cancel(external, address)
+
+        client.create_order, client.cancel = create_then_refund, cancel_with_event
+        return client
+
+    monkeypatch.setattr(f3, "_adapter", adapter)
+
+
+def test_a_refund_cancel_finishes_after_a_picking_event_moved_the_row(psp, portal, store_client, shipbob,
+                                                                     alerts, monkeypatch):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    with _db_lock, nc._conn() as con:
+        con.execute("INSERT OR REPLACE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id,"
+                    " provider, payment_ref, note, updated_at) VALUES(?,?,?,?,?,?,?)",
+                    (cs, sid, "tenant-a", "stripe", "pi_pick", "refunded_check_return", "x"))
+    _refund_in_create(monkeypatch, cs, lambda external: _apply("PICKING"))  # matched by reference
+    f3.submit(ship_id)
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("CANCELED", "PAYMENT_REFUNDED")
+    assert _stock(pid) == before and _aftercare(cs) == "refunded_restocked"
+
+
+def test_a_refund_cancel_applies_a_kept_shipped_event_before_restocking(psp, portal, store_client, shipbob,
+                                                                        alerts, monkeypatch):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    _refund_in_create(monkeypatch, cs, _hold_shipped)  # the row has no order number yet
+    f3.submit(ship_id)
+    row = _raw_shipment()
+    assert row["external_order_id"] == "9001" and row["shipped_at"]
+    assert (row["state"], row["hold_or_exception_reason"]) == ("EXCEPTION", "CANCELED_AFTER_SHIPPED")
+    assert _stock(pid) == before - 2  # the parcel left: nothing goes back on sale
+    with _db_lock, nc._conn() as con:
+        assert not con.execute("SELECT 1 FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
+                               (cs,)).fetchone()
+        assert not con.execute("SELECT 1 FROM fulfillment_pending_events").fetchone()
+
+
+def test_a_seller_cancel_applies_a_kept_shipped_event_for_the_order_it_found(psp, portal, store_client, shipbob,
+                                                                           alerts, monkeypatch):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    ref = _raw_shipment()["idempotency_uuid"]
+    shipbob.state["existing"] = [{"reference_id": ref, "id": 777}]  # the unanswered create did land
+    real = f3._adapter
+
+    def adapter(w):
+        client = real(w)
+        cancel = client.cancel
+
+        def cancel_with_event(external, address):
+            _hold_shipped(external)
+            return cancel(external, address)
+
+        client.cancel = cancel_with_event
+        return client
+
+    monkeypatch.setattr(f3, "_adapter", adapter)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship_id}/cancel")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "shipped_meanwhile", r.text
+    row = _raw_shipment()
+    assert row["external_order_id"] == "777" and row["shipped_at"]
+    assert _stock(pid) == before - 2
+
+
+def test_a_reroute_refuses_when_a_kept_shipped_event_names_the_order_it_resent(psp, portal, store_client, alerts,
+                                                                              monkeypatch):
+    sid, pid, before, cs, ship_id, seen = _quiqup_unanswered(psp, portal, store_client, monkeypatch)
+    assert _dispute_now(cs) == "review"
+    f3.submit(ship_id)
+    assert _raw_shipment()["state"] == "ON_HOLD"
+    real = f3._adapter
+
+    def adapter(w):
+        client = real(w)
+        cancel = client.cancel
+
+        def cancel_with_event(external, address):
+            _hold_shipped(external)
+            return cancel(external, address)
+
+        client.cancel = cancel_with_event
+        return client
+
+    monkeypatch.setattr(f3, "_adapter", adapter)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship_id}/retry-or-reroute", json={})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "changed_meanwhile", r.text
+    row = _raw_shipment()
+    # Not requeued: no second order under a new reference, and the shipped mark stays.
+    assert row["state"] == "SHIPPED" and row["external_order_id"] == "26000001" and row["shipped_at"]
