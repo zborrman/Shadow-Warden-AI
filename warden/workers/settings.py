@@ -75,11 +75,11 @@ from warden.metrics import (
     ARQ_JOBS_TOTAL,
 )
 from warden.workers.aml_monitor_job import nightly_aml_scan
+from warden.workers.checkout_reversal_recon import reconcile_held_reversals
 from warden.workers.clearing_outbox_relay import (
     purge_clearing_outbox,
     relay_clearing_outbox,
 )
-from warden.workers.checkout_reversal_recon import reconcile_held_reversals
 from warden.workers.connected_sites_sync import sync_scheduled_connected_sites
 from warden.workers.content_filter import moderate_post
 from warden.workers.cve_scanner import scan_cves
