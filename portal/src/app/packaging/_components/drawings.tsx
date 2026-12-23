@@ -1,7 +1,7 @@
 'use client'
 // Drawings of the plan, as SVG. Board is kraft-coloured in both themes; lines and text
 // around it follow the theme through currentColor.
-import type { Container, Dieline, Dims, Pallet, Rect } from '@/lib/packaging'
+import { forDrawing, type Container, type Dieline, type Dims, type Pallet, type Rect } from '@/lib/packaging'
 
 const KRAFT = '#d3a574', KRAFT_SIDE = '#b98a58', KRAFT_FRONT = '#c6976a', INK = '#5b3d1e', WOOD = '#9a7b55'
 
@@ -58,8 +58,8 @@ function depthOrder(r: Rect[]): Rect[] {
   return out
 }
 
-export function PalletView({ layer, layers, box, pallet, mirror, label }: {
-  layer: Rect[]; layers: number; box: Dims; pallet: Pallet; mirror: boolean; label: string
+export function PalletView({ layer, alternate, layers, box, pallet, label }: {
+  layer: Rect[]; alternate: Rect[] | null; layers: number; box: Dims; pallet: Pallet; label: string
 }) {
   const C = Math.cos(Math.PI / 6), S = 0.5
   const pt = (x: number, y: number, z: number) => `${((x - y) * C).toFixed(1)},${((x + y) * S - z).toFixed(1)}`
@@ -73,8 +73,12 @@ export function PalletView({ layer, layers, box, pallet, mirror, label }: {
       </g>
     )
   }
-  const flip = layer.map(r => ({ ...r, x: pallet.l - r.x - r.w }))
-  const orders = [depthOrder(layer), depthOrder(flip)]
+  // Very small boxes: one block per layer, and one block for the whole load above 60 layers.
+  const tall = layers > 60
+  const max = tall ? 0 : Math.min(400, Math.floor(2000 / Math.max(1, layers)))
+  const first = depthOrder(forDrawing(layer, max))
+  const second = alternate ? depthOrder(forDrawing(alternate, max)) : first
+  const rows = tall ? 1 : layers, rowH = tall ? layers * box.h : box.h
   const H = pallet.h + layers * box.h, pad = 30
   const wood: [string, string, string] = [WOOD, WOOD, '#84673f']
   const deck = pallet.h * 0.2, foot = pallet.h - deck, bw = pallet.w * 0.12
@@ -83,8 +87,8 @@ export function PalletView({ layer, layers, box, pallet, mirror, label }: {
     <svg viewBox={vb.join(' ')} className="mx-auto h-auto max-h-[26rem] w-full" role="img" aria-label={label}>
       {[0, 1, 2].map(i => cuboid({ x: 0, y: i * (pallet.w - bw) / 2, w: pallet.l, h: bw }, 0, foot, wood, `f${i}`))}
       {cuboid({ x: 0, y: 0, w: pallet.l, h: pallet.w }, foot, deck, wood, 'deck')}
-      {Array.from({ length: layers }, (_, n) => orders[mirror && n % 2 ? 1 : 0]
-        .map((r, i) => cuboid(r, pallet.h + n * box.h, box.h, [KRAFT, KRAFT_FRONT, KRAFT_SIDE], `${n}-${i}`)))}
+      {Array.from({ length: rows }, (_, n) => (n % 2 ? second : first)
+        .map((r, i) => cuboid(r, pallet.h + n * rowH, rowH, [KRAFT, KRAFT_FRONT, KRAFT_SIDE], `${n}-${i}`)))}
     </svg>
   )
 }
@@ -94,7 +98,7 @@ export function FloorView({ rects, l, w, label, kind }: { rects: Rect[]; l: numb
   return (
     <svg viewBox={`${-m} ${-m} ${l + 2 * m} ${w + 2 * m}`} className="h-auto w-full text-slate-400" role="img" aria-label={label}>
       <rect width={l} height={w} fill={kind === 'pallet' ? WOOD : 'none'} stroke="currentColor" strokeWidth={2} vectorEffect="non-scaling-stroke" />
-      {rects.map((r, i) => (
+      {forDrawing(rects).map((r, i) => (
         <g key={i}>
           <rect x={r.x} y={r.y} width={r.w} height={r.h} fill={KRAFT} stroke={INK} strokeWidth={1} vectorEffect="non-scaling-stroke" />
           {rects.length <= 60 && (

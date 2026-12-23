@@ -118,6 +118,30 @@ test('a pallet respects height, weight and strength, and says which one stopped 
   assert.ok(weak.loadOnBottom <= weak.strength.safe)
 })
 
+test('an even grid does not interlock, a mixed layer does', () => {
+  const at = (l, w) => P.pack(1200, 800, l, w)
+  assert.equal(P.alternateLayer(at(600, 400), 1200, 800), null)
+  const mixed = at(380, 270)
+  const other = P.alternateLayer(mixed, 1200, 800)
+  assert.equal(other.length, mixed.length)
+  assertLayout(other, 1200, 800)
+})
+
+test('tiny boxes keep their count but are drawn as one block', () => {
+  const layer = P.pack(1219.2, 1016, 6, 6)
+  assert.ok(layer.length > 30_000)
+  const drawn = P.forDrawing(layer)
+  assert.equal(drawn.length, 1)
+  assertLayout(drawn, 1219.2, 1016)
+})
+
+test('board too thick for the box gives no blank instead of a broken one', () => {
+  const tiny = { product: { l: 5, w: 5, h: 5 }, productKg: 0.001, padding: 0, style: '0201', caliper: 20, gsm: 500 }
+  assert.equal(P.blankWorks(P.designBox({ ...tiny, count: { l: 1, w: 1, h: 1 } }).dieline), false)
+  assert.deepEqual(P.suggest(1, tiny, null, input({ caliper: 20 }), false), [])
+  assert.ok(P.blankWorks(box().dieline))
+})
+
 test('interlocking halves the usable strength', () => {
   const o = box().outside
   const a = P.strength(o, 5.5, 4, env), b = P.strength(o, 5.5, 4, { ...env, interlocked: true })

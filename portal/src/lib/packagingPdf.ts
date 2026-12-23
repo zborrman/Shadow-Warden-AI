@@ -2,7 +2,7 @@
 // The packing plan as a PDF, made in the browser with vector lines. Three pages: the
 // numbers and checks, the flat blank, the pallet layer with the container floor.
 import { jsPDF } from 'jspdf'
-import type { Dieline, Rect } from '@/lib/packaging'
+import { forDrawing, type Dieline, type Rect } from '@/lib/packaging'
 
 export type PlanPdf = {
   title: string; made: string; note: string
@@ -60,7 +60,7 @@ export function planPdf(p: PlanPdf): jsPDF {
     head(f.caption)
     doc.setLineWidth(0.4).rect(M, y, f.l * s, f.w * s)
     doc.setLineWidth(0.15).setFillColor(233, 212, 186)
-    for (const r of f.rects) doc.rect(M + r.x * s, y + r.y * s, r.w * s, r.h * s, 'FD')
+    for (const r of forDrawing(f.rects)) doc.rect(M + r.x * s, y + r.y * s, r.w * s, r.h * s, 'FD')
     y += f.w * s + 6
   }
   return doc

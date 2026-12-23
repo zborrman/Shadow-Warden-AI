@@ -29,6 +29,8 @@ export const dims = (d: { l: number; w: number; h: number }, u: Units) =>
   [d.l, d.w, d.h].map(v => (u === 'us' ? +(v / IN).toFixed(2) : Math.round(v))).join(' × ') + (u === 'us' ? ' in' : ' mm')
 
 function parse(s: string, u: Units, k: Kind): number | null {
+  // "1,000" is a thousand in a count and in US units, never one: ask again instead of guessing.
+  if (s.includes(',') && (k === 'int' || u === 'us')) return null
   const t = s.trim().replace(',', '.')
   if (!/^\d*\.?\d+$|^\d+\.$/.test(t)) return null
   const n = Number(t)
@@ -58,7 +60,7 @@ export function NumField({ label, value, onChange, kind, units, help, min = 0, m
              onChange={e => { setText(e.target.value); onChange(parse(e.target.value, units, kind)) }} />
       {(bad || help) && (
         <p id={`${id}-h`} className={`mt-1 text-xs ${bad ? 'text-red-400' : 'text-slate-400'}`}>
-          {bad ? (max !== undefined ? `Enter a number from ${show(min, units, kind)} to ${show(max, units, kind)}.` : 'Enter a number.') : help}
+          {bad ? (max !== undefined ? `Enter a number from ${show(min, units, kind)} to ${show(max, units, kind)}.` : 'Enter a number.') + (text.includes(',') ? ' Leave out the comma.' : '') : help}
         </p>
       )}
     </div>

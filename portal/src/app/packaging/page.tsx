@@ -8,7 +8,7 @@ import { TopBar } from '@/components/layout/TopBar'
 import { Panel } from '@/components/ui/settings'
 import {
   BOARDS, CHECKED, CONTAINERS, HUMIDITY, MARKETS, PALLETS, STORAGE, STYLES,
-  checks, dielineDxf, planContainer, planPallet, suggest,
+  alternateLayer, checks, dielineDxf, planContainer, planPallet, suggest,
   type Dims, type LimitedBy, type PlanInput, type StyleId, type Suggestion,
 } from '@/lib/packaging'
 import { NumField, Pick, Tick, dims, len, mass, type Units } from './_components/fields'
@@ -129,6 +129,8 @@ export default function PackagingPage() {
     const load = loads.find(x => x.c.id === container.id)!.load!
     return { box, pallet, loads, load, list: checks(box, pallet, market, plan.input, { len: v => len(v, units), kg: v => mass(v, units) }) }
   }, [plan, chosen, container, market, units])
+
+  const alternate = useMemo(() => (result && interlocked ? alternateLayer(result.pallet.layer, base.l, base.w) : null), [result, interlocked, base])
 
   const shipment = result && total && total > 0 && Number.isInteger(total) ? (() => {
     const boxes = Math.ceil(total / result.box.units)
@@ -255,7 +257,7 @@ export default function PackagingPage() {
                   <NumField label="Max weight" kind="kg" units={units} value={maxKg} onChange={setMaxKg} min={50} max={5000} />
                 </div>
                 <Pick label="Layers" value={interlocked ? 'i' : 'c'} onChange={v => setInterlocked(v === 'i')}
-                      help={interlocked ? 'More stable, but the walls no longer line up, so strength is halved here.' : 'Strongest: every wall stands on a wall. Wrap it well, because columns can lean.'}
+                      help={interlocked ? 'More stable when the joints are staggered, but the walls no longer line up, so strength is halved here.' : 'Strongest: every wall stands on a wall. Wrap it well, because columns can lean.'}
                       options={[['c', 'In columns'], ['i', 'Interlocked (brick)']]} />
                 <Tick label="Stack two pallets in the container" checked={doubleStack} onChange={setDoubleStack} />
                 <details>
@@ -291,7 +293,7 @@ export default function PackagingPage() {
             {!plan && <div className="card p-6 text-sm text-slate-300" role="status">Fix the fields marked in red to see the plan.</div>}
             {plan && !result && (
               <div className="card p-6 text-sm text-slate-300" role="status">
-                No box with {perBox} pieces fits this pallet within the limits. Try fewer pieces per box, stronger board, or higher limits.
+                No box with {plural(perBox ?? 0, 'piece', 'pieces')} fits this pallet within the limits. Try another number of pieces per box, a different board, or higher limits. A very small product needs several pieces per box or thinner board.
               </div>
             )}
             {result && rows && chosen && plan && (
@@ -383,13 +385,16 @@ export default function PackagingPage() {
                 <Panel title="Pallet">
                   <div className="space-y-4 px-5 py-4">
                     <div className="grid items-center gap-5 md:grid-cols-2">
-                      <PalletView layer={result.pallet.layer} layers={result.pallet.layers} box={result.box.outside} pallet={plan.input.pallet} mirror={interlocked}
+                      <PalletView layer={result.pallet.layer} layers={result.pallet.layers} box={result.box.outside} pallet={plan.input.pallet} alternate={alternate}
                                   label={`Loaded pallet: ${result.pallet.layers} layers of ${result.pallet.layer.length} boxes`} />
                       <figure className="space-y-2">
                         <FloorView rects={result.pallet.layer} l={base.l} w={base.w} kind="pallet" label={`One layer from above: ${result.pallet.layer.length} boxes`} />
-                        <figcaption className="text-center text-xs text-slate-400">One layer from above{interlocked && '. Turn every second layer around'}</figcaption>
+                        <figcaption className="text-center text-xs text-slate-400">One layer from above{alternate && '. Turn every second layer, as drawn'}{result.pallet.layer.length > 400 && '. Too many boxes to draw one by one'}</figcaption>
                       </figure>
                     </div>
+                    {interlocked && !alternate && (
+                      <p className="text-sm text-amber-200">These boxes do not interlock: the layer looks the same whichever way you turn it, so they still stand in columns. Pick another arrangement, or choose “In columns” to get the full strength.</p>
+                    )}
                     <Facts rows={rows.pallet} />
                     <p className="text-xs text-slate-400">
                       Strength comes from the McKee formula, reduced for storage time, humidity, layer pattern and your margin. It does not replace a compression test (ASTM D642 or ISO 12048).

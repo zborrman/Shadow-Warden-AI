@@ -154,6 +154,9 @@ export function dieline(inside: Dims, t: number, style: StyleId): Dieline {
   return { width, height, tab: TAB, slot, panels, depth, major, minor, cut, crease }
 }
 
+/** False when the slots would eat a whole flap: board too thick for so small a box. */
+export const blankWorks = (d: Dieline) => Math.min(...d.panels) > d.slot
+
 export function designBox(i: BoxInput): Box {
   const a = i.product.l * i.count.l + 2 * i.padding
   const b = i.product.w * i.count.w + 2 * i.padding
@@ -227,6 +230,31 @@ function place(rects: Rect[], L: number, W: number, x: number | null): Rect[] {
   const y0 = Math.min(...rects.map(r => r.y)), y1 = Math.max(...rects.map(r => r.y + r.h))
   const dx = (x ?? (L - (x1 - x0)) / 2) - x0, dy = (W - (y1 - y0)) / 2 - y0
   return rects.map(r => ({ ...r, x: r.x + dx, y: r.y + dy }))
+}
+
+/** The same layer turned or mirrored so that its joints move: what goes on every second layer
+ *  of an interlocked stack. `null` when every turn gives the same grid, so nothing interlocks. */
+export function alternateLayer(rects: Rect[], L: number, W: number): Rect[] | null {
+  const key = (r: Rect) => [r.x, r.y, r.w, r.h].map(v => Math.round(v)).join()
+  const same = new Set(rects.map(key))
+  const turns: ((r: Rect) => Rect)[] = [
+    r => ({ ...r, x: L - r.x - r.w, y: W - r.y - r.h }),
+    r => ({ ...r, x: L - r.x - r.w }),
+    r => ({ ...r, y: W - r.y - r.h }),
+  ]
+  for (const turn of turns) {
+    const out = rects.map(turn)
+    if (out.some(r => !same.has(key(r)))) return out
+  }
+  return null
+}
+
+/** For drawings only: a layout with more than `max` boxes becomes one block of the same extent. */
+export function forDrawing(rects: Rect[], max = 400): Rect[] {
+  if (rects.length <= max) return rects
+  const b = rects.reduce((a, r) => ({ x: Math.min(a.x, r.x), y: Math.min(a.y, r.y), X: Math.max(a.X, r.x + r.w), Y: Math.max(a.Y, r.y + r.h) }),
+    { x: Infinity, y: Infinity, X: -Infinity, Y: -Infinity })
+  return [{ x: b.x, y: b.y, w: b.X - b.x, h: b.Y - b.y }]
 }
 
 // ---------------------------------------------------------------- strength
@@ -370,6 +398,7 @@ export function suggest(units: number, i: Omit<BoxInput, 'count'>, m: Market | n
       if ((units / a) % b) continue
       const count = { l: a, w: b, h: units / a / b }
       const box = designBox({ ...i, product, count })
+      if (!blankWorks(box.dieline)) continue
       const key = [box.outside.l, box.outside.w, box.outside.h].map(v => v.toFixed(1)).join('x')
       if (seen.has(key)) continue
       seen.add(key)
