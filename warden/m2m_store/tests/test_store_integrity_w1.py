@@ -426,3 +426,188 @@ def test_a_sale_cannot_consume_a_hold_for_another_product_or_amount(fresh):
 def test_the_unused_agent_stock_hold_is_gone():
     assert not hasattr(sales_agent, "hold_stock")
     assert sales_agent.native_checkout_enabled() is False
+
+
+# ── Review fixes (#971): what a refund gives back, reversals out of order, refunded orders ──
+
+def _set_stock(pid, stock, reserved=0):
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE m2m_products SET data_json=json_set(data_json,'$.stock',?,'$.reserved',?) WHERE id=?",
+                    (stock, reserved, pid))
+
+
+def _map_payment(sid, cs, pi):
+    with _db_lock, nc._conn() as con:
+        con.execute("INSERT OR REPLACE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id,"
+                    " provider, payment_ref, updated_at) VALUES(?,?,?,?,?,?)", (cs, sid, "tenant-a", "stripe", pi, "x"))
+
+
+def _aftercare(cs):
+    with _db_lock, nc._conn() as con:
+        return con.execute("SELECT note FROM checkout_aftercare WHERE checkout_session_id=?", (cs,)).fetchone()[0]
+
+
+def _pending(sid=None):
+    with _db_lock, nc._conn() as con:
+        if sid is None:
+            return con.execute("SELECT COUNT(*) FROM checkout_pending_reversals").fetchone()[0]
+        return con.execute("SELECT COUNT(*) FROM checkout_pending_reversals WHERE store_id=?", (sid,)).fetchone()[0]
+
+
+def _spent(event_id):
+    with _db_lock, nc._conn() as con:
+        return con.execute("SELECT 1 FROM checkout_webhook_events WHERE provider_event_id=?",
+                           (event_id,)).fetchone() is not None
+
+
+def test_a_refund_gives_back_only_what_the_payment_took(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    order = _order(store_client, pid)          # two units ordered
+    _set_stock(pid, 1)                         # but only one is left when the money arrives
+    _pay(store_client, order, address={})      # UNROUTED: not with the warehouse
+    cs = order["checkout_session_id"]
+    assert _stock(pid) == 0 and _row(cs)["oversold"] == 1
+    with _db_lock, nc._conn() as con:
+        assert con.execute("SELECT product_id, qty FROM checkout_stock_debits WHERE checkout_session_id=?",
+                           (cs,)).fetchall() == [(pid, 1)]
+    _map_payment(sid, cs, "pi_short")
+    assert _refund(store_client, "pi_short", order["total_minor"]).json()["applied"] is True
+    assert _shipments(store_client, sid)[0]["state"] == "CANCELED"
+    assert _stock(pid) == 1  # the one unit it took, never the two it ordered
+    assert _aftercare(cs) == "refunded_restocked"
+
+
+def test_an_order_paid_before_debits_were_recorded_restocks_nothing(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    order = _order(store_client, pid)
+    _pay(store_client, order, address={})
+    cs = order["checkout_session_id"]
+    with _db_lock, nc._conn() as con:  # as an order paid before this change
+        con.execute("DELETE FROM checkout_stock_debits WHERE checkout_session_id=?", (cs,))
+    _map_payment(sid, cs, "pi_old")
+    assert _refund(store_client, "pi_old", order["total_minor"]).json()["applied"] is True
+    assert _shipments(store_client, sid)[0]["state"] == "CANCELED"
+    assert _stock(pid) == before - 2  # what it took is unknown: nothing is assumed back
+    assert _aftercare(cs) == "refunded_check_stock"
+    with _db_lock, f3._conn() as con:
+        reason = con.execute("SELECT reason FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
+                             (cs,)).fetchone()[0]
+        assert reason == "payment_refunded:unrecorded"
+        assert f3.restore_order_stock(con, cs, "return_completed") == "already"
+    assert _stock(pid) == before - 2
+
+
+def test_a_shipment_that_ships_during_the_cancel_is_not_restocked(psp, portal, store_client, shipbob, alerts,
+                                                                 monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+    assert ship["state"] == "SUBMITTED"
+
+    def provider_cancel_while_it_ships(s, wh):
+        _apply("SHIPPED")  # the warehouse's webhook commits during the provider call
+
+    monkeypatch.setattr(f3, "_cancel_at_provider", provider_cancel_while_it_ships)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    assert r.status_code == 409 and "shipped" in r.text, r.text
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("EXCEPTION", "CANCELED_AFTER_SHIPPED")
+    assert row["shipped_at"]
+    assert _stock(pid) == before - 2
+    with _db_lock, f3._conn() as con:
+        assert con.execute("SELECT COUNT(*) FROM fulfillment_stock_restorations").fetchone()[0] == 0
+
+
+def test_a_refunded_order_is_shown_and_never_sent_again(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    order = _order(store_client, pid)
+    _pay(store_client, order)                  # SUBMITTED
+    _apply("EXCEPTION")                        # a fault at the warehouse
+    cs = order["checkout_session_id"]
+    _map_payment(sid, cs, "pi_fault")
+    assert _refund(store_client, "pi_fault", order["total_minor"]).json()["applied"] is True
+    ship = _shipments(store_client, sid)[0]
+    assert (ship["state"], ship["payment_state"], ship["aftercare"]) == (
+        "EXCEPTION", "REFUNDED", "refunded_check_return")
+    sent = len(shipbob.calls)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/retry-or-reroute", json={})
+    assert r.status_code == 409 and "refunded" in r.text, r.text
+    assert len(shipbob.calls) == sent and _raw_shipment()["state"] == "EXCEPTION"
+
+
+def test_refunded_orders_lists_every_refund_and_paid_orders_does_not(portal, store_client, psp):
+    sid, pid = _store(portal, store_client)
+    get_inventory().update_stock(pid, 10)
+    kept = _buy(store_client, pid, qty=1).json()
+    _paid(store_client, kept, "pi_kept")
+    back = _buy(store_client, pid, qty=1).json()
+    _paid(store_client, back, "pi_gone")
+    assert _refund(store_client, "pi_gone", back["total_minor"]).json()["applied"] is True
+    refunded = portal.get(f"/portal/stores/{sid}/refunded-orders", headers=_as()).json()["orders"]
+    assert [(o["checkout_session_id"], o["state"]) for o in refunded] == [(back["checkout_session_id"], "REFUNDED")]
+    assert refunded[0]["aftercare"] and refunded[0]["refunded_minor"] == back["total_minor"]
+    paid = portal.get(f"/portal/stores/{sid}/paid-orders", headers=_as()).json()["orders"]
+    assert [o["checkout_session_id"] for o in paid] == [kept["checkout_session_id"]]
+
+
+def test_a_refund_before_the_payment_is_matched_waits_and_applies_on_payment(psp, portal, store_client,
+                                                                            shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    order = _order(store_client, pid)
+    cs = order["checkout_session_id"]
+    r = _refund(store_client, "pi_early", order["total_minor"], event_id="evt_early_refund")
+    assert r.status_code == 200 and r.json() == {"received": True, "applied": False, "held": True}
+    assert _row(cs)["state"] == "OPEN" and not _spent("evt_early_refund") and _pending(sid) == 1
+    _paid(store_client, order, "pi_early")     # no address: UNROUTED, not with the warehouse
+    assert _row(cs)["state"] == "REFUNDED"
+    assert _shipments(store_client, sid)[0]["state"] == "CANCELED"
+    assert _stock(pid) == before and _pending(sid) == 0 and _spent("evt_early_refund")
+    again = _refund(store_client, "pi_early", order["total_minor"], event_id="evt_early_refund")
+    assert again.json()["applied"] is False and _stock(pid) == before
+
+
+def test_a_refund_while_the_payment_is_processing_stays_retryable(portal, store_client, psp):
+    sid, pid = _store(portal, store_client)
+    order = _buy(store_client, pid).json()
+    cs = order["checkout_session_id"]
+    ref = _row(cs)["provider_session_id"]
+    slow = {"id": ref, "client_reference_id": cs, "payment_status": "unpaid", "payment_intent": "pi_slow",
+            "amount_total": order["total_minor"], "currency": "usd"}
+    assert _stripe(store_client, "checkout.session.completed", slow).json()["applied"] is True
+    assert _row(cs)["state"] == "PROCESSING"
+    r = _refund(store_client, "pi_slow", order["total_minor"], event_id="evt_slow_refund")
+    assert r.json() == {"received": True, "applied": False, "held": True}
+    assert _row(cs)["state"] == "PROCESSING" and not _spent("evt_slow_refund")
+    ok = _stripe(store_client, "checkout.session.async_payment_succeeded", slow | {"payment_status": "paid"})
+    assert ok.json()["applied"] is True
+    assert _row(cs)["state"] == "REFUNDED" and _spent("evt_slow_refund") and _pending(sid) == 0
+    # A replay after it was applied is a duplicate, as before.
+    assert _refund(store_client, "pi_slow", order["total_minor"], event_id="evt_slow_refund").json()["applied"] is False
+
+
+def test_refunds_for_payments_that_are_not_ours_change_no_order_and_stay_bounded(portal, store_client, psp,
+                                                                               monkeypatch):
+    sid, pid = _store(portal, store_client)
+    order = _buy(store_client, pid).json()
+    monkeypatch.setattr(nc, "MAX_PENDING_REVERSALS", 3)
+    for n in range(5):
+        assert _refund(store_client, f"pi_foreign_{n}", 500).json()["applied"] is False
+    assert _pending(sid) == 3
+    assert _row(order["checkout_session_id"])["state"] == "OPEN"
+    with _db_lock, nc._conn() as con:  # held ones expire with the confirmation window
+        con.execute("UPDATE checkout_pending_reversals SET received_at=1")
+    _refund(store_client, "pi_foreign_late", 500)
+    assert _pending(sid) == 1
+
+
+def test_deleting_a_store_removes_its_stock_restorations(fresh):
+    with _db_lock, f3._conn() as con:
+        for store in ("store-gone", "store-kept"):
+            con.execute("INSERT INTO fulfillment_stock_restorations(checkout_session_id, store_id, tenant_id,"
+                        " reason, restored_at) VALUES(?,?,?,?,?)", (f"cs-{store}", store, "t", "x", "now"))
+        f3.wipe_store(con, "store-gone")
+        left = [r[0] for r in con.execute("SELECT store_id FROM fulfillment_stock_restorations").fetchall()]
+    assert left == ["store-kept"]

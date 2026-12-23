@@ -1771,6 +1771,12 @@ async def list_paid_orders(store_id: str, me: _PortalUser = Depends(require_port
     return {"orders": await _checkout(me, native_checkout.paid_orders, store_id, me.tenant_id)}
 
 
+@router.get("/stores/{store_id}/refunded-orders")
+async def list_refunded_orders(store_id: str, me: _PortalUser = Depends(require_portal_user)):
+    """Wholly refunded orders and what the refund did, so the seller checks each for a return."""
+    return {"orders": await _checkout(me, native_checkout.refunded_orders, store_id, me.tenant_id)}
+
+
 # ── Product studio: variants, identifier, duplicate, feed preview (Task 19A) ──
 
 async def _studio(me: _PortalUser, store_id: str, fn, *args, changes: bool = False):

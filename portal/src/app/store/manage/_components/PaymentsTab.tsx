@@ -29,6 +29,7 @@ interface PaymentConfig {
 const AFTERCARE: Record<string, string> = {
   refunded_restocked: 'refunded, shipment stopped, stock returned',
   refunded_check_return: 'refunded after it was sent, check for a return',
+  refunded_check_stock: 'refunded, shipment stopped, stock not returned (paid before stock tracking), check the count',
   disputed_on_hold: 'disputed, shipment on hold',
   disputed_check_shipment: 'disputed, check the shipment',
   partially_refunded_check_return: 'partly refunded, check for a return',
@@ -45,6 +46,7 @@ interface PaidOrder {
   aftercare?: string
   created_at: string
   paid_at: string | null
+  refunded_minor?: number
 }
 
 const MODES: { id: Mode; label: string; note: string }[] = [
@@ -75,6 +77,11 @@ export function PaymentsTab({ store }: { store: Store }) {
   const orders = useQuery({
     queryKey: ['m2m-paid-orders', store.id],
     queryFn: () => api.get<{ orders: PaidOrder[] }>(`${base}/paid-orders`).then(r => r.data.orders),
+  })
+  // Wholly refunded orders, with or without a shipment: which ones to check for a return.
+  const refunded = useQuery({
+    queryKey: ['m2m-refunded-orders', store.id],
+    queryFn: () => api.get<{ orders: PaidOrder[] }>(`${base}/refunded-orders`).then(r => r.data.orders),
   })
 
   const [mode, setMode] = useState<Mode>('QUOTE_ONLY')
@@ -237,6 +244,35 @@ export function PaymentsTab({ store }: { store: Store }) {
               </tbody>
             </table>
             <p className="mt-2 text-xs text-slate-400">The buyer’s name and address are in your provider dashboard.</p>
+          </div>
+        )}
+      </section>
+
+      <section className={box} aria-labelledby="refunded-orders">
+        <h2 id="refunded-orders" className="text-sm font-medium text-white">Refunded Orders</h2>
+        {!refunded.data?.length ? (
+          <p className="mt-2 text-xs text-slate-400">
+            {refunded.isError ? errorMessage(refunded.error) : 'No refunded orders.'}
+          </p>
+        ) : (
+          <div className="mt-2 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="text-slate-400">
+                <tr><th className="py-1 pr-3">Paid</th><th className="pr-3">Items</th><th className="pr-3">Refunded</th>
+                  <th className="pr-3">Provider</th><th>What to do</th></tr>
+              </thead>
+              <tbody className="divide-y divide-white/10 text-slate-200">
+                {refunded.data.map(o => (
+                  <tr key={o.checkout_session_id}>
+                    <td className="py-1 pr-3">{new Date(o.paid_at ?? o.created_at).toLocaleString()}</td>
+                    <td className="pr-3">{o.items.map(i => `${i.qty} × ${i.title}`).join(', ')}</td>
+                    <td className="pr-3 font-mono">{fromMinor(o.refunded_minor || o.total_minor, o.currency)} {o.currency}</td>
+                    <td className="pr-3">{o.provider === 'stripe' ? 'Stripe' : 'PayPlus'}</td>
+                    <td>{o.aftercare ? (AFTERCARE[o.aftercare] ?? o.aftercare) : 'refunded, check the order'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </section>

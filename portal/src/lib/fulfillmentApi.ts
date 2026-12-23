@@ -36,6 +36,8 @@ export interface Shipment {
   state: string; hold_or_exception_reason: string | null; carrier: string | null; tracking_number: string | null
   tracking_url: string | null; destination_country: string; created_at: string; updated_at: string
   items: { sku?: string; qty?: number }[]
+  // The buyer's payment (checkout_sessions.state) and what a refund or dispute did to the order.
+  payment_state?: string; aftercare?: string
 }
 
 const get = <T,>(p: string) => api.get<T>(`${BASE}${p}`).then(r => r.data)

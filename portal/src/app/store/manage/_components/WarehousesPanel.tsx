@@ -185,8 +185,12 @@ function Shipments({ store, warehouses }: { store: Store; warehouses: Warehouse[
                 {s.tracking_number && <> · {s.carrier ?? 'Carrier'} {s.tracking_url ? <a className="underline" href={s.tracking_url} target="_blank" rel="noreferrer noopener">{s.tracking_number}</a> : s.tracking_number}</>}
               </span>
               {s.hold_or_exception_reason && <span className="block text-xs text-amber-300">{s.hold_or_exception_reason}</span>}
+              {s.payment_state === 'REFUNDED' && (
+                <span className="block text-xs text-red-300">Payment refunded · not sent again · check for a return</span>
+              )}
             </span>
-            <Button variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(s)}>{effective ? 'Reroute' : 'Send again'}</Button>
+            <Button variant="outline" disabled={retry.isPending || s.payment_state === 'REFUNDED'}
+                    onClick={() => retry.mutate(s)}>{effective ? 'Reroute' : 'Send again'}</Button>
             <Button variant="outline" disabled={cancel.isPending}
                     onClick={() => { if (window.confirm('Stop this shipment at the warehouse? The buyer is not refunded by this.')) cancel.mutate(s) }}>Cancel</Button>
           </li>

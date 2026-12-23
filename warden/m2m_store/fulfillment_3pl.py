@@ -69,6 +69,8 @@ _RANK = {"UNROUTED": 0, "QUEUED": 0, "SUBMITTED": 1, "PICKING": 2, "ON_HOLD": 2,
          "RETURN_INITIATED": 6, "RETURN_COMPLETED": 7}
 ALERT_STATES = ("ON_HOLD", "EXCEPTION", "UNROUTED")
 RETRYABLE = ("UNROUTED", "QUEUED", "ON_HOLD", "EXCEPTION")
+# Ledger reason suffix: the order was paid before its stock debits were recorded, so nothing came back.
+UNRECORDED = ":unrecorded"
 
 register("m2m_store", "fulfillment_3pl", """
     CREATE TABLE IF NOT EXISTS warehouse_locations (
@@ -438,30 +440,50 @@ def _close_reservation(con: Any, shipment: Any, *, shipped: bool) -> None:
             (line["qty"], line["qty"] if shipped else 0, _now(), shipment["warehouse_id"], line["sku"]))
 
 
-def restore_order_stock(con: Any, session_id: str, reason: str) -> bool:
+def restore_order_stock(con: Any, session_id: str, reason: str) -> str:
     """Give a paid order's units back to the store's stock, at most once per order.
 
-    The units are those the payment took (the checkout session's lines). Inside the caller's
-    transaction: the ledger row and the stock move together, so a replayed refund, a cancel after
-    it or a completed return finds the row and restores nothing more.
+    The units are those the payment actually took (``checkout_stock_debits``): an oversold line took
+    less than it ordered, and only that comes back. Inside the caller's transaction: the ledger row
+    and the stock move together, so a replayed refund, a cancel after it or a completed return finds
+    the row and restores nothing more.
+
+    Returns "restored", "already" (an earlier restore holds the ledger row), "missing" (no such
+    order) or "unrecorded": an order paid before the debits were recorded. Nothing is added back for
+    it, since what its payment took is unknown; the ledger row says so and the seller checks the stock.
     """
     r = con.execute("SELECT store_id, tenant_id, line_items_json FROM checkout_sessions WHERE id=?",
                     (session_id,)).fetchone()
     if r is None:
-        return False
+        return "missing"
+    debits = con.execute("SELECT product_id, qty FROM checkout_stock_debits WHERE checkout_session_id=?"
+                         " ORDER BY line_no", (session_id,)).fetchall()
+    recorded = bool(debits) or not json.loads(r["line_items_json"])
     if con.execute("INSERT OR IGNORE INTO fulfillment_stock_restorations(checkout_session_id, store_id,"
                    " tenant_id, reason, restored_at) VALUES(?,?,?,?,?)",
-                   (session_id, r["store_id"], r["tenant_id"], reason[:40], _now())).rowcount != 1:
-        return False
-    for line in json.loads(r["line_items_json"]):
-        add_stock_in(con, line["product_id"], int(line["qty"]))
-    return True
+                   (session_id, r["store_id"], r["tenant_id"],
+                    (reason if recorded else f"{reason}{UNRECORDED}")[:40], _now())).rowcount != 1:
+        return "already"
+    if not recorded:
+        return "unrecorded"
+    for product_id, qty in debits:
+        if int(qty) > 0:
+            add_stock_in(con, product_id, int(qty))
+    return "restored"
+
+
+def _restock_unrecorded(con: Any, session_id: str) -> bool:
+    row = con.execute("SELECT reason FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
+                      (session_id,)).fetchone()
+    return bool(row) and str(row[0]).endswith(UNRECORDED)
 
 
 def payment_reversed(con: Any, session_id: str, *, refunded: bool) -> str:
     """What a refunded (``refunded``) or disputed payment does to its shipment. No provider is called.
 
     "canceled": not yet with the warehouse, so the shipment is stopped and the stock returns once.
+    "canceled_unrecorded": stopped too, but the order predates the stock-debit record, so nothing
+    was put back (``restore_order_stock``); the seller checks the stock.
     "on_hold": a dispute on an order not yet sent; it waits for the seller.
     "review": the order may already be with the warehouse or the carrier, or there is no shipment
     record; the seller decides (a return), nothing is restocked here.
@@ -472,7 +494,7 @@ def payment_reversed(con: Any, session_id: str, *, refunded: bool) -> str:
     if s["state"] == "CANCELED" and not s["shipped_at"]:
         if refunded:
             restore_order_stock(con, session_id, "payment_refunded")
-        return "canceled"
+        return "canceled_unrecorded" if _restock_unrecorded(con, session_id) else "canceled"
     now = int(time.time())
     unsent = ("(state IN ('UNROUTED','QUEUED') OR (state='ON_HOLD' AND hold_or_exception_reason="
               "'PAYMENT_DISPUTED')) AND external_order_id='' AND create_uncertain=0"
@@ -488,7 +510,7 @@ def payment_reversed(con: Any, session_id: str, *, refunded: bool) -> str:
         if moved:
             _close_reservation(con, s, shipped=False)
             restore_order_stock(con, session_id, "payment_refunded")
-            return "canceled"
+            return "canceled_unrecorded" if _restock_unrecorded(con, session_id) else "canceled"
         return "review"
     moved = con.execute(
         "UPDATE fulfillment_shipments SET state='ON_HOLD', hold_or_exception_reason='PAYMENT_DISPUTED',"
@@ -1155,16 +1177,32 @@ _SHOWN = ("id", "checkout_session_id", "warehouse_id", "provider", "external_ord
 
 
 def _shipment_view(r: Any) -> dict[str, Any]:
-    return {k: r[k] for k in _SHOWN} | {"items": json.loads(r["items_json"])}
+    view = {k: r[k] for k in _SHOWN} | {"items": json.loads(r["items_json"])}
+    if "payment_state" in r.keys():  # the seller's list: what happened to the buyer's payment
+        view |= {"payment_state": r["payment_state"] or "", "aftercare": r["aftercare_note"] or ""}
+    return view
 
 
 def list_shipments(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
     sf.get_store(store_id, tenant_id)
     scrub_pii()
     with _db_lock, _conn() as con:
-        rows = con.execute("SELECT * FROM fulfillment_shipments WHERE store_id=? AND tenant_id=?"
-                           " ORDER BY created_at DESC LIMIT 200", (store_id, tenant_id)).fetchall()
+        rows = con.execute(
+            "SELECT f.*, c.state AS payment_state, a.note AS aftercare_note FROM fulfillment_shipments f"
+            " LEFT JOIN checkout_sessions c ON c.id=f.checkout_session_id"
+            " LEFT JOIN checkout_aftercare a ON a.checkout_session_id=f.checkout_session_id"
+            " WHERE f.store_id=? AND f.tenant_id=? ORDER BY f.created_at DESC LIMIT 200",
+            (store_id, tenant_id)).fetchall()
     return [_shipment_view(r) for r in rows]
+
+
+def _refused_if_refunded(con: Any, session_id: str) -> None:
+    """A refunded order is never sent again: the buyer has the money back, and the seller is shown it."""
+    row = con.execute("SELECT state FROM checkout_sessions WHERE id=?", (session_id,)).fetchone()
+    if row is not None and row[0] == "REFUNDED":
+        raise FulfillmentError(409, "payment_refunded",
+                               "The buyer's payment for this order was refunded, so it is not sent again. "
+                               "See Refunded Orders under Payments to check for a return.")
 
 
 def _owned_shipment(con: Any, shipment_id: str, store_id: str, tenant_id: str) -> Any:
@@ -1240,15 +1278,35 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str) -> dict[str
         _cancel_at_provider(s, wh)
         with _db_lock, _conn() as con:
             _still_mine(con, s)
-            _close_reservation(con, s, shipped=False)
-            con.execute("UPDATE fulfillment_shipments SET state='CANCELED', hold_or_exception_reason=NULL,"
-                        " terminal_at=COALESCE(terminal_at, ?), updated_at=?, encrypted_shipping_pii=NULL,"
-                        " pii_scrubbed_at=? WHERE id=?", (_now(), _now(), _now(), shipment_id))
-            if not s["shipped_at"]:  # the units never left: back on sale, once
+            # Read again inside the transaction: a SHIPPED webhook can commit during the provider call
+            # (it does not wait for the claim), and the row read before the call would miss it.
+            now_row = con.execute("SELECT * FROM fulfillment_shipments WHERE id=?", (shipment_id,)).fetchone()
+            # A cancel the warehouse reported meanwhile is not "left": it lands as a plain cancel below.
+            left = bool(now_row["shipped_at"]) or (
+                now_row["state"] != "CANCELED" and _RANK[now_row["state"]] >= _RANK["SHIPPED"])
+            if left:
+                # The warehouse says it shipped and also that it cancelled: the two disagree. Nothing
+                # goes back on sale and the shipped mark stays; the order becomes an exception for the
+                # seller to settle with the warehouse (a return, or a restock after a count).
+                if _may_move(now_row["state"], "EXCEPTION", _floor(now_row)):
+                    con.execute("UPDATE fulfillment_shipments SET state='EXCEPTION',"
+                                " hold_or_exception_reason='CANCELED_AFTER_SHIPPED', updated_at=? WHERE id=?",
+                                (_now(), shipment_id))
+            else:
+                _close_reservation(con, now_row, shipped=False)
+                con.execute("UPDATE fulfillment_shipments SET state='CANCELED', hold_or_exception_reason=NULL,"
+                            " terminal_at=COALESCE(terminal_at, ?), updated_at=?, encrypted_shipping_pii=NULL,"
+                            " pii_scrubbed_at=? WHERE id=?", (_now(), _now(), _now(), shipment_id))
+                # the units never left: back on sale, once
                 restore_order_stock(con, s["checkout_session_id"], "shipment_canceled")
             r = _owned_shipment(con, shipment_id, store_id, tenant_id)
     finally:
         _unclaim(shipment_id, s["dispatch_token"])
+    if left:
+        _alert_by_id(shipment_id)
+        raise FulfillmentError(409, "shipped_meanwhile",
+                               "The warehouse reported this order shipped while it was being cancelled. "
+                               "Nothing was put back in stock; check with the warehouse whether it left.")
     return _shipment_view(r) | {"payment_refunded": False}
 
 
@@ -1268,6 +1326,8 @@ def retry_or_reroute(shipment_id: str, store_id: str, tenant_id: str, warehouse_
 
 
 def _reroute(s: Any, wh: dict[str, Any] | None, store_id: str, warehouse_id: str) -> None:
+    with _db_lock, _conn() as con:
+        _refused_if_refunded(con, s["checkout_session_id"])
     if s["state"] not in RETRYABLE or s["shipped_at"]:
         # A hold or a fault after the carrier took the parcel must not send the goods a second time.
         raise FulfillmentError(409, "state", "Only a queued, held or failed order can be sent again.")
@@ -1279,6 +1339,7 @@ def _reroute(s: Any, wh: dict[str, Any] | None, store_id: str, warehouse_id: str
     _cancel_at_provider(s, wh)  # never two live orders for one payment
     with _db_lock, _conn() as con:
         _still_mine(con, s)
+        _refused_if_refunded(con, s["checkout_session_id"])  # a refund during the provider call
         _close_reservation(con, s, shipped=False)
         nw, regime, lines, reason = _plan(con, store_id, json.loads(s["items_json"]),
                                           s["destination_country"], only=warehouse_id)
@@ -1600,8 +1661,8 @@ def wipe_store(con: Any, store_id: str) -> None:
     """A deleted store keeps no 3PL rows. Runs inside the store's own delete transaction."""
     con.execute("DELETE FROM fulfillment_webhook_events WHERE warehouse_id IN"
                 " (SELECT id FROM warehouse_locations WHERE store_id=?)", (store_id,))
-    for table in ("fulfillment_pending_events", "fulfillment_shipments", "warehouse_inbounds",
-                  "warehouse_inventory", "warehouse_locations"):
+    for table in ("fulfillment_pending_events", "fulfillment_shipments", "fulfillment_stock_restorations",
+                  "warehouse_inbounds", "warehouse_inventory", "warehouse_locations"):
         con.execute(f"DELETE FROM {table} WHERE store_id=?", (store_id,))
 
 
