@@ -777,13 +777,18 @@ def submit(shipment_id: str) -> None:
             service_level=s["service_level"], duty_regime=s["duty_regime"])
         state, uncertain = "SUBMITTED", 0
         with _db_lock, _conn() as con:
-            refunded = _send_blocked(con, s["checkout_session_id"]) == "payment_refunded"
-        if refunded:  # refunded while the warehouse was being called: take the order back
+            after = _send_blocked(con, s["checkout_session_id"])
+        if after in ("payment_refunded", "payment_disputed"):
+            # Refunded or disputed between the check above and the warehouse's answer (the two cannot
+            # be one transaction): take the order back. It stays SUBMITTED, flagged, if that fails.
             try:
                 client.cancel(external, address)
-                stopped = True
-            except providers.ProviderError as exc:  # it stays SUBMITTED; the seller sees the refund flag
-                log.warning("3pl cancel after a refund failed: %s", exc.code)
+                if after == "payment_refunded":
+                    stopped = True
+                else:  # held for the seller, as if the dispute had come first; a retry sends it anew
+                    state, reason, external = "ON_HOLD", "PAYMENT_DISPUTED", ""
+            except providers.ProviderError as exc:
+                log.warning("3pl cancel after a reversal failed: %s", exc.code)
     except providers.ProviderError as exc:
         # A later refusal says nothing about an earlier attempt that got no answer.
         uncertain = 1 if exc.transient or exc.code in ("response_too_large", "provider_redirect") else prior

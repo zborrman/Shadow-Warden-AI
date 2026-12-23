@@ -1123,3 +1123,33 @@ def test_a_disputed_order_on_a_warehouse_without_lookup_can_be_sent_again(psp, p
     r = store_client.post(f"{API}/stores/{sid}/shipments/{ship_id}/retry-or-reroute", json={})
     assert r.status_code == 200, r.text
     assert _raw_shipment()["state"] == "SUBMITTED"
+
+
+def test_a_dispute_during_the_warehouse_call_takes_the_order_back_and_holds_it(psp, portal, store_client, shipbob,
+                                                                               alerts, monkeypatch):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    real = f3._adapter
+
+    def adapter(wh):
+        client = real(wh)
+        create = client.create_order
+
+        def create_then_dispute(*a, **kw):
+            external = create(*a, **kw)
+            assert _dispute_now(cs) == "review"  # commits after the pre-call check, during the call
+            return external
+
+        client.create_order = create_then_dispute
+        return client
+
+    monkeypatch.setattr(f3, "_adapter", adapter)
+    f3.submit(ship_id)
+    assert any(c.method == "POST" and c.url.path.endswith(":cancel") for c in shipbob.calls)
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("ON_HOLD", "PAYMENT_DISPUTED")
+    assert row["external_order_id"] == "" and row["reservation_open"] == 1
+    monkeypatch.setattr(f3, "_adapter", real)
+    sent = len(_creates(shipbob))
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship_id}/retry-or-reroute", json={})
+    assert r.status_code == 200, r.text  # the seller's release sends it under a new reference
+    assert _raw_shipment()["state"] == "SUBMITTED" and len(_creates(shipbob)) == sent + 1
