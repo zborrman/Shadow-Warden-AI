@@ -179,7 +179,7 @@ function Shipments({ store, warehouses }: { store: Store; warehouses: Warehouse[
       {(list.data ?? []).length > 0 && (
         <div className="space-y-1">
           <Toggle label="When I cancel a shipment, put its units back on sale" checked={restock} onChange={setRestock} />
-          <p className="text-xs text-slate-400">Leave this off if you will send the order another way. A refunded order is put back on sale either way, once.</p>
+          <p className="text-xs text-slate-400">Leave this off if you will send the order another way. A refunded order is put back on sale either way, once. Orders paid before stock was tracked per order are not put back: count their units instead.</p>
         </div>
       )}
       <ul className="divide-y divide-white/[0.06]">
@@ -199,7 +199,7 @@ function Shipments({ store, warehouses }: { store: Store; warehouses: Warehouse[
             <Button variant="outline" disabled={retry.isPending || s.payment_state === 'REFUNDED'}
                     onClick={() => retry.mutate(s)}>{effective ? 'Reroute' : 'Send again'}</Button>
             <Button variant="outline" disabled={cancel.isPending}
-                    onClick={() => { if (window.confirm(`Stop this shipment at the warehouse? The buyer is not refunded by this. ${restock || s.payment_state === 'REFUNDED' ? 'Its units go back on sale.' : 'Its units stay off sale.'}`)) cancel.mutate(s) }}>Cancel</Button>
+                    onClick={() => { if (window.confirm(`Stop this shipment at the warehouse? The buyer is not refunded by this. ${restock || s.payment_state === 'REFUNDED' ? 'Its recorded units go back on sale. If the order was paid before stock was tracked per order, nothing is put back and you will be asked to count its units.' : 'Its units stay off sale.'}`)) cancel.mutate(s) }}>Cancel</Button>
           </li>
         ))}
       </ul>
