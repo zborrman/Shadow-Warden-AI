@@ -1535,3 +1535,117 @@ def test_payplus_part_refunds_that_add_up_to_the_total_refund_the_order(portal, 
     with _db_lock, nc._conn() as con:
         assert con.execute("SELECT refunded_minor FROM checkout_aftercare WHERE checkout_session_id=?",
                            (cs,)).fetchone()[0] == total
+
+
+def _signed(client, payload, secret):
+    raw = json.dumps(payload).encode()
+    ts = str(int(time.time()))
+    sig = hmac.new(secret.encode(), ts.encode() + b"." + raw, hashlib.sha256).hexdigest()
+    return client.post(f"{API}/storefront/shop-a/webhooks/stripe", content=raw,
+                       headers={"Stripe-Signature": f"t={ts},v1={sig}"})
+
+
+def test_a_retired_webhook_key_cannot_reverse_an_order_it_did_not_open(portal, store_client, psp, monkeypatch,
+                                                                        caplog):
+    from .test_native_checkout import _config
+    sid, pid = _store(portal, store_client)
+    _buy(store_client, pid, qty=1)  # an open order keeps the first secret in use
+    new_hook = "wh" + "sec_" + secrets.token_hex(16)
+    assert _config(portal, sid, webhook_secret=new_hook).status_code == 200
+    order = _buy(store_client, pid, qty=1).json()
+    cs = order["checkout_session_id"]
+    r = _signed(store_client, {"id": "evt_paid_new", "type": "checkout.session.completed", "data": {"object": {
+        "id": _row(cs)["provider_session_id"], "client_reference_id": cs, "payment_status": "paid",
+        "payment_intent": "pi_new", "amount_total": order["total_minor"], "currency": "usd"}}}, new_hook)
+    assert r.json()["applied"] is True and _row(cs)["sealed_credentials"] is None
+    seen = _counted(monkeypatch)
+    refund = {"id": "evt_old_key", "type": "charge.refunded", "data": {"object": {
+        "id": "ch_x", "payment_intent": "pi_new", "refunded": True, "amount_refunded": order["total_minor"],
+        "currency": "usd"}}}
+    with caplog.at_level("WARNING", logger=nc.log.name):
+        r = _signed(store_client, refund, HOOK)  # signed by the retired secret
+    assert r.status_code == 200 and r.json()["applied"] is False, r.text
+    assert _row(cs)["state"] == "PAID" and ("stripe", "unread") in seen
+    # the same refund signed by the current secret applies
+    assert _signed(store_client, refund | {"id": "evt_new_key"}, new_hook).json()["applied"] is True
+    assert _row(cs)["state"] == "REFUNDED"
+
+
+def test_two_stores_keep_the_same_early_refund_each(fresh):
+    event = {"state": "REFUNDED", "event_id": "evt_shared", "type": "charge.refunded", "payment_ref": "pi_s",
+             "amount_minor": 100, "currency": "USD"}
+    with nc.immediate_tx() as con:
+        for store in ({"id": "store-a", "tenant_id": "t-a"}, {"id": "store-b", "tenant_id": "t-b"}):
+            nc._hold_reversal(con, store, "stripe", event, "")
+    with _db_lock, nc._conn() as con:
+        rows = con.execute("SELECT store_id FROM checkout_pending_reversals WHERE provider_event_id='evt_shared'"
+                           " ORDER BY store_id").fetchall()
+    assert [r[0] for r in rows] == ["store-a", "store-b"]
+
+
+def test_a_payplus_refund_that_names_no_order_is_logged_and_counted(portal, store_client, psp, monkeypatch,
+                                                                    caplog):
+    _store(portal, store_client, "payplus")
+    seen = _counted(monkeypatch)
+    with caplog.at_level("WARNING", logger=nc.log.name):
+        r = _payplus_raw(store_client, {"transaction_type": "Refund", "transaction": {
+            "uid": "tx-rf", "status_code": "000", "more_info": "invoice 12, line 3", "amount": 5,
+            "currency": "USD"}})
+    assert r.status_code == 200 and r.json()["applied"] is False, r.text
+    assert ("payplus", "unread") in seen
+    assert any("names no order" in m for m in caplog.messages)
+
+
+def test_a_failed_no_restock_cancel_keeps_the_units_off_sale_when_the_warehouse_cancels_later(
+        psp, portal, store_client, shipbob, alerts, monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+
+    def unanswered(s, wh, **kw):
+        raise f3.FulfillmentError(502, "upstream", "The warehouse system did not answer.")
+
+    monkeypatch.setattr(f3, "_cancel_at_provider", unanswered)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    assert r.status_code == 502, r.text
+    _apply("CANCELED")  # the warehouse did take the cancel, and says so later
+    assert _stock(pid) == before - 2
+
+
+def test_a_refused_no_restock_cancel_ends_the_decision(psp, portal, store_client, shipbob, alerts, monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+
+    def locked(s, wh, **kw):
+        raise f3.FulfillmentError(409, "cancel_locked", "The warehouse already started picking.")
+
+    monkeypatch.setattr(f3, "_cancel_at_provider", locked)
+    assert store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel").status_code == 409
+    _apply("CANCELED")  # a later cancel of the warehouse's own: back on sale, once
+    assert _stock(pid) == before
+
+
+def test_a_refund_during_a_seller_cancel_updates_the_return_note(psp, portal, store_client, shipbob, alerts,
+                                                                  monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    cs, ship = order["checkout_session_id"], _shipments(store_client, sid)[0]
+
+    def refund_during_call(s, wh, **kw):
+        _refund_now(cs)  # the refund's own transaction noted "check for a return"
+        with _db_lock, nc._conn() as con:
+            con.execute("INSERT OR REPLACE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id,"
+                        " provider, payment_ref, note, updated_at) VALUES(?,?,?,?,?,?,?)",
+                        (cs, sid, "tenant-a", "stripe", "pi_mid", "refunded_check_return", "x"))
+        return s["external_order_id"]
+
+    monkeypatch.setattr(f3, "_cancel_at_provider", refund_during_call)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    assert r.status_code == 200, r.text
+    assert _stock(pid) == before
+    assert _aftercare(cs) == "refunded_restocked"

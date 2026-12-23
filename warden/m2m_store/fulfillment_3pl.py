@@ -496,6 +496,17 @@ def restore_order_stock(con: Any, session_id: str, reason: str) -> str:
     return "restored"
 
 
+def _note_refund_restock(con: Any, session_id: str) -> None:
+    """A refunded order whose units came back: its "check for a return" note says so instead."""
+    restored = con.execute("SELECT reason FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
+                           (session_id,)).fetchone()
+    if restored:
+        con.execute("UPDATE checkout_aftercare SET note=?, updated_at=? WHERE checkout_session_id=?"
+                    " AND note='refunded_check_return'",
+                    ("refunded_check_stock" if str(restored[0]).endswith(UNRECORDED) else "refunded_restocked",
+                     _now(), session_id))
+
+
 def _restock_unrecorded(con: Any, session_id: str) -> bool:
     row = con.execute("SELECT reason FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
                       (session_id,)).fetchone()
@@ -859,13 +870,7 @@ def submit(shipment_id: str) -> None:
                 restore_order_stock(con, s["checkout_session_id"], "payment_refunded")
             # Whoever closed it, this send or the warehouse's own cancel event meanwhile: once the
             # units are back the note says so, or says to count them when nothing was recorded.
-            restored = con.execute("SELECT reason FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
-                                   (s["checkout_session_id"],)).fetchone()
-            if restored:
-                con.execute("UPDATE checkout_aftercare SET note=?, updated_at=? WHERE checkout_session_id=?"
-                            " AND note='refunded_check_return'",
-                            ("refunded_check_stock" if str(restored[0]).endswith(UNRECORDED) else "refunded_restocked",
-                             _now(), s["checkout_session_id"]))
+            _note_refund_restock(con, s["checkout_session_id"])
         elif mine:
             current = con.execute(
                 "UPDATE fulfillment_shipments SET state=?, hold_or_exception_reason=?, updated_at=?"
@@ -1503,6 +1508,12 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str, restock: bo
     and putting them back on sale would sell them twice. A refund that comes later restocks once.
     """
     s, wh = _claim(shipment_id, store_id, tenant_id)
+    # The no-restock decision ends when the cancel's outcome is known: it went through, or the
+    # warehouse refused it outright (a 409 such as cancel_locked: no cancel will follow). After a
+    # failed call (502, the warehouse did not answer) it stays: a CANCELED event the warehouse sends
+    # later is this attempt's, and must not put the units back. It is bound to this claim's dispatch
+    # token, so the next claim (a retry, a reroute, another cancel) ends it.
+    outcome_known = True
     try:
         if _RANK[s["state"]] >= _RANK["SHIPPED"] or s["shipped_at"]:
             raise FulfillmentError(409, "closed", "This order has left the warehouse or is already closed.")
@@ -1511,7 +1522,14 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str, restock: bo
                 con.execute("INSERT OR REPLACE INTO fulfillment_cancel_intents(shipment_id, store_id, tenant_id,"
                             " dispatch_token, created_at) VALUES(?,?,?,?,?)",
                             (shipment_id, s["store_id"], s["tenant_id"], s["dispatch_token"], _now()))
-        _cancel_recording(s, wh)
+        try:
+            _cancel_recording(s, wh)
+        except FulfillmentError as exc:
+            outcome_known = exc.status < 500
+            raise
+        except providers.ProviderError:
+            outcome_known = False
+            raise
         with _db_lock, _conn() as con:
             _still_mine(con, s)
             # Read again inside the transaction: a SHIPPED webhook can commit during the provider call
@@ -1538,6 +1556,8 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str, restock: bo
                 if restock or refunded:
                     restore_order_stock(con, s["checkout_session_id"],
                                         "payment_refunded" if refunded else "shipment_canceled")
+                if refunded:  # a refund that landed during this cancel noted "check for a return"
+                    _note_refund_restock(con, s["checkout_session_id"])
             r = _owned_shipment(con, shipment_id, store_id, tenant_id)
             # An order paid before its debits were recorded gets a ledger row but no units back.
             restored = con.execute("SELECT reason FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
@@ -1545,9 +1565,10 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str, restock: bo
             check_stock = bool(restored) and str(restored[0]).endswith(UNRECORDED)
             restocked = bool(restored) and not check_stock
     finally:
-        with _db_lock, _conn() as con:
-            con.execute("DELETE FROM fulfillment_cancel_intents WHERE shipment_id=? AND dispatch_token=?",
-                        (shipment_id, s["dispatch_token"]))
+        if outcome_known:
+            with _db_lock, _conn() as con:
+                con.execute("DELETE FROM fulfillment_cancel_intents WHERE shipment_id=? AND dispatch_token=?",
+                            (shipment_id, s["dispatch_token"]))
         _unclaim(shipment_id, s["dispatch_token"])
     if left:
         _alert_by_id(shipment_id)

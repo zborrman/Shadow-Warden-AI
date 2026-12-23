@@ -138,7 +138,8 @@ register("m2m_store", "native_checkout", """
         event_json          TEXT NOT NULL,
         received_at         INTEGER NOT NULL,
         attempted_at        INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (provider, provider_event_id)
+        -- per store: two stores on one provider account both receive the same event
+        PRIMARY KEY (store_id, provider, provider_event_id)
     );
     CREATE INDEX IF NOT EXISTS idx_checkout_pending_reversals ON checkout_pending_reversals(store_id, provider);
 """)
@@ -737,6 +738,8 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
                 return {"received": True, "applied": False}
             if not event["event_id"]:
                 raise CheckoutError(400, "bad_payload", "The event names no order.")
+            if current not in matched:  # a retired key holds nothing for orders it may not have opened
+                return _unread(store, provider, f"{event['type']} for an unknown payment, signed by a retired key")
             # Ours but not paid here yet, or not ours at all: kept either way, and it changes no
             # order until a payment with this reference turns one PAID.
             held = _hold_unmatched_reversal(store, provider, event)
@@ -848,8 +851,8 @@ def _release_reversals(store: Any, provider: str, session_id: str) -> None:
         except CheckoutError as exc:  # it does not match this order after all: drop it
             log.warning("held reversal %s not applied to %s: %s", event_id, session_id, exc.code)
             with _db_lock, _conn() as con:
-                con.execute("DELETE FROM checkout_pending_reversals WHERE provider=? AND provider_event_id=?",
-                            (provider, event_id))
+                con.execute("DELETE FROM checkout_pending_reversals WHERE store_id=? AND provider=?"
+                            " AND provider_event_id=?", (store["id"], provider, event_id))
 
 
 def _note_payment(con: Any, r: Any, provider: str, payment_ref: str, now: str) -> None:
@@ -901,8 +904,8 @@ def _apply_reversal(store: Any, provider: str, event: dict[str, Any], r: Any) ->
                 "INSERT OR IGNORE INTO checkout_webhook_events(provider, provider_event_id,"
                 " checkout_session_id, event_type, processed_at) VALUES(?,?,?,?,?)",
                 (provider, event["event_id"], r["id"], event["type"][:80], now)).rowcount == 1
-            con.execute("DELETE FROM checkout_pending_reversals WHERE provider=? AND provider_event_id=?",
-                        (provider, event["event_id"]))
+            con.execute("DELETE FROM checkout_pending_reversals WHERE store_id=? AND provider=?"
+                        " AND provider_event_id=?", (store["id"], provider, event["event_id"]))
         if fresh and state == "REFUNDED" and provider == "payplus":
             # PayPlus sends each refund's own amount, not a "whole refund" flag: the refunds of an
             # order add up (each event id once), and the one that reaches the total refunds it.
@@ -953,11 +956,15 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
         r = con.execute("SELECT * FROM checkout_sessions WHERE id=? AND store_id=? AND provider=?",
                         (event["session_id"], store["id"], provider)).fetchone()
     if r is None:  # an event of the seller's own provider account that is not one of ours
+        if event["state"] in REVERSALS:  # a refund we cannot place must not pass unseen
+            return _unread(store, provider, f"{event['type']} names no order of this store")
         return {"received": True, "applied": False}
-    # A refund or a dispute arrives after the order closed (its sealed copy is gone); it is
-    # verified by a key of this store all the same, and changes no money.
-    late_reversal = event["state"] in REVERSALS and r["sealed_credentials"] is None
-    if only_sealed is not None and r["sealed_credentials"] not in only_sealed and not late_reversal:
+    # A key kept only for unfinished orders confirms just the orders opened with it. A closed order
+    # (its sealed copy gone) is reached only by the current key: the provider signs new events with
+    # it, and a retired secret must not reverse an order it never opened.
+    if only_sealed is not None and r["sealed_credentials"] not in only_sealed:
+        if event["state"] in REVERSALS:
+            return _unread(store, provider, f"{event['type']} signed by a retired key for an order it did not open")
         return {"received": True, "applied": False}
     if event["state"] in REVERSALS:
         return _apply_reversal(store, provider, event, r)
