@@ -1137,7 +1137,7 @@ def test_a_dispute_during_the_warehouse_call_takes_the_order_back_and_holds_it(p
                                                                                alerts, monkeypatch):
     sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
     reference = _raw_shipment()["idempotency_uuid"]
-    real = f3._adapter
+    real, at_cancel = f3._adapter, []
 
     def adapter(wh):
         client = real(wh)
@@ -1148,7 +1148,13 @@ def test_a_dispute_during_the_warehouse_call_takes_the_order_back_and_holds_it(p
             assert _dispute_now(cs) == "review"  # commits after the pre-call check, during the call
             return external
 
-        client.create_order = create_then_dispute
+        cancel = client.cancel
+
+        def cancel_seen(*a, **kw):  # the warehouse's cancel event may arrive before this returns
+            at_cancel.append(_raw_shipment()["idempotency_uuid"])
+            return cancel(*a, **kw)
+
+        client.create_order, client.cancel = create_then_dispute, cancel_seen
         return client
 
     monkeypatch.setattr(f3, "_adapter", adapter)
@@ -1158,6 +1164,7 @@ def test_a_dispute_during_the_warehouse_call_takes_the_order_back_and_holds_it(p
     assert (row["state"], row["hold_or_exception_reason"]) == ("ON_HOLD", "PAYMENT_DISPUTED")
     assert row["external_order_id"] == "" and row["reservation_open"] == 1
     assert row["idempotency_uuid"] != reference  # the cancelled order's events no longer match the row
+    assert at_cancel == [row["idempotency_uuid"]]  # already so while the cancel was being sent
     monkeypatch.setattr(f3, "_adapter", real)
     sent = len(_creates(shipbob))
     r = store_client.post(f"{API}/stores/{sid}/shipments/{ship_id}/retry-or-reroute", json={})
