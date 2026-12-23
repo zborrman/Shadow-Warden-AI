@@ -746,7 +746,7 @@ SETTLED = ("PAID", "DISPUTED", "REFUNDED")
 def _hold_reversal(con: Any, store: Any, provider: str, event: dict[str, Any], session_id: str) -> None:
     """Keep a refund or dispute for later, inside the caller's transaction. Its event id is not spent."""
     now = int(time.time())
-    con.execute("DELETE FROM checkout_pending_reversals WHERE received_at<?", (now - CONFIRM_GRACE_SECONDS,))
+    _expire_pending(con, now)
     if con.execute("SELECT 1 FROM checkout_webhook_events WHERE provider=? AND provider_event_id=?",
                    (provider, event["event_id"])).fetchone():
         return  # already applied once: a replay is a duplicate, as before
@@ -759,9 +759,23 @@ def _hold_reversal(con: Any, store: Any, provider: str, event: dict[str, Any], s
                 " payment_ref, checkout_session_id, event_json, received_at) VALUES(?,?,?,?,?,?,?,?)",
                 (provider, kept["event_id"], store["id"], store["tenant_id"], kept["payment_ref"],
                  session_id[:80], json.dumps(kept), now))
+    # The cap applies to those no paid order claims yet; one bound to a paid order is never evicted.
     con.execute("DELETE FROM checkout_pending_reversals WHERE rowid IN (SELECT rowid FROM checkout_pending_reversals"
-                " WHERE store_id=? ORDER BY received_at DESC, rowid DESC LIMIT -1 OFFSET ?)",
+                " WHERE store_id=? AND checkout_session_id='' ORDER BY received_at DESC, rowid DESC LIMIT -1 OFFSET ?)",
                 (store["id"], MAX_PENDING_REVERSALS))
+
+
+def _expire_pending(con: Any, now: int) -> None:
+    """Drop kept reversals older than the window, except those bound to a paid order.
+
+    A reversal bound to a PAID (or DISPUTED, REFUNDED) order stays until it is applied: while it is
+    kept, ``fulfillment_3pl.submit`` does not send the order, so dropping it would let a refunded
+    order ship.
+    """
+    con.execute("DELETE FROM checkout_pending_reversals WHERE received_at<? AND (checkout_session_id=''"
+                " OR checkout_session_id NOT IN (SELECT id FROM checkout_sessions"
+                "                                WHERE state IN ('PAID','DISPUTED','REFUNDED')))",
+                (now - CONFIRM_GRACE_SECONDS,))
 
 
 def _hold_unmatched_reversal(store: Any, provider: str, event: dict[str, Any]) -> dict[str, Any] | None:
@@ -779,17 +793,17 @@ def _hold_unmatched_reversal(store: Any, provider: str, event: dict[str, Any]) -
 def _release_reversals(store: Any, provider: str, session_id: str) -> None:
     """Apply what was kept for an order that has turned PAID, oldest first.
 
-    Expired ones (older than CONFIRM_GRACE_SECONDS) are dropped, never applied. While one is kept for
-    the order, ``fulfillment_3pl.submit`` does not send its shipment, so a failure here holds the
-    goods back; the next delivery of the payment event runs this again.
+    Only reversals bound to the order (in the payment's transaction, or kept for it by id) are
+    applied, and those never expire. While one is kept, ``fulfillment_3pl.submit`` does not send the
+    order, so a failure here holds the goods back until a later call succeeds: a repeated payment
+    event, or the seller's retry (``settle_held``).
     """
-    cutoff = int(time.time()) - CONFIRM_GRACE_SECONDS
     with _db_lock, _conn() as con:
-        con.execute("DELETE FROM checkout_pending_reversals WHERE received_at<?", (cutoff,))
+        _expire_pending(con, int(time.time()))
         held = con.execute(
             "SELECT provider_event_id, event_json FROM checkout_pending_reversals WHERE store_id=? AND provider=?"
-            " AND checkout_session_id=? AND received_at>=? ORDER BY received_at, rowid",
-            (store["id"], provider, session_id, cutoff)).fetchall()
+            " AND checkout_session_id=? ORDER BY received_at, rowid",
+            (store["id"], provider, session_id)).fetchall()
     for event_id, blob in held:
         with _db_lock, _conn() as con:
             r = con.execute("SELECT * FROM checkout_sessions WHERE id=?", (session_id,)).fetchone()
@@ -932,8 +946,9 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
             # A refund or dispute that came first names only the payment: tie it to this order now,
             # in the payment's transaction, so the shipment is held until it is applied.
             con.execute("UPDATE checkout_pending_reversals SET checkout_session_id=? WHERE store_id=?"
-                        " AND provider=? AND checkout_session_id='' AND payment_ref=?",
-                        (r["id"], r["store_id"], provider, event["payment_ref"][:120]))
+                        " AND provider=? AND checkout_session_id='' AND payment_ref=? AND received_at>=?",
+                        (r["id"], r["store_id"], provider, event["payment_ref"][:120],
+                         int(time.time()) - CONFIRM_GRACE_SECONDS))
         if event["state"] == "PROCESSING":
             con.execute("UPDATE checkout_sessions SET state='PROCESSING' WHERE id=? AND state='OPEN'", (r["id"],))
             return {"received": True, "applied": True}
@@ -1015,15 +1030,42 @@ def _try_release(store: Any, provider: str, session_id: str) -> bool:
 
 
 def _retry_release(store: Any, provider: str, session_id: str) -> None:
-    """A repeated payment event for an order already paid: finish a release that failed, then send."""
+    """A repeated payment event for an order already paid: finish a release that failed, then send.
+
+    The order is sent only once nothing is kept for it, and only if it was never sent before
+    (no warehouse order id, no uncertain create): a plain duplicate of a delivered event sends nothing.
+    """
+    bound = _bound_reversals(session_id)
+    if bound and not _try_release(store, provider, session_id):
+        return
+    if bound and _bound_reversals(session_id):
+        return
     with _db_lock, _conn() as con:
-        waiting = con.execute("SELECT 1 FROM checkout_pending_reversals WHERE checkout_session_id=? AND store_id=?"
-                              " AND provider=? AND received_at>=?",
-                              (session_id, store["id"], provider, int(time.time()) - CONFIRM_GRACE_SECONDS)).fetchone()
         ship = con.execute("SELECT id FROM fulfillment_shipments WHERE checkout_session_id=? AND store_id=?"
-                           " AND state='QUEUED'", (session_id, store["id"])).fetchone()
-    if waiting and _try_release(store, provider, session_id) and ship:
+                           " AND state='QUEUED' AND external_order_id='' AND create_uncertain=0",
+                           (session_id, store["id"])).fetchone()
+    if bound and ship:
         fulfillment_3pl.dispatch_later(ship[0])
+
+
+def _bound_reversals(session_id: str) -> int:
+    with _db_lock, _conn() as con:
+        return int(con.execute("SELECT COUNT(*) FROM checkout_pending_reversals WHERE checkout_session_id=?",
+                               (session_id,)).fetchone()[0])
+
+
+def settle_held(session_id: str) -> bool:
+    """Apply what is kept for an order before it is sent again. True when nothing is kept any more."""
+    if not _bound_reversals(session_id):
+        return True
+    with _db_lock, _conn() as con:
+        r = con.execute("SELECT store_id, provider FROM checkout_sessions WHERE id=?", (session_id,)).fetchone()
+        store = con.execute("SELECT id, slug, tenant_id FROM m2m_stores WHERE id=?",
+                            (r["store_id"],)).fetchone() if r else None
+    if store is None:
+        return False
+    _try_release(store, r["provider"], session_id)
+    return not _bound_reversals(session_id)
 
 
 # ── Export and closure ────────────────────────────────────────────────────────
