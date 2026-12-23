@@ -122,6 +122,7 @@ register("m2m_store", "fulfillment_3pl", """
         store_id            TEXT NOT NULL,
         tenant_id           TEXT NOT NULL,
         released            INTEGER NOT NULL DEFAULT 0,
+        version             INTEGER NOT NULL DEFAULT 1,
         updated_at          TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS fulfillment_dispatch_due (
@@ -529,7 +530,7 @@ def payment_reversed(con: Any, session_id: str, *, refunded: bool) -> str:
     # before the warehouse call (``_send_blocked``), and only the seller's retry releases it.
     con.execute("INSERT INTO fulfillment_dispute_holds(checkout_session_id, store_id, tenant_id, released,"
                 " updated_at) VALUES(?,?,?,0,?) ON CONFLICT(checkout_session_id) DO UPDATE SET released=0,"
-                " updated_at=excluded.updated_at", (session_id, s["store_id"], s["tenant_id"], _now()))
+                " version=version+1, updated_at=excluded.updated_at", (session_id, s["store_id"], s["tenant_id"], _now()))
     moved = con.execute(
         "UPDATE fulfillment_shipments SET state='ON_HOLD', hold_or_exception_reason='PAYMENT_DISPUTED',"
         f" dispatch_token=?, updated_at=? WHERE id=? AND {unsent}",
@@ -716,6 +717,21 @@ def _load(con: Any, shipment_id: str) -> tuple[Any, dict[str, Any] | None]:
     return s, dict(w) if w else None
 
 
+REFUND_REASONS = ("PAYMENT_REFUNDED", "REFUNDED_CHECK_WAREHOUSE")
+
+
+def _stop_after_refund(s: Any, wh: dict[str, Any] | None, uncertain: int) -> tuple[str, str, int]:
+    """A refunded order whose send did not complete. When a create got no answer the warehouse may
+    hold the order: it is looked up and cancelled before the stock goes back. If the warehouse
+    cannot say, the shipment waits for the seller (who can cancel it) and nothing is restocked."""
+    if uncertain:
+        try:
+            _cancel_at_provider(dict(s) | {"create_uncertain": 1}, wh, resend=False)
+        except (FulfillmentError, providers.ProviderError):
+            return "EXCEPTION", "REFUNDED_CHECK_WAREHOUSE", 1
+    return "CANCELED", "PAYMENT_REFUNDED", 0
+
+
 def submit(shipment_id: str) -> None:
     """Send a QUEUED shipment to its warehouse, once at a time."""
     now = int(time.time())
@@ -750,14 +766,9 @@ def submit(shipment_id: str) -> None:
             blocked = _send_blocked(con, s["checkout_session_id"])
             if not blocked:
                 con.execute("UPDATE fulfillment_shipments SET create_uncertain=1 WHERE id=?", (shipment_id,))
-        if blocked == "payment_refunded" and prior:
-            # An earlier create got no answer, so the warehouse may hold that order: stop it before
-            # the stock goes back. If the warehouse cannot say, the seller checks; nothing returns.
-            try:
-                _cancel_at_provider(s, wh)
-            except (FulfillmentError, providers.ProviderError) as exc:
-                raise FulfillmentError(409, "refunded_check_warehouse", "") from exc
-            uncertain = 0
+        if blocked == "payment_refunded":
+            state, reason, uncertain = _stop_after_refund(s, wh, prior)
+            raise FulfillmentError(409, reason.lower(), "")
         if blocked:  # a refund, a dispute or a kept reversal that committed after the claim
             raise FulfillmentError(409, blocked, "")
         uncertain = 1
@@ -781,10 +792,21 @@ def submit(shipment_id: str) -> None:
         # A dispute holds the order for the seller; a refund whose earlier send is unknown is theirs to check.
         state = {"payment_disputed": "ON_HOLD", "refunded_check_warehouse": "EXCEPTION"}.get(exc.code, "QUEUED")
         reason = exc.code.upper()
+    if state != "SUBMITTED" and reason not in REFUND_REASONS:
+        # A refund that committed while the create failed: the order is not left reserved and unsent.
+        with _db_lock, _conn() as con:
+            refunded = _send_blocked(con, s["checkout_session_id"]) == "payment_refunded"
+        if refunded:
+            state, reason, uncertain = _stop_after_refund(s, wh, uncertain)
     if stopped or reason == "PAYMENT_REFUNDED":
         state, reason = "CANCELED", "PAYMENT_REFUNDED"
     late = None
     with _db_lock, _conn() as con:
+        if state not in ("SUBMITTED", "CANCELED") and reason not in REFUND_REASONS \
+                and _send_blocked(con, s["checkout_session_id"]) == "payment_refunded":
+            # Refunded after the check above. No warehouse call inside this transaction: an order
+            # that may be with the warehouse is the seller's to check, any other one stops here.
+            state, reason = ("EXCEPTION", "REFUNDED_CHECK_WAREHOUSE") if uncertain else ("CANCELED", "PAYMENT_REFUNDED")
         # Only the latest claim may write: a cancel or a retry since ours owns the row now.
         # The order id first and whatever the state: a webhook may have moved it while we waited.
         mine = con.execute(
@@ -1334,23 +1356,35 @@ def _owned_shipment(con: Any, shipment_id: str, store_id: str, tenant_id: str) -
     return r
 
 
-def _reconcile(s: Any, wh: dict[str, Any] | None) -> str:
-    """The create got no answer. Only a provider that can look our reference up may say "no order"."""
-    unsure = FulfillmentError(409, "create_uncertain", "The warehouse may already have this order. "
-                              "Send it again first, so the warehouse confirms its number.")
-    find = getattr(_adapter(wh), "find_order", None) if wh else None
-    if find is None:
-        raise unsure
+def _reconcile(s: Any, wh: dict[str, Any] | None, *, resend: bool = True) -> str:
+    """The create got no answer: the warehouse's number for our reference, or "" when it has none.
+
+    Only a provider that can look the reference up may say "no order". One that cannot (Quiqup,
+    Custom3PL) keys its create on our reference, so on the seller's own cancel or retry
+    (``resend``) the same create is sent again: it answers with the order the warehouse already
+    has, or places it, and the caller cancels that order."""
+    unsure = FulfillmentError(409, "create_uncertain", "The warehouse did not answer, so it may already have "
+                              "this order. Nothing was changed; try again in a minute.")
+    if wh is None:
+        raise FulfillmentError(409, "warehouse_removed", "Check and cancel the order in the warehouse system.")
+    client = _adapter(wh)
+    find = getattr(client, "find_order", None)
     try:
-        return str(find(s["idempotency_uuid"]))
+        if find is not None:
+            return str(find(s["idempotency_uuid"]))
+        if not resend or not s["encrypted_shipping_pii"]:
+            raise unsure
+        address = open_pii(s["encrypted_shipping_pii"], tenant_id=s["tenant_id"], order_id=s["checkout_session_id"])
+        return str(client.create_order(s["idempotency_uuid"], json.loads(s["items_json"]), address,
+                                       service_level=s["service_level"], duty_regime=s["duty_regime"]))
     except providers.ProviderError as exc:
         raise unsure from exc
 
 
-def _cancel_at_provider(s: Any, wh: dict[str, Any] | None) -> None:
+def _cancel_at_provider(s: Any, wh: dict[str, Any] | None, *, resend: bool = True) -> None:
     external = s["external_order_id"]
     if not external and s["create_uncertain"]:
-        external = _reconcile(s, wh)
+        external = _reconcile(s, wh, resend=resend)
     if not external:
         return
     if wh is None:
@@ -1437,6 +1471,9 @@ def retry_or_reroute(shipment_id: str, store_id: str, tenant_id: str, warehouse_
             _owned_warehouse(con, warehouse_id, store_id, tenant_id)
     with _db_lock, _conn() as con:
         session_id = _owned_shipment(con, shipment_id, store_id, tenant_id)["checkout_session_id"]
+        # The dispute the seller saw when they clicked: only that one is released by this retry.
+        held = con.execute("SELECT version FROM fulfillment_dispute_holds WHERE checkout_session_id=?"
+                           " AND released=0", (session_id,)).fetchone()
     from . import native_checkout  # late: native_checkout imports this module
     if not native_checkout.settle_held(session_id):
         raise FulfillmentError(409, "payment_reversal_pending",
@@ -1444,9 +1481,11 @@ def retry_or_reroute(shipment_id: str, store_id: str, tenant_id: str, warehouse_
     s, wh = _claim(shipment_id, store_id, tenant_id)
     try:
         _reroute(s, wh, store_id, warehouse_id)
-        with _db_lock, _conn() as con:  # the seller's retry is the release of a disputed order
-            con.execute("UPDATE fulfillment_dispute_holds SET released=1, updated_at=?"
-                        " WHERE checkout_session_id=?", (_now(), s["checkout_session_id"]))
+        if held:  # the seller's retry is the release of the dispute they saw; a later one stays held
+            with _db_lock, _conn() as con:
+                con.execute("UPDATE fulfillment_dispute_holds SET released=1, updated_at=?"
+                            " WHERE checkout_session_id=? AND released=0 AND version=?",
+                            (_now(), session_id, held[0]))
     finally:
         _unclaim(shipment_id, s["dispatch_token"])
     submit(shipment_id)

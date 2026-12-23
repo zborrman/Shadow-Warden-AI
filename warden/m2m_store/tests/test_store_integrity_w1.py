@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi import FastAPI
 
@@ -29,7 +30,18 @@ from warden.m2m_store.inventory import _conn, _db_lock, _get_db_path, get_invent
 
 from .test_ai_feeds import API, fresh
 from .test_ai_feeds import client as store_client
-from .test_fulfillment_3pl import _order, _pay, _raw_shipment, _setup, _shipments, shipbob, vault
+from .test_fulfillment_3pl import HOOK as WH_HOOK
+from .test_fulfillment_3pl import (
+    TOKEN,
+    _order,
+    _pay,
+    _raw_shipment,
+    _setup,
+    _shipments,
+    _with_provider,
+    shipbob,
+    vault,
+)
 from .test_native_checkout import HOOK, PP, _buy, _row, _store, psp
 from .test_slack_connect import _as, portal, slack_env
 
@@ -1005,3 +1017,109 @@ def test_a_send_that_failed_once_waits_for_the_seller_not_the_sweep(psp, portal,
     with _db_lock, f3._conn() as con:
         assert not con.execute("SELECT 1 FROM fulfillment_dispatch_due").fetchone()
     assert f3.dispatch_stranded() == 0 and len(_creates(shipbob)) == sent
+
+
+# ── Review fixes, round 6 (#971) ──────────────────────────────────────────────
+
+def _failing_create(monkeypatch, cs, *, refund=True):
+    real = f3._adapter
+
+    def adapter(wh):
+        client = real(wh)
+
+        def create(*a, **kw):
+            if refund:
+                _refund_now(cs)  # the refund commits while the warehouse call fails
+            raise f3.providers.ProviderError("timeout", transient=True)
+
+        client.create_order = create
+        return client
+
+    monkeypatch.setattr(f3, "_adapter", adapter)
+
+
+def test_a_refund_during_a_failed_create_cancels_and_restocks_once(psp, portal, store_client, shipbob, alerts,
+                                                                  monkeypatch):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    _failing_create(monkeypatch, cs)
+    f3.submit(ship_id)  # the warehouse is asked for our reference first: it has none
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("CANCELED", "PAYMENT_REFUNDED")
+    assert row["reservation_open"] == 0 and not row["encrypted_shipping_pii"] and _stock(pid) == before
+
+
+def test_a_refund_just_before_the_final_write_is_still_caught(psp, portal, store_client, shipbob, alerts,
+                                                             monkeypatch):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    _failing_create(monkeypatch, cs)
+    real, calls = f3._send_blocked, []
+
+    def checked(con, session_id):
+        calls.append(session_id)
+        return "" if len(calls) == 2 else real(con, session_id)  # the check after the failure ran first
+
+    monkeypatch.setattr(f3, "_send_blocked", checked)
+    f3.submit(ship_id)
+    assert len(calls) == 3
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("EXCEPTION", "REFUNDED_CHECK_WAREHOUSE")
+    assert row["create_uncertain"] == 1 and _stock(pid) == before - 2  # nothing back until the seller checks
+
+
+def test_a_dispute_during_the_sellers_retry_stays_held(psp, portal, store_client, shipbob, alerts, monkeypatch):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    sent = len(_creates(shipbob))
+    real = f3._reroute
+
+    def dispute_during(s, wh, store_id, warehouse_id):
+        real(s, wh, store_id, warehouse_id)
+        assert _dispute_now(cs) == "review"  # the retry holds the lease
+
+    monkeypatch.setattr(f3, "_reroute", dispute_during)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship_id}/retry-or-reroute", json={})
+    assert r.status_code == 200, r.text
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("ON_HOLD", "PAYMENT_DISPUTED")
+    assert len(_creates(shipbob)) == sent
+
+
+def _quiqup_unanswered(psp, portal, store_client, monkeypatch):
+    answer, seen = {"status": 503}, []
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(answer["status"], json={"id": "26000001", "status": "pending"})
+
+    monkeypatch.setattr(f3.providers, "_TRANSPORT", httpx.MockTransport(handler))
+    sid, pid, wh = _with_provider(psp, portal, store_client, "quiqup", {"access_token": TOKEN,
+                                                                        "webhook_secret": WH_HOOK})
+    before = _stock(pid)
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    row = _raw_shipment()
+    assert row["state"] == "QUEUED" and row["create_uncertain"] == 1  # Quiqup cannot be asked for it
+    answer["status"] = 200
+    return sid, pid, before, order["checkout_session_id"], row["id"], seen
+
+
+def test_a_refunded_order_on_a_warehouse_without_lookup_can_be_cancelled(psp, portal, store_client, alerts,
+                                                                        monkeypatch):
+    sid, pid, before, cs, ship_id, seen = _quiqup_unanswered(psp, portal, store_client, monkeypatch)
+    with _db_lock, nc._conn() as con:
+        con.execute("UPDATE checkout_sessions SET state='REFUNDED' WHERE id=?", (cs,))
+        assert f3.payment_reversed(con, cs, refunded=True) == "review"  # the warehouse may have it
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship_id}/cancel")
+    assert r.status_code == 200, r.text  # sent again under the same reference, then cancelled
+    assert any(q.method == "PATCH" and q.url.path.endswith("/orders/26000001") for q in seen)
+    assert _raw_shipment()["state"] == "CANCELED" and _stock(pid) == before
+
+
+def test_a_disputed_order_on_a_warehouse_without_lookup_can_be_sent_again(psp, portal, store_client, alerts,
+                                                                         monkeypatch):
+    sid, pid, before, cs, ship_id, seen = _quiqup_unanswered(psp, portal, store_client, monkeypatch)
+    assert _dispute_now(cs) == "review"
+    f3.submit(ship_id)
+    assert _raw_shipment()["state"] == "ON_HOLD"
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship_id}/retry-or-reroute", json={})
+    assert r.status_code == 200, r.text
+    assert _raw_shipment()["state"] == "SUBMITTED"
