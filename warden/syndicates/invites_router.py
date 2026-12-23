@@ -77,15 +77,15 @@ _PORTAL_URL    = settings.portal_url
 
 
 def _sign_invite(payload: dict) -> str:
-    from jose import jwt
+    import jwt
     return jwt.encode(payload, _JWT_SECRET, algorithm=_JWT_ALGORITHM)
 
 
 def _verify_invite(token: str) -> dict:
-    from jose import JWTError, jwt
+    import jwt
     try:
         return jwt.decode(token, _JWT_SECRET, algorithms=[_JWT_ALGORITHM])
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         raise HTTPException(status_code=401, detail=f"Invalid or expired invite token: {exc}") from exc
 
 
