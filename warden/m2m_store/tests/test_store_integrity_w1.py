@@ -1711,3 +1711,53 @@ def test_an_expired_unmatched_reversal_is_logged(fresh, caplog):
         nc._expire_pending(con, int(time.time()))
         assert con.execute("SELECT COUNT(*) FROM checkout_pending_reversals").fetchone()[0] == 0
     assert any("matched no order and expired" in m for m in caplog.messages)
+
+
+def test_a_refund_during_a_reroute_cancel_closes_the_shipment(psp, portal, store_client, shipbob, alerts,
+                                                               monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    order = _order(store_client, pid)
+    _pay(store_client, order)              # SUBMITTED
+    _apply("EXCEPTION")                    # a fault at the warehouse: the seller sends it again
+    cs = order["checkout_session_id"]
+    real = f3._cancel_recording
+
+    def refund_during(s, wh):
+        real(s, wh)
+        _refund_now(cs)  # commits while the reroute holds the claim
+
+    monkeypatch.setattr(f3, "_cancel_recording", refund_during)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{_raw_shipment()['id']}/retry-or-reroute", json={})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "payment_refunded", r.text
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("CANCELED", "PAYMENT_REFUNDED")
+    assert _stock(pid) == before
+
+
+def test_a_second_dispute_holds_the_order_again(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    shipbob.state["status"] = 503  # stays QUEUED: not with the warehouse
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    cs = order["checkout_session_id"]
+    with _db_lock, nc._conn() as con:
+        con.execute("INSERT OR REPLACE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id,"
+                    " provider, payment_ref, updated_at) VALUES(?,?,?,?,?,?)",
+                    (cs, sid, "tenant-a", "stripe", "pi_dd", "x"))
+
+    def dispute(event_id):
+        return _stripe(store_client, "charge.dispute.created", {"id": "dp_" + event_id, "payment_intent": "pi_dd",
+                                                                "amount": order["total_minor"], "currency": "usd"},
+                       event_id)
+
+    assert dispute("evt_d1").json()["applied"] is True
+    with _db_lock, nc._conn() as con:
+        v1 = con.execute("SELECT version FROM fulfillment_dispute_holds WHERE checkout_session_id=?",
+                         (cs,)).fetchone()[0]
+        con.execute("UPDATE fulfillment_dispute_holds SET released=1 WHERE checkout_session_id=?", (cs,))
+    assert dispute("evt_d2").status_code == 200
+    with _db_lock, nc._conn() as con:
+        hold = con.execute("SELECT version, released FROM fulfillment_dispute_holds WHERE checkout_session_id=?",
+                           (cs,)).fetchone()
+    assert hold[0] == v1 + 1 and hold[1] == 0

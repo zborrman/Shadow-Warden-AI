@@ -945,7 +945,9 @@ def _reverse(con: Any, r: Any, provider: str, state: str, amount: int, now: str)
             note = {"canceled": "refunded_restocked",
                     "canceled_unrecorded": "refunded_check_stock"}.get(outcome, "refunded_check_return")
     elif state == "DISPUTED":
-        if con.execute("UPDATE checkout_sessions SET state='DISPUTED' WHERE id=? AND state='PAID'",
+        # A second dispute on a disputed payment (Stripe allows several) holds the order again: the
+        # hold's version moves, so a retry that read the earlier one does not release this one.
+        if con.execute("UPDATE checkout_sessions SET state='DISPUTED' WHERE id=? AND state IN ('PAID','DISPUTED')",
                        (r["id"],)).rowcount:
             outcome = fulfillment_3pl.payment_reversed(con, r["id"], refunded=False)
             note = "disputed_on_hold" if outcome == "on_hold" else "disputed_check_shipment"

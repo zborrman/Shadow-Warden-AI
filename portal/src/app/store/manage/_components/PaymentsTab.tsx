@@ -28,7 +28,7 @@ interface PaymentConfig {
 // What a refund or a dispute did to the order (native_checkout._apply_reversal).
 const AFTERCARE: Record<string, string> = {
   refunded_restocked: 'refunded, shipment stopped, stock returned',
-  refunded_check_return: 'refunded after it was sent, check for a return',
+  refunded_check_return: 'refunded, check how it was fulfilled and whether a return is needed',
   refunded_check_stock: 'refunded, shipment stopped, stock not returned (paid before stock tracking), check the count',
   disputed_on_hold: 'disputed, shipment on hold',
   disputed_check_shipment: 'disputed, check the shipment',

@@ -1615,6 +1615,28 @@ def retry_or_reroute(shipment_id: str, store_id: str, tenant_id: str, warehouse_
     return _shipment_view(r)
 
 
+def _finish_refunded_cancel(con: Any, s: Any) -> bool:
+    """After the warehouse took a cancel, a refund that committed meanwhile closes the shipment.
+
+    The refund could not stop the claimed row itself, so this does: unless the parcel has left, the
+    shipment is CANCELED, the recorded units come back once and the refund note says so. Returns
+    whether the order was refunded (the caller then refuses to send it again).
+    """
+    if not con.execute("SELECT 1 FROM checkout_sessions WHERE id=? AND state='REFUNDED'",
+                       (s["checkout_session_id"],)).fetchone():
+        return False
+    row = con.execute("SELECT * FROM fulfillment_shipments WHERE id=?", (s["id"],)).fetchone()
+    if not _left(row) and row["state"] != "CANCELED":
+        con.execute("UPDATE fulfillment_shipments SET state='CANCELED', hold_or_exception_reason='PAYMENT_REFUNDED',"
+                    " terminal_at=COALESCE(terminal_at, ?), updated_at=?, encrypted_shipping_pii=NULL,"
+                    " pii_scrubbed_at=? WHERE id=?", (_now(), _now(), _now(), s["id"]))
+        _close_reservation(con, row, shipped=False)
+        restore_order_stock(con, s["checkout_session_id"], "payment_refunded")
+    if not _left(row):
+        _note_refund_restock(con, s["checkout_session_id"])
+    return True
+
+
 def _reroute(s: Any, wh: dict[str, Any] | None, store_id: str, warehouse_id: str) -> None:
     with _db_lock, _conn() as con:
         _refused_if_refunded(con, s["checkout_session_id"])
@@ -1629,9 +1651,15 @@ def _reroute(s: Any, wh: dict[str, Any] | None, store_id: str, warehouse_id: str
     # Never two live orders for one payment. A number learned on the way, and what the warehouse
     # reported for it meanwhile, go on the row first: a shipped one refuses the requeue below.
     _cancel_recording(s, wh)
+    refunded_meanwhile = False
     with _db_lock, _conn() as con:
         _still_mine(con, s)
-        _refused_if_refunded(con, s["checkout_session_id"])  # a refund during the provider call
+        refunded_meanwhile = _finish_refunded_cancel(con, s)  # a refund during the provider call
+    if refunded_meanwhile:
+        with _db_lock, _conn() as con:
+            _refused_if_refunded(con, s["checkout_session_id"])
+    with _db_lock, _conn() as con:
+        _still_mine(con, s)
         # The old warehouse may have reported a cancel (and the units gone back on sale) or a
         # shipment while we called it: requeueing then would ship units the store sells again.
         now_row = con.execute("SELECT state, shipped_at FROM fulfillment_shipments WHERE id=?",
