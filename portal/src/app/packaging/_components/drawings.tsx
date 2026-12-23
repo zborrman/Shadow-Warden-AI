@@ -77,8 +77,8 @@ export function PalletView({ layer, alternate, layers, box, pallet, label }: {
   const tall = layers > 60
   const max = tall ? 0 : Math.min(400, Math.floor(2000 / Math.max(1, layers)))
   const first = depthOrder(forDrawing(layer, max))
-  const second = alternate ? depthOrder(forDrawing(alternate, max)) : first
   const rows = tall ? 1 : layers, rowH = tall ? layers * box.h : box.h
+  const second = alternate && rows > 1 ? depthOrder(forDrawing(alternate, max)) : first
   const H = pallet.h + layers * box.h, pad = 30
   const wood: [string, string, string] = [WOOD, WOOD, '#84673f']
   const deck = pallet.h * 0.2, foot = pallet.h - deck, bw = pallet.w * 0.12
