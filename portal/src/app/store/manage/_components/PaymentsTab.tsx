@@ -4,7 +4,7 @@
 // The seller connects their own Stripe or PayPlus account; the money goes to them and they are the
 // merchant of record. Keys are sent once over the portal session and never come back.
 import { useEffect, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { Copy } from 'lucide-react'
 import { Button } from '@/components/ui'
@@ -79,10 +79,14 @@ export function PaymentsTab({ store }: { store: Store }) {
     queryFn: () => api.get<{ orders: PaidOrder[] }>(`${base}/paid-orders`).then(r => r.data.orders),
   })
   // Wholly refunded orders, with or without a shipment: which ones to check for a return.
-  const refunded = useQuery({
+  const refundedPages = useInfiniteQuery({
     queryKey: ['m2m-refunded-orders', store.id],
-    queryFn: () => api.get<{ orders: PaidOrder[] }>(`${base}/refunded-orders`).then(r => r.data.orders),
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.get<{ orders: PaidOrder[]; next_offset: number | null }>(
+      `${base}/refunded-orders`, { params: { offset: pageParam } }).then(r => r.data),
+    getNextPageParam: last => last.next_offset ?? undefined,
   })
+  const refunded = { ...refundedPages, data: refundedPages.data?.pages.flatMap(p => p.orders) }
 
   const [mode, setMode] = useState<Mode>('QUOTE_ONLY')
   const [provider, setProvider] = useState<Provider>('stripe')
@@ -273,6 +277,12 @@ export function PaymentsTab({ store }: { store: Store }) {
                 ))}
               </tbody>
             </table>
+            {refundedPages.hasNextPage && (
+              <Button type="button" variant="outline" className="mt-2" disabled={refundedPages.isFetchingNextPage}
+                      onClick={() => refundedPages.fetchNextPage()}>
+                Show more refunded orders
+              </Button>
+            )}
           </div>
         )}
       </section>

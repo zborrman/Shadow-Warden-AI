@@ -79,6 +79,7 @@ from warden.workers.clearing_outbox_relay import (
     purge_clearing_outbox,
     relay_clearing_outbox,
 )
+from warden.workers.checkout_reversal_recon import reconcile_held_reversals
 from warden.workers.connected_sites_sync import sync_scheduled_connected_sites
 from warden.workers.content_filter import moderate_post
 from warden.workers.cve_scanner import scan_cves
@@ -249,6 +250,8 @@ class WorkerSettings:
         nightly_aml_scan,
         # Connected client feeds on the owner's schedule (Catalog Pro PR-D)
         sync_scheduled_connected_sites,
+        # Store refunds/disputes kept while their payment's release failed (W1)
+        reconcile_held_reversals,
     )]
 
     cron_jobs = [
@@ -364,6 +367,14 @@ class WorkerSettings:
 
         # ── Connected client feeds on the owner's schedule — every 15 min (PR-D) ─
         cron(sync_scheduled_connected_sites, minute={7, 22, 37, 52}, timeout=300),
+
+        # ── Store refunds kept after a failed release — every 5 min (W1) ─────
+        # A paid order with a kept refund is not sent; this applies the refund or lets it go.
+        cron(
+            reconcile_held_reversals,
+            minute={3, 8, 13, 18, 23, 28, 33, 38, 43, 48, 53, 58},
+            timeout=120,
+        ),
     ]
 
     on_startup  = startup

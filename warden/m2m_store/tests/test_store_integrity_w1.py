@@ -545,7 +545,9 @@ def test_refunded_orders_lists_every_refund_and_paid_orders_does_not(portal, sto
     back = _buy(store_client, pid, qty=1).json()
     _paid(store_client, back, "pi_gone")
     assert _refund(store_client, "pi_gone", back["total_minor"]).json()["applied"] is True
-    refunded = portal.get(f"/portal/stores/{sid}/refunded-orders", headers=_as()).json()["orders"]
+    page = portal.get(f"/portal/stores/{sid}/refunded-orders", headers=_as()).json()
+    assert page["next_offset"] is None
+    refunded = page["orders"]
     assert [(o["checkout_session_id"], o["state"]) for o in refunded] == [(back["checkout_session_id"], "REFUNDED")]
     assert refunded[0]["aftercare"] and refunded[0]["refunded_minor"] == back["total_minor"]
     paid = portal.get(f"/portal/stores/{sid}/paid-orders", headers=_as()).json()["orders"]
@@ -817,3 +819,47 @@ def test_a_plain_duplicate_payment_event_sends_nothing_again(psp, portal, store_
     shipbob.state["status"] = 201
     assert _pay_pi(store_client, order, "pi_dup", event_id="evt_pay_dup")["applied"] is False
     assert len(_creates(shipbob)) == attempts and _raw_shipment()["state"] == "QUEUED"
+
+
+# ── Review fixes, round 4 (#971) ──────────────────────────────────────────────
+
+def test_the_scheduled_pass_applies_a_kept_refund_without_a_replay(psp, portal, store_client, shipbob, alerts,
+                                                                  monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    order = _order(store_client, pid)
+    cs = order["checkout_session_id"]
+    assert _refund(store_client, "pi_sched", 100, whole=False, event_id="evt_sched").json()["held"] is True
+    real = nc._apply_reversal
+    monkeypatch.setattr(nc, "_apply_reversal", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("down")))
+    _pay_pi(store_client, order, "pi_sched", event_id="evt_pay_sched")
+    assert nc.reconcile_held() == {"held": 1, "settled": 0, "sent": 0}  # still failing: still held
+    assert _raw_shipment()["state"] == "QUEUED" and not _creates(shipbob)
+    monkeypatch.setattr(nc, "_apply_reversal", real)
+    assert nc.reconcile_held() == {"held": 1, "settled": 1, "sent": 1}
+    assert _aftercare(cs) == "partially_refunded_check_return" and _pending() == 0
+    assert _raw_shipment()["state"] == "SUBMITTED" and _creates(shipbob)
+    assert nc.reconcile_held() == {"held": 0, "settled": 0, "sent": 0}
+
+
+def test_the_reconciliation_cron_is_registered():
+    src = (Path(__file__).resolve().parents[2] / "workers" / "settings.py").read_text(encoding="utf-8")
+    assert "cron(\n            reconcile_held_reversals," in src.split("cron_jobs", 1)[1]
+    assert "        reconcile_held_reversals," in src
+
+
+def test_refunded_orders_are_paged(portal, store_client, psp):
+    sid, pid = _store(portal, store_client)
+    with _db_lock, nc._conn() as con:
+        for n in range(nc.REFUNDED_PAGE * 2 + 1):
+            con.execute("INSERT INTO checkout_sessions(id, store_id, tenant_id, provider, status_token_sha256, state,"
+                        " currency, subtotal_minor, shipping_minor, total_minor, line_items_json, expires_at,"
+                        " paid_at, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (f"cs-ref-{n:03d}", sid, "tenant-a", "stripe", "x", "REFUNDED", "USD", 100, 0, 100,
+                         "[]", 1, f"2026-12-01T00:00:{n % 60:02d}", "2026-12-01"))
+    seen, offset = [], 0
+    while offset is not None:
+        page = portal.get(f"/portal/stores/{sid}/refunded-orders", params={"offset": offset}, headers=_as()).json()
+        assert len(page["orders"]) <= nc.REFUNDED_PAGE
+        seen += [o["checkout_session_id"] for o in page["orders"]]
+        offset = page["next_offset"]
+    assert len(seen) == len(set(seen)) == nc.REFUNDED_PAGE * 2 + 1

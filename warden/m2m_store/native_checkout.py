@@ -565,20 +565,28 @@ def paid_orders(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
     return [_session_view(r) | {"aftercare": r["aftercare_note"] or ""} for r in rows]
 
 
-def refunded_orders(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
+REFUNDED_PAGE = 50
+
+
+def refunded_orders(store_id: str, tenant_id: str, offset: int = 0) -> dict[str, Any]:
     """Every wholly refunded order with what the refund did, with or without a shipment record.
 
-    ``paid_orders`` leaves them out; here the seller sees which ones to check for a return.
+    ``paid_orders`` leaves them out; here the seller sees which ones to check for a return. Paged:
+    ``next_offset`` is the offset of the next page, or None after the last one.
     """
     sf.get_store(store_id, tenant_id)
+    offset = max(0, int(offset))
     with _db_lock, _conn() as con:
         rows = con.execute(
             "SELECT s.*, a.note AS aftercare_note, a.refunded_minor AS refunded_minor FROM checkout_sessions s"
             " LEFT JOIN checkout_aftercare a ON a.checkout_session_id=s.id WHERE s.store_id=? AND s.tenant_id=?"
-            " AND s.state='REFUNDED' ORDER BY a.updated_at DESC, s.paid_at DESC LIMIT 100",
-            (store_id, tenant_id)).fetchall()
-    return [_session_view(r) | {"aftercare": r["aftercare_note"] or "", "refunded_minor": r["refunded_minor"] or 0}
-            for r in rows]
+            " AND s.state='REFUNDED' ORDER BY a.updated_at DESC, s.paid_at DESC, s.id LIMIT ? OFFSET ?",
+            (store_id, tenant_id, REFUNDED_PAGE + 1, offset)).fetchall()
+    more = len(rows) > REFUNDED_PAGE
+    return {"orders": [_session_view(r) | {"aftercare": r["aftercare_note"] or "",
+                                           "refunded_minor": r["refunded_minor"] or 0}
+                       for r in rows[:REFUNDED_PAGE]],
+            "next_offset": offset + REFUNDED_PAGE if more else None}
 
 
 def _session_view(r: Any) -> dict[str, Any]:
@@ -1040,12 +1048,43 @@ def _retry_release(store: Any, provider: str, session_id: str) -> None:
         return
     if bound and _bound_reversals(session_id):
         return
+    if bound:
+        _dispatch_if_never_sent(store["id"], session_id)
+
+
+def _dispatch_if_never_sent(store_id: str, session_id: str) -> bool:
+    """Send the order's shipment that a kept reversal held back, if it was never sent at all."""
     with _db_lock, _conn() as con:
         ship = con.execute("SELECT id FROM fulfillment_shipments WHERE checkout_session_id=? AND store_id=?"
                            " AND state='QUEUED' AND external_order_id='' AND create_uncertain=0",
-                           (session_id, store["id"])).fetchone()
-    if bound and ship:
+                           (session_id, store_id)).fetchone()
+    if ship:
         fulfillment_3pl.dispatch_later(ship[0])
+    return bool(ship)
+
+
+RECONCILE_BATCH = 100
+
+
+def reconcile_held(limit: int = RECONCILE_BATCH) -> dict[str, int]:
+    """The scheduled pass (``warden/workers/checkout_reversal_recon.py``) over paid orders whose
+    early refund or dispute is still kept because applying it failed: apply it, then send the order
+    if nothing is kept any more. A failure leaves the order held for the next pass, never sent."""
+    with _db_lock, _conn() as con:
+        sessions = [r[0] for r in con.execute(
+            "SELECT DISTINCT p.checkout_session_id FROM checkout_pending_reversals p"
+            " JOIN checkout_sessions s ON s.id=p.checkout_session_id"
+            " WHERE s.state IN ('PAID','DISPUTED','REFUNDED') ORDER BY p.received_at LIMIT ?",
+            (max(1, int(limit)),)).fetchall()]
+    counts = {"held": len(sessions), "settled": 0, "sent": 0}
+    for session_id in sessions:
+        if settle_held(session_id):
+            counts["settled"] += 1
+            with _db_lock, _conn() as con:
+                store_id = con.execute("SELECT store_id FROM checkout_sessions WHERE id=?",
+                                       (session_id,)).fetchone()[0]
+            counts["sent"] += int(_dispatch_if_never_sent(store_id, session_id))
+    return counts
 
 
 def _bound_reversals(session_id: str) -> int:
