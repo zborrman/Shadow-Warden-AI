@@ -1396,3 +1396,21 @@ def test_a_refused_payplus_charge_is_not_reported_as_unread(portal, store_client
     with caplog.at_level("WARNING", logger=nc.log.name):
         assert _payplus_hook(store_client, order, code="003").json()["applied"] is False
     assert ("payplus", "unread") not in seen and not caplog.messages
+
+
+def test_a_refund_after_the_warehouse_cancelled_restocks_nothing_more(psp, portal, store_client, shipbob,
+                                                                      alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    cs = order["checkout_session_id"]
+    _apply("CANCELED")  # the warehouse's own webhook: back on sale, once
+    assert _stock(pid) == before
+    with _db_lock, nc._conn() as con:
+        con.execute("INSERT OR REPLACE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id,"
+                    " provider, payment_ref, updated_at) VALUES(?,?,?,?,?,?)",
+                    (cs, sid, "tenant-a", "stripe", "pi_wh_cancel", "x"))
+    r = _refund(store_client, "pi_wh_cancel", order["total_minor"])
+    assert r.status_code == 200 and _row(cs)["state"] == "REFUNDED", r.text
+    assert _stock(pid) == before  # the warehouse cancel already holds the one restock
