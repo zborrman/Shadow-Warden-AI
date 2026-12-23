@@ -756,7 +756,6 @@ def submit(shipment_id: str) -> None:
     state, reason, external = "QUEUED", "", ""
     uncertain = prior = s["create_uncertain"]
     stopped = False  # the buyer was refunded during the send and the warehouse took the cancel
-    withdrawn = ""  # a disputed order the warehouse took back: its number and reference leave the row
     try:
         if wh is None or not s["encrypted_shipping_pii"]:
             raise providers.ProviderError("address_unavailable" if wh else "warehouse_removed")
@@ -778,26 +777,13 @@ def submit(shipment_id: str) -> None:
             service_level=s["service_level"], duty_regime=s["duty_regime"])
         state, uncertain = "SUBMITTED", 0
         with _db_lock, _conn() as con:
-            after = _send_blocked(con, s["checkout_session_id"])
-        if after in ("payment_refunded", "payment_disputed"):
-            # Refunded or disputed between the check above and the warehouse's answer (the two cannot
-            # be one transaction): take the order back. It stays SUBMITTED, flagged, if that fails.
+            refunded = _send_blocked(con, s["checkout_session_id"]) == "payment_refunded"
+        if refunded:  # refunded while the warehouse was being called: take the order back
             try:
-                if after == "payment_disputed":
-                    # The live order's number goes on the row before the cancel, with its reference
-                    # kept: a crash, or a failed cancel, leaves an order that a cancel, a retry or the
-                    # warehouse's events still find. Its cancel event during the call waits
-                    # (``_deferred_for_dispute``) so it cannot close the hold.
-                    with _db_lock, _conn() as con:
-                        con.execute("UPDATE fulfillment_shipments SET external_order_id=? WHERE id=?"
-                                    " AND dispatch_token=?", (external, shipment_id, token))
                 client.cancel(external, address)
-                if after == "payment_refunded":
-                    stopped = True
-                else:  # held for the seller, as if the dispute had come first; a retry sends it anew
-                    state, reason, withdrawn, external = "ON_HOLD", "PAYMENT_DISPUTED", external, ""
-            except providers.ProviderError as exc:
-                log.warning("3pl cancel after a reversal failed: %s", exc.code)
+                stopped = True
+            except providers.ProviderError as exc:  # it stays SUBMITTED; the seller sees the refund flag
+                log.warning("3pl cancel after a refund failed: %s", exc.code)
     except providers.ProviderError as exc:
         # A later refusal says nothing about an earlier attempt that got no answer.
         uncertain = 1 if exc.transient or exc.code in ("response_too_large", "provider_redirect") else prior
@@ -837,10 +823,15 @@ def submit(shipment_id: str) -> None:
                     " pii_scrubbed_at=? WHERE id=? AND state='QUEUED'",
                     (reason, _now(), _now(), _now(), shipment_id)).rowcount:
                 _close_reservation(con, s, shipped=False)
-                outcome = restore_order_stock(con, s["checkout_session_id"], "payment_refunded")
+                restore_order_stock(con, s["checkout_session_id"], "payment_refunded")
+            # Whoever closed it, this send or the warehouse's own cancel event meanwhile: once the
+            # units are back the note says so, or says to count them when nothing was recorded.
+            restored = con.execute("SELECT reason FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
+                                   (s["checkout_session_id"],)).fetchone()
+            if restored:
                 con.execute("UPDATE checkout_aftercare SET note=?, updated_at=? WHERE checkout_session_id=?"
                             " AND note='refunded_check_return'",
-                            ("refunded_check_stock" if outcome == "unrecorded" else "refunded_restocked",
+                            ("refunded_check_stock" if str(restored[0]).endswith(UNRECORDED) else "refunded_restocked",
                              _now(), s["checkout_session_id"]))
         elif mine:
             current = con.execute(
@@ -848,27 +839,11 @@ def submit(shipment_id: str) -> None:
                 " WHERE id=? AND state='QUEUED'", (state, reason or None, _now(), shipment_id)).rowcount
             if state == "SUBMITTED" and current:
                 _close_reservation(con, s, shipped=True)
-            if withdrawn and current:
-                # Cancel confirmed: the row forgets that order (number and reference), so none of its
-                # events can match the held row, and the events kept for it are dropped.
-                con.execute("UPDATE fulfillment_shipments SET external_order_id='', attempt=?, idempotency_uuid=?"
-                            " WHERE id=?", (s["attempt"] + 1,
-                                            order_uuid(s["store_id"], s["checkout_session_id"], s["attempt"] + 1),
-                                            shipment_id))
-                con.execute("DELETE FROM fulfillment_pending_events WHERE warehouse_id=?"
-                            " AND external_order_id IN (?, ?)",
-                            (s["warehouse_id"], withdrawn, _ref_key(s["idempotency_uuid"])))
             if state == "ON_HOLD" and current:
                 con.execute("UPDATE checkout_aftercare SET note='disputed_on_hold', updated_at=?"
                             " WHERE checkout_session_id=? AND note='disputed_check_shipment'",
                             (_now(), s["checkout_session_id"]))
             if external:
-                # Events kept under our reference while the order had no number here are its events.
-                con.execute("UPDATE OR IGNORE fulfillment_pending_events SET external_order_id=?"
-                            " WHERE warehouse_id=? AND external_order_id=?",
-                            (external, s["warehouse_id"], _ref_key(s["idempotency_uuid"])))
-                con.execute("DELETE FROM fulfillment_pending_events WHERE warehouse_id=? AND external_order_id=?",
-                            (s["warehouse_id"], _ref_key(s["idempotency_uuid"])))
                 _apply_pending(con, shipment_id)
         elif external and con.execute(  # a parcel may exist that the row does not know: tell the seller
                 "UPDATE fulfillment_shipments SET late_external_order_id=? WHERE id=? AND external_order_id<>?",
@@ -1721,8 +1696,6 @@ def handle_webhook(slug: str, warehouse_id: str, raw: bytes, headers: Any) -> di
             if wh["provider"] == "custom_3pl" and not event["ref"] and event["external"]:
                 _hold_event(con, wh, event)
             return {"received": True, "applied": False}
-        if _deferred_for_dispute(con, wh, s, event):
-            return {"received": True, "applied": False}
         applied, moved = _apply_event(con, s, event)
         if not applied:
             return {"received": True, "applied": False}
@@ -1733,32 +1706,10 @@ def handle_webhook(slug: str, warehouse_id: str, raw: bytes, headers: Any) -> di
     return {"received": True, "applied": True}
 
 
-def _deferred_for_dispute(con: Any, wh: dict[str, Any], s: Any, event: dict[str, Any]) -> bool:
-    """A warehouse cancel for an order that ``submit`` is taking back from a dispute, while it does so.
-
-    Applied now it would close the dispute hold (CANCELED, stock back). It is kept instead: if the
-    cancel is confirmed the row forgets that order and the kept event goes with it; if the cancel
-    fails the order stays SUBMITTED and the kept event is applied then (``_apply_pending``)."""
-    if event["state"] != "CANCELED" or s["submit_lock_until"] <= int(time.time()):
-        return False
-    if not con.execute("SELECT 1 FROM fulfillment_dispute_holds WHERE checkout_session_id=? AND released=0",
-                       (s["checkout_session_id"],)).fetchone():
-        return False
-    # Kept under the order's number when anything gives it; an event that names only our reference
-    # is kept under that reference (``_ref_key``), which ``submit`` resolves when it finishes.
-    key = event["external"] or s["external_order_id"] or _ref_key(s["idempotency_uuid"])
-    _hold_event(con, wh, event | {"external": key}, any_row=True)
-    return True
-
-
-def _ref_key(reference: str) -> str:
-    return "ref:" + reference
-
-
-def _hold_event(con: Any, wh: dict[str, Any], event: dict[str, Any], *, any_row: bool = False) -> None:
+def _hold_event(con: Any, wh: dict[str, Any], event: dict[str, Any]) -> None:
     """Keep an event for an order whose number we do not have yet; ``_apply_pending`` uses it."""
-    if not any_row and not con.execute("SELECT 1 FROM fulfillment_shipments WHERE warehouse_id=?"
-                                       " AND external_order_id=''", (wh["id"],)).fetchone():
+    if not con.execute("SELECT 1 FROM fulfillment_shipments WHERE warehouse_id=? AND external_order_id=''",
+                       (wh["id"],)).fetchone():
         return
     kept = {"ref": "", "external": event["external"][:64], "state": event["state"], "at": event["at"],
             "carrier": _plain(event["carrier"]), "number": _plain(event["number"]),
