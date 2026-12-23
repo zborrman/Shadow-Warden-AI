@@ -1447,7 +1447,9 @@ def test_a_refused_payplus_charge_is_not_reported_as_unread(portal, store_client
     from .test_native_checkout import _payplus_hook
     with caplog.at_level("WARNING", logger=nc.log.name):
         assert _payplus_hook(store_client, order, code="003").json()["applied"] is False
-    assert ("payplus", "unread") not in seen and not caplog.messages
+    # Only the checkout logger counts: caplog also holds the test client's own request lines.
+    assert ("payplus", "unread") not in seen
+    assert not [r for r in caplog.records if r.name == nc.log.name and r.levelname == "WARNING"]
 
 
 def test_a_refund_after_the_warehouse_cancelled_restocks_nothing_more(psp, portal, store_client, shipbob,
