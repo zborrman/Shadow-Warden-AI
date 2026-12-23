@@ -136,6 +136,7 @@ register("m2m_store", "native_checkout", """
         checkout_session_id TEXT NOT NULL DEFAULT '',
         event_json          TEXT NOT NULL,
         received_at         INTEGER NOT NULL,
+        attempted_at        INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (provider, provider_event_id)
     );
     CREATE INDEX IF NOT EXISTS idx_checkout_pending_reversals ON checkout_pending_reversals(store_id, provider);
@@ -1070,12 +1071,17 @@ def reconcile_held(limit: int = RECONCILE_BATCH) -> dict[str, int]:
     """The scheduled pass (``warden/workers/checkout_reversal_recon.py``) over paid orders whose
     early refund or dispute is still kept because applying it failed: apply it, then send the order
     if nothing is kept any more. A failure leaves the order held for the next pass, never sent."""
+    now = int(time.time())
     with _db_lock, _conn() as con:
+        # The least recently tried first, and each one marked as tried before it runs: an order whose
+        # release keeps failing moves to the back, so it never keeps later orders from a turn.
         sessions = [r[0] for r in con.execute(
-            "SELECT DISTINCT p.checkout_session_id FROM checkout_pending_reversals p"
+            "SELECT p.checkout_session_id FROM checkout_pending_reversals p"
             " JOIN checkout_sessions s ON s.id=p.checkout_session_id"
-            " WHERE s.state IN ('PAID','DISPUTED','REFUNDED') ORDER BY p.received_at LIMIT ?",
-            (max(1, int(limit)),)).fetchall()]
+            " WHERE s.state IN ('PAID','DISPUTED','REFUNDED') GROUP BY p.checkout_session_id"
+            " ORDER BY MAX(p.attempted_at), MIN(p.received_at) LIMIT ?", (max(1, int(limit)),)).fetchall()]
+        con.executemany("UPDATE checkout_pending_reversals SET attempted_at=? WHERE checkout_session_id=?",
+                        [(now, x) for x in sessions])
     counts = {"held": len(sessions), "settled": 0, "sent": 0}
     for session_id in sessions:
         if settle_held(session_id):

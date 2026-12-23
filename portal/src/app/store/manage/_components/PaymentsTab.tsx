@@ -280,8 +280,13 @@ export function PaymentsTab({ store }: { store: Store }) {
             {refundedPages.hasNextPage && (
               <Button type="button" variant="outline" className="mt-2" disabled={refundedPages.isFetchingNextPage}
                       onClick={() => refundedPages.fetchNextPage()}>
-                Show more refunded orders
+                {refundedPages.isFetchNextPageError ? 'Try loading more refunded orders again' : 'Show more refunded orders'}
               </Button>
+            )}
+            {refundedPages.isFetchNextPageError && (
+              <p role="alert" className="mt-1 text-xs text-red-300">
+                More refunded orders could not be loaded: {errorMessage(refundedPages.error)}
+              </p>
             )}
           </div>
         )}

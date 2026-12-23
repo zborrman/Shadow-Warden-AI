@@ -863,3 +863,145 @@ def test_refunded_orders_are_paged(portal, store_client, psp):
         seen += [o["checkout_session_id"] for o in page["orders"]]
         offset = page["next_offset"]
     assert len(seen) == len(set(seen)) == nc.REFUNDED_PAGE * 2 + 1
+
+
+# ── Review fixes, round 5 (#971) ──────────────────────────────────────────────
+
+def _dispute_now(cs):
+    """What a dispute webhook commits, while a send may hold the shipment's lease."""
+    with _db_lock, nc._conn() as con:
+        con.execute("UPDATE checkout_sessions SET state='DISPUTED' WHERE id=?", (cs,))
+        return f3.payment_reversed(con, cs, refunded=False)
+
+
+def _refund_during_send(monkeypatch, cs, *, lookup=None):
+    real = f3._adapter
+
+    def adapter(wh):
+        _refund_now(cs)  # commits after submit's claim, before the warehouse call
+        client = real(wh)
+        if lookup is not None:
+            client.find_order = lookup
+        return client
+
+    monkeypatch.setattr(f3, "_adapter", adapter)
+
+
+def test_a_refund_never_restocks_while_an_earlier_send_is_unknown(psp, portal, store_client, shipbob, alerts,
+                                                                 monkeypatch):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    assert _raw_shipment()["create_uncertain"] == 1  # the first create got no answer
+    sent = len(_creates(shipbob))
+
+    def no_answer(ref):
+        raise f3.providers.ProviderError("timeout", transient=True)
+
+    _refund_during_send(monkeypatch, cs, lookup=no_answer)
+    f3.submit(ship_id)
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("EXCEPTION", "REFUNDED_CHECK_WAREHOUSE")
+    assert row["create_uncertain"] == 1 and row["encrypted_shipping_pii"]  # the seller still has the address
+    assert len(_creates(shipbob)) == sent and _stock(pid) == before - 2
+    with _db_lock, nc._conn() as con:
+        assert not con.execute("SELECT 1 FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
+                               (cs,)).fetchone()
+
+
+def test_a_refund_stops_an_earlier_send_the_warehouse_kept_before_restocking(psp, portal, store_client, shipbob,
+                                                                            alerts, monkeypatch):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    ref = _raw_shipment()["idempotency_uuid"]
+    shipbob.state["existing"] = [{"reference_id": ref, "id": 777}]  # the first create did land
+    sent = len(_creates(shipbob))
+    _refund_during_send(monkeypatch, cs)
+    f3.submit(ship_id)
+    assert any(c.method == "POST" and c.url.path.endswith("/order/777:cancel") for c in shipbob.calls)
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("CANCELED", "PAYMENT_REFUNDED")
+    assert len(_creates(shipbob)) == sent and _stock(pid) == before
+
+
+def test_a_dispute_after_the_claim_holds_the_order_until_the_seller_sends_it(psp, portal, store_client, shipbob,
+                                                                            alerts, monkeypatch):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    with _db_lock, nc._conn() as con:
+        con.execute("INSERT OR REPLACE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id,"
+                    " provider, payment_ref, note, updated_at) VALUES(?,?,?,?,?,?,?)",
+                    (cs, sid, "tenant-a", "stripe", "pi_dsp", "disputed_check_shipment", "x"))
+    sent = len(_creates(shipbob))
+    real = f3._adapter
+    outcome = []
+
+    def adapter(wh):
+        outcome.append(_dispute_now(cs))  # the dispute meets the send's lease
+        return real(wh)
+
+    monkeypatch.setattr(f3, "_adapter", adapter)
+    f3.submit(ship_id)
+    assert outcome == ["review"]
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("ON_HOLD", "PAYMENT_DISPUTED")
+    assert len(_creates(shipbob)) == sent and _aftercare(cs) == "disputed_on_hold"
+    monkeypatch.setattr(f3, "_adapter", real)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship_id}/retry-or-reroute", json={})
+    assert r.status_code == 200, r.text  # the seller's retry is the release
+    assert _raw_shipment()["state"] == "SUBMITTED" and len(_creates(shipbob)) > sent
+
+
+def test_a_disputed_order_left_queued_is_not_sent_again_without_a_release(psp, portal, store_client, shipbob,
+                                                                         alerts):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    assert _dispute_now(cs) == "review"  # an unanswered create: the row stays QUEUED
+    sent = len(_creates(shipbob))
+    f3.submit(ship_id)  # a later send, from the sweep or anything else
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("ON_HOLD", "PAYMENT_DISPUTED")
+    assert len(_creates(shipbob)) == sent
+
+
+def test_a_release_that_keeps_failing_does_not_starve_later_orders(portal, store_client, psp, monkeypatch):
+    sid, pid = _store(portal, store_client)
+    with _db_lock, nc._conn() as con:
+        for n in range(3):
+            cs = f"cs-held-{n}"
+            con.execute("INSERT INTO checkout_sessions(id, store_id, tenant_id, provider, status_token_sha256, state,"
+                        " currency, subtotal_minor, shipping_minor, total_minor, line_items_json, expires_at,"
+                        " paid_at, created_at) VALUES(?,?,?,?,?,'PAID','USD',100,0,100,'[]',1,?,?)",
+                        (cs, sid, "tenant-a", "stripe", "x", "2026-12-01", "2026-12-01"))
+            con.execute("INSERT INTO checkout_pending_reversals(provider, provider_event_id, store_id, tenant_id,"
+                        " payment_ref, checkout_session_id, event_json, received_at) VALUES(?,?,?,?,?,?,?,?)",
+                        ("stripe", f"evt-held-{n}", sid, "tenant-a", f"pi-held-{n}", cs, "{}", 1000 + n))
+    tried: list[str] = []
+    monkeypatch.setattr(nc, "settle_held", lambda session_id: tried.append(session_id) or False)
+    for _ in range(3):
+        assert nc.reconcile_held(limit=1)["held"] == 1  # every order keeps failing
+        with _db_lock, nc._conn() as con:  # the next pass is a later second
+            con.execute("UPDATE checkout_pending_reversals SET attempted_at=attempted_at-10"
+                        " WHERE attempted_at>0")
+    assert sorted(tried) == ["cs-held-0", "cs-held-1", "cs-held-2"]
+
+
+def test_a_paid_order_whose_send_never_started_is_sent_by_the_sweep(psp, portal, store_client, shipbob, alerts,
+                                                                   monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    monkeypatch.setattr(f3, "_run", lambda fn: None)  # the process stops before the queued send runs
+    _pay(store_client, _order(store_client, pid))
+    ship_id = _raw_shipment()["id"]
+    assert _raw_shipment()["state"] == "QUEUED" and not _creates(shipbob)
+    assert f3.dispatch_stranded() == 0  # just queued: left to that send for a while
+    with _db_lock, f3._conn() as con:
+        con.execute("UPDATE fulfillment_dispatch_due SET due_at=due_at-?", (f3.DISPATCH_GRACE_S + 5,))
+    assert f3.dispatch_stranded() == 1
+    assert _raw_shipment()["state"] == "SUBMITTED" and len(_creates(shipbob)) == 1
+    assert f3.dispatch_stranded() == 0
+    with _db_lock, f3._conn() as con:
+        assert not con.execute("SELECT 1 FROM fulfillment_dispatch_due WHERE shipment_id=?",
+                               (ship_id,)).fetchone()
+
+
+def test_a_send_that_failed_once_waits_for_the_seller_not_the_sweep(psp, portal, store_client, shipbob, alerts):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)  # claimed once, then a 503
+    sent = len(_creates(shipbob))
+    with _db_lock, f3._conn() as con:
+        assert not con.execute("SELECT 1 FROM fulfillment_dispatch_due").fetchone()
+    assert f3.dispatch_stranded() == 0 and len(_creates(shipbob)) == sent
