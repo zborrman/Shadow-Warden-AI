@@ -391,10 +391,15 @@ def test_a_plain_cancel_of_a_paid_order_keeps_the_units_off_sale(psp, portal, st
     assert _stock(pid) == before - 2
     with _db_lock, f3._conn() as con:
         assert con.execute("SELECT COUNT(*) FROM fulfillment_stock_restorations").fetchone()[0] == 0
-        # a refund afterwards puts them back, once
-        assert f3.payment_reversed(con, order["checkout_session_id"], refunded=True) == "canceled"
-        assert f3.payment_reversed(con, order["checkout_session_id"], refunded=True) == "canceled"
-    assert _stock(pid) == before
+        con.execute("INSERT OR REPLACE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id,"
+                    " provider, payment_ref, updated_at) VALUES(?,?,?,?,?,?)",
+                    (order["checkout_session_id"], sid, "tenant-a", "stripe", "pi_kept", "x"))
+    # a full refund afterwards: the goods may have gone out another way, so nothing comes back and
+    # the order is flagged for a return check
+    r = _refund(store_client, "pi_kept", order["total_minor"])
+    assert r.status_code == 200 and _row(order["checkout_session_id"])["state"] == "REFUNDED", r.text
+    assert _aftercare(order["checkout_session_id"]) == "refunded_check_return"
+    assert _stock(pid) == before - 2
 
 
 def _event(state, topic="x"):
@@ -1449,7 +1454,7 @@ def test_a_refused_payplus_charge_is_not_reported_as_unread(portal, store_client
         assert _payplus_hook(store_client, order, code="003").json()["applied"] is False
     # Only the checkout logger counts: caplog also holds the test client's own request lines.
     assert ("payplus", "unread") not in seen
-    assert not [r for r in caplog.records if r.name == nc.log.name and r.levelname == "WARNING"]
+    assert not [r for r in caplog.records if r.name == nc.log.name and r.levelno >= 30]  # WARNING and up
 
 
 def test_a_refund_after_the_warehouse_cancelled_restocks_nothing_more(psp, portal, store_client, shipbob,

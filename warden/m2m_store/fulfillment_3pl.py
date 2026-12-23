@@ -505,19 +505,25 @@ def _restock_unrecorded(con: Any, session_id: str) -> bool:
 def payment_reversed(con: Any, session_id: str, *, refunded: bool) -> str:
     """What a refunded (``refunded``) or disputed payment does to its shipment. No provider is called.
 
-    "canceled": not yet with the warehouse, so the shipment is stopped and the stock returns once.
+    "canceled": not yet with the warehouse, so the shipment is stopped and the stock returns once
+    (or an earlier cancel already returned it).
     "canceled_unrecorded": stopped too, but the order predates the stock-debit record, so nothing
     was put back (``restore_order_stock``); the seller checks the stock.
     "on_hold": a dispute on an order not yet sent; it waits for the seller.
-    "review": the order may already be with the warehouse or the carrier, or there is no shipment
-    record; the seller decides (a return), nothing is restocked here.
+    "review": the order may already be with the warehouse or the carrier, the seller cancelled the
+    shipment without restocking (to send it another way), or there is no shipment record; the
+    seller decides (a return), nothing is restocked here.
     """
     s = con.execute("SELECT * FROM fulfillment_shipments WHERE checkout_session_id=?", (session_id,)).fetchone()
     if s is None:
         return "review"
     if s["state"] == "CANCELED" and not s["shipped_at"]:
-        if refunded:
-            restore_order_stock(con, session_id, "payment_refunded")
+        # Every cancel that put units back holds a ledger row. One without it is the seller's own
+        # cancel that kept them off sale to send the goods another way: they may have left since,
+        # so a refund restocks nothing and the seller checks for a return.
+        if not con.execute("SELECT 1 FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
+                           (session_id,)).fetchone():
+            return "review"
         return "canceled_unrecorded" if _restock_unrecorded(con, session_id) else "canceled"
     now = int(time.time())
     unsent = ("(state IN ('UNROUTED','QUEUED') OR (state='ON_HOLD' AND hold_or_exception_reason="
