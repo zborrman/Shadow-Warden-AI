@@ -368,12 +368,33 @@ def test_cancelling_an_unsent_shipment_restocks_once(psp, portal, store_client, 
     _pay(store_client, order)
     ship = _shipments(store_client, sid)[0]
     assert ship["state"] == "QUEUED" and _stock(pid) == before - 2
-    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel", json={"restock": True})
     assert r.status_code == 200, r.text
+    assert r.json()["restocked"] is True
     assert _stock(pid) == before
     with _db_lock, f3._conn() as con:
         assert f3.payment_reversed(con, order["checkout_session_id"], refunded=True) == "canceled"
     assert _stock(pid) == before  # a refund after the cancel restocks nothing more
+
+
+def test_a_plain_cancel_of_a_paid_order_keeps_the_units_off_sale(psp, portal, store_client, shipbob, alerts):
+    # The seller stops the warehouse order to ship it another way: the goods are still owed.
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    shipbob.state["status"] = 503
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    ship = _shipments(store_client, sid)[0]
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    assert r.status_code == 200, r.text
+    assert r.json()["restocked"] is False and r.json()["state"] == "CANCELED"
+    assert _stock(pid) == before - 2
+    with _db_lock, f3._conn() as con:
+        assert con.execute("SELECT COUNT(*) FROM fulfillment_stock_restorations").fetchone()[0] == 0
+        # a refund afterwards puts them back, once
+        assert f3.payment_reversed(con, order["checkout_session_id"], refunded=True) == "canceled"
+        assert f3.payment_reversed(con, order["checkout_session_id"], refunded=True) == "canceled"
+    assert _stock(pid) == before
 
 
 def _event(state, topic="x"):
@@ -1325,3 +1346,53 @@ def test_a_reroute_refuses_when_a_kept_shipped_event_names_the_order_it_resent(p
     row = _raw_shipment()
     # Not requeued: no second order under a new reference, and the shipped mark stays.
     assert row["state"] == "SHIPPED" and row["external_order_id"] == "26000001" and row["shipped_at"]
+
+
+def _counted(monkeypatch):
+    seen: list[tuple[str, str]] = []
+    real = nc.telemetry.native_order
+    monkeypatch.setattr(nc.telemetry, "native_order",
+                        lambda slug, provider, status: (seen.append((provider, status)), real(slug, provider, status)))
+    return seen
+
+
+def test_a_stripe_dispute_that_names_no_payment_is_logged_and_counted(portal, store_client, psp, monkeypatch,
+                                                                        caplog):
+    _store(portal, store_client)
+    seen = _counted(monkeypatch)
+    with caplog.at_level("WARNING", logger=nc.log.name):
+        r = _stripe(store_client, "charge.dispute.created", {"id": "dp_x", "payment_intent": None,
+                                                              "amount": 500, "currency": "usd"})
+    assert r.status_code == 200 and r.json()["applied"] is False, r.text
+    assert ("stripe", "unread") in seen
+    assert any("names no payment" in m for m in caplog.messages)
+
+
+def _payplus_raw(store_client, body):
+    raw = json.dumps(body, separators=(",", ":")).encode()
+    sig = base64.b64encode(hmac.new(PP["secret_key"].encode(), raw, hashlib.sha256).digest()).decode()
+    return store_client.post(f"{API}/storefront/shop-a/webhooks/payplus", content=raw,
+                             headers={"hash": sig, "user-agent": "PayPlus"})
+
+
+def test_a_payplus_chargeback_is_not_swallowed(portal, store_client, psp, monkeypatch, caplog):
+    _, pid = _store(portal, store_client, "payplus")
+    order = _buy(store_client, pid).json()
+    seen = _counted(monkeypatch)
+    with caplog.at_level("WARNING", logger=nc.log.name):
+        r = _payplus_raw(store_client, {"transaction_type": "Chargeback", "transaction": {
+            "uid": "tx-cb", "status_code": "000", "more_info": order["checkout_session_id"],
+            "amount": order["total_minor"] / 100, "currency": "USD"}})
+    assert r.status_code == 200 and r.json()["applied"] is False, r.text
+    assert ("payplus", "unread") in seen
+    assert any("type Chargeback" in m for m in caplog.messages)
+
+
+def test_a_refused_payplus_charge_is_not_reported_as_unread(portal, store_client, psp, monkeypatch, caplog):
+    _, pid = _store(portal, store_client, "payplus")
+    order = _buy(store_client, pid).json()
+    seen = _counted(monkeypatch)
+    from .test_native_checkout import _payplus_hook
+    with caplog.at_level("WARNING", logger=nc.log.name):
+        assert _payplus_hook(store_client, order, code="003").json()["applied"] is False
+    assert ("payplus", "unread") not in seen and not caplog.messages

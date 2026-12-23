@@ -159,7 +159,8 @@ function Shipments({ store, warehouses }: { store: Store; warehouses: Warehouse[
   const [target, setTarget] = useState('')
   const done = () => qc.invalidateQueries({ queryKey: KEY(store.id) })
   const retry = useMutation({ mutationFn: (s: Shipment) => fulfillmentApi.retry(store.id, s.id, effective), onSuccess: () => { toast.success('Sent again'); done() }, onError: e => toast.error(errorMessage(e)) })
-  const cancel = useMutation({ mutationFn: (s: Shipment) => fulfillmentApi.cancel(store.id, s.id), onSuccess: () => { toast.success('Shipment stopped'); done() }, onError: e => toast.error(errorMessage(e)) })
+  const [restock, setRestock] = useState(false)
+  const cancel = useMutation({ mutationFn: (s: Shipment) => fulfillmentApi.cancel(store.id, s.id, restock), onSuccess: r => { toast.success(r.restocked ? 'Shipment stopped · units back on sale' : 'Shipment stopped · units kept off sale'); done() }, onError: e => toast.error(errorMessage(e)) })
   const active = warehouses.filter(w => w.is_active)
   const effective = active.some(w => w.id === target) ? target : ''
   const name = (id: string) => warehouses.find(w => w.id === id)?.name ?? 'Unknown warehouse'
@@ -174,6 +175,12 @@ function Shipments({ store, warehouses }: { store: Store; warehouses: Warehouse[
           <option value="">The same warehouse</option>
           {active.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
         </SelectInput>
+      )}
+      {(list.data ?? []).length > 0 && (
+        <div className="space-y-1">
+          <Toggle label="When I cancel a shipment, put its units back on sale" checked={restock} onChange={setRestock} />
+          <p className="text-xs text-slate-400">Leave this off if you will send the order another way. A refunded order is put back on sale either way, once.</p>
+        </div>
       )}
       <ul className="divide-y divide-white/[0.06]">
         {(list.data ?? []).map(s => (
@@ -192,7 +199,7 @@ function Shipments({ store, warehouses }: { store: Store; warehouses: Warehouse[
             <Button variant="outline" disabled={retry.isPending || s.payment_state === 'REFUNDED'}
                     onClick={() => retry.mutate(s)}>{effective ? 'Reroute' : 'Send again'}</Button>
             <Button variant="outline" disabled={cancel.isPending}
-                    onClick={() => { if (window.confirm('Stop this shipment at the warehouse? The buyer is not refunded by this.')) cancel.mutate(s) }}>Cancel</Button>
+                    onClick={() => { if (window.confirm(`Stop this shipment at the warehouse? The buyer is not refunded by this. ${restock ? 'Its units go back on sale.' : 'Its units stay off sale.'}`)) cancel.mutate(s) }}>Cancel</Button>
           </li>
         ))}
       </ul>

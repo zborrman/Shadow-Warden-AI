@@ -1463,8 +1463,13 @@ def _still_mine(con: Any, s: Any) -> None:
         raise FulfillmentError(409, "busy", "Another action took this order over. Reload and try again.")
 
 
-def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str) -> dict[str, Any]:
-    """Stops the shipment only. The buyer's payment is not refunded by this."""
+def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str, restock: bool = False) -> dict[str, Any]:
+    """Stops the shipment only. The buyer's payment is not refunded by this.
+
+    The order's units go back on sale only when the seller says so (``restock``) or the payment was
+    refunded: a seller who stops the warehouse order to ship it some other way still owes the goods,
+    and putting them back on sale would sell them twice. A refund that comes later restocks once.
+    """
     s, wh = _claim(shipment_id, store_id, tenant_id)
     try:
         if _RANK[s["state"]] >= _RANK["SHIPPED"] or s["shipped_at"]:
@@ -1490,9 +1495,15 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str) -> dict[str
                 con.execute("UPDATE fulfillment_shipments SET state='CANCELED', hold_or_exception_reason=NULL,"
                             " terminal_at=COALESCE(terminal_at, ?), updated_at=?, encrypted_shipping_pii=NULL,"
                             " pii_scrubbed_at=? WHERE id=?", (_now(), _now(), _now(), shipment_id))
-                # the units never left: back on sale, once
-                restore_order_stock(con, s["checkout_session_id"], "shipment_canceled")
+                # the units never left: back on sale, once, if the order will not be sent at all
+                refunded = con.execute("SELECT 1 FROM checkout_sessions WHERE id=? AND state='REFUNDED'",
+                                       (s["checkout_session_id"],)).fetchone()
+                if restock or refunded:
+                    restore_order_stock(con, s["checkout_session_id"],
+                                        "payment_refunded" if refunded else "shipment_canceled")
             r = _owned_shipment(con, shipment_id, store_id, tenant_id)
+            restocked = bool(con.execute("SELECT 1 FROM fulfillment_stock_restorations"
+                                         " WHERE checkout_session_id=?", (s["checkout_session_id"],)).fetchone())
     finally:
         _unclaim(shipment_id, s["dispatch_token"])
     if left:
@@ -1500,7 +1511,7 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str) -> dict[str
         raise FulfillmentError(409, "shipped_meanwhile",
                                "The warehouse reported this order shipped while it was being cancelled. "
                                "Nothing was put back in stock; check with the warehouse whether it left.")
-    return _shipment_view(r) | {"payment_refunded": False}
+    return _shipment_view(r) | {"payment_refunded": False, "restocked": restocked}
 
 
 def retry_or_reroute(shipment_id: str, store_id: str, tenant_id: str, warehouse_id: str = "") -> dict[str, Any]:

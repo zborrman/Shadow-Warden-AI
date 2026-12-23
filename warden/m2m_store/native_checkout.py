@@ -17,6 +17,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import time
 import uuid
@@ -664,6 +665,22 @@ def _payplus_event(payload: dict[str, Any]) -> dict[str, Any] | None:
             "amount_minor": amount, "currency": currency}
 
 
+def _payplus_unread_type(payload: dict[str, Any]) -> str:
+    """The type of a successful PayPlus callback we do not read (a chargeback, say), or ""."""
+    tx = payload.get("transaction") if isinstance(payload.get("transaction"), dict) else payload
+    kind = str(payload.get("transaction_type") or tx.get("type") or "Charge")
+    if str(tx.get("status_code")) != "000" or kind.lower() in ("charge", "refund"):
+        return ""  # a refusal (the buyer can retry) or a type we read
+    return re.sub(r"[^A-Za-z0-9_-]", "", kind)[:40] or "unnamed"
+
+
+def _unread(store: Any, provider: str, what: str) -> dict[str, Any]:
+    """A verified event that changes nothing here: logged and counted so the seller's case is not lost."""
+    log.warning("checkout %s event not applied for store %s: %s", provider, store["slug"], what)
+    telemetry.native_order(store["slug"], provider, "unread")
+    return {"received": True, "applied": False}
+
+
 def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[str, Any]:
     """Verify, match, apply once. ``headers`` is the request's case-insensitive mapping."""
     store = _store_by_slug(slug)
@@ -704,7 +721,15 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
     except (ValueError, AttributeError, TypeError) as exc:
         raise CheckoutError(400, "bad_payload", "Unreadable event.") from exc
     if event is None:
-        return {"received": True, "applied": False}
+        unread = _payplus_unread_type(payload) if provider == "payplus" else ""
+        return _unread(store, provider, f"type {unread}") if unread else {"received": True, "applied": False}
+    if event["type"] == "payplus.refund" and event["amount_minor"] is None:
+        log.warning("checkout payplus refund for store %s has no readable amount; kept as a part refund",
+                    store["slug"])
+        telemetry.native_order(store["slug"], provider, "unread")
+    if event["state"] in REVERSALS and not event["session_id"] and not event.get("payment_ref"):
+        # Every Checkout Session payment has a PaymentIntent, so this cannot be matched to an order.
+        return _unread(store, provider, f"{event['type']} names no payment")
     if not event["session_id"] and event.get("payment_ref"):
         event["session_id"] = _session_for_payment(store["id"], provider, event["payment_ref"])
         if not event["session_id"]:
