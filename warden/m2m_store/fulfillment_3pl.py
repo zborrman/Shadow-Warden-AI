@@ -71,6 +71,9 @@ ALERT_STATES = ("ON_HOLD", "EXCEPTION", "UNROUTED")
 RETRYABLE = ("UNROUTED", "QUEUED", "ON_HOLD", "EXCEPTION")
 # Ledger reason suffix: the order was paid before its stock debits were recorded, so nothing came back.
 UNRECORDED = ":unrecorded"
+# How long a refund or dispute that came before its payment holds the shipment back
+# (native_checkout.CONFIRM_GRACE_SECONDS; not imported, native_checkout imports this module).
+REVERSAL_HOLD_S = 3 * 24 * 3600
 
 register("m2m_store", "fulfillment_3pl", """
     CREATE TABLE IF NOT EXISTS warehouse_locations (
@@ -665,9 +668,16 @@ def submit(shipment_id: str) -> None:
     lease = now + SUBMIT_LOCK_S
     token = uuid.uuid4().hex
     with _db_lock, _conn() as con:
+        # Never a refunded order, nor one whose refund or dispute came before the payment and is not
+        # applied yet (native_checkout._release_reversals): the claim itself checks, so a refund that
+        # commits during a retry's claim still stops the send.
         claimed = con.execute(
             "UPDATE fulfillment_shipments SET submit_lock_until=?, dispatch_token=?"
-            " WHERE id=? AND state='QUEUED' AND submit_lock_until<?", (lease, token, shipment_id, now)).rowcount
+            " WHERE id=? AND state='QUEUED' AND submit_lock_until<?"
+            " AND checkout_session_id NOT IN (SELECT id FROM checkout_sessions WHERE state='REFUNDED')"
+            " AND checkout_session_id NOT IN (SELECT checkout_session_id FROM checkout_pending_reversals"
+            "                                 WHERE received_at>=?)",
+            (lease, token, shipment_id, now, now - REVERSAL_HOLD_S)).rowcount
         s, wh = _load(con, shipment_id)
     if not claimed or s is None:
         _alert_by_id(shipment_id)  # an UNROUTED shipment still tells the seller
@@ -1176,9 +1186,9 @@ _SHOWN = ("id", "checkout_session_id", "warehouse_id", "provider", "external_ord
           "late_external_order_id", "destination_country", "pii_scrubbed_at", "shipped_at", "delivered_at", "created_at", "updated_at")
 
 
-def _shipment_view(r: Any) -> dict[str, Any]:
+def _shipment_view(r: Any, *, with_payment: bool = False) -> dict[str, Any]:
     view = {k: r[k] for k in _SHOWN} | {"items": json.loads(r["items_json"])}
-    if "payment_state" in r.keys():  # the seller's list: what happened to the buyer's payment
+    if with_payment:  # the seller's list: what happened to the buyer's payment
         view |= {"payment_state": r["payment_state"] or "", "aftercare": r["aftercare_note"] or ""}
     return view
 
@@ -1193,7 +1203,7 @@ def list_shipments(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
             " LEFT JOIN checkout_aftercare a ON a.checkout_session_id=f.checkout_session_id"
             " WHERE f.store_id=? AND f.tenant_id=? ORDER BY f.created_at DESC LIMIT 200",
             (store_id, tenant_id)).fetchall()
-    return [_shipment_view(r) for r in rows]
+    return [_shipment_view(r, with_payment=True) for r in rows]
 
 
 def _refused_if_refunded(con: Any, session_id: str) -> None:
@@ -1340,6 +1350,16 @@ def _reroute(s: Any, wh: dict[str, Any] | None, store_id: str, warehouse_id: str
     with _db_lock, _conn() as con:
         _still_mine(con, s)
         _refused_if_refunded(con, s["checkout_session_id"])  # a refund during the provider call
+        # The old warehouse may have reported a cancel (and the units gone back on sale) or a
+        # shipment while we called it: requeueing then would ship units the store sells again.
+        now_row = con.execute("SELECT state, shipped_at FROM fulfillment_shipments WHERE id=?",
+                              (s["id"],)).fetchone()
+        restored = con.execute("SELECT 1 FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
+                               (s["checkout_session_id"],)).fetchone()
+        if now_row["state"] != s["state"] or now_row["shipped_at"] or restored:
+            raise FulfillmentError(409, "changed_meanwhile",
+                                   "The warehouse changed this order while it was being sent again "
+                                   f"(now {now_row['state']}). Reload it before trying again.")
         _close_reservation(con, s, shipped=False)
         nw, regime, lines, reason = _plan(con, store_id, json.loads(s["items_json"]),
                                           s["destination_country"], only=warehouse_id)

@@ -468,8 +468,8 @@ def test_a_refund_gives_back_only_what_the_payment_took(psp, portal, store_clien
     cs = order["checkout_session_id"]
     assert _stock(pid) == 0 and _row(cs)["oversold"] == 1
     with _db_lock, nc._conn() as con:
-        assert con.execute("SELECT product_id, qty FROM checkout_stock_debits WHERE checkout_session_id=?",
-                           (cs,)).fetchall() == [(pid, 1)]
+        assert [tuple(r) for r in con.execute(
+            "SELECT product_id, qty FROM checkout_stock_debits WHERE checkout_session_id=?", (cs,))] == [(pid, 1)]
     _map_payment(sid, cs, "pi_short")
     assert _refund(store_client, "pi_short", order["total_minor"]).json()["applied"] is True
     assert _shipments(store_client, sid)[0]["state"] == "CANCELED"
@@ -611,3 +611,111 @@ def test_deleting_a_store_removes_its_stock_restorations(fresh):
         f3.wipe_store(con, "store-gone")
         left = [r[0] for r in con.execute("SELECT store_id FROM fulfillment_stock_restorations").fetchall()]
     assert left == ["store-kept"]
+
+
+# ── Review fixes, round 2 (#971) ──────────────────────────────────────────────
+
+def _pay_pi(client, order, pi, *, event_id, address=None):
+    from .test_fulfillment_3pl import ADDRESS
+    obj = {"id": _row(order["checkout_session_id"])["provider_session_id"],
+           "client_reference_id": order["checkout_session_id"], "payment_status": "paid",
+           "payment_intent": pi, "amount_total": order["total_minor"], "currency": "usd",
+           "customer_details": {"email": "buyer@example.com", "phone": "+15550100"},
+           "collected_information": {"shipping_details": {"name": "Private Buyer",
+                                                          "address": ADDRESS if address is None else address}}}
+    r = _stripe(client, "checkout.session.completed", obj, event_id)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _creates(shipbob):
+    return [c for c in shipbob.calls if c.method == "POST" and c.url.path.endswith("/order")]
+
+
+def test_an_expired_held_refund_is_dropped_not_applied(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    order = _order(store_client, pid)
+    assert _refund(store_client, "pi_stale", order["total_minor"], event_id="evt_stale").json()["held"] is True
+    with _db_lock, nc._conn() as con:  # four days later, and no other reversal has cleaned up since
+        con.execute("UPDATE checkout_pending_reversals SET received_at=received_at-?", (4 * 24 * 3600,))
+    _pay_pi(store_client, order, "pi_stale", event_id="evt_pay_stale")
+    assert _row(order["checkout_session_id"])["state"] == "PAID"
+    assert _shipments(store_client, sid)[0]["state"] == "SUBMITTED"
+    assert _pending() == 0 and not _spent("evt_stale")
+
+
+def test_a_failed_release_holds_the_shipment_and_a_replay_finishes_it(psp, portal, store_client, shipbob,
+                                                                    alerts, monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    order = _order(store_client, pid)
+    cs = order["checkout_session_id"]
+    assert _refund(store_client, "pi_flaky", 100, whole=False, event_id="evt_part_early").json()["held"] is True
+    real = nc._apply_reversal
+
+    def broken(*a, **kw):
+        raise RuntimeError("db hiccup")
+
+    monkeypatch.setattr(nc, "_apply_reversal", broken)
+    assert _pay_pi(store_client, order, "pi_flaky", event_id="evt_pay_flaky")["applied"] is True
+    assert _row(cs)["state"] == "PAID"
+    ship = _shipments(store_client, sid)[0]
+    assert ship["state"] == "QUEUED" and not _creates(shipbob)
+    f3.submit(ship["id"])  # any other sender is refused while the refund waits
+    assert _raw_shipment()["state"] == "QUEUED" and not _creates(shipbob)
+    monkeypatch.setattr(nc, "_apply_reversal", real)
+    assert _pay_pi(store_client, order, "pi_flaky", event_id="evt_pay_flaky")["applied"] is False  # replay
+    assert _spent("evt_part_early") and _pending() == 0
+    assert _aftercare(cs) == "partially_refunded_check_return"
+    assert _shipments(store_client, sid)[0]["state"] == "SUBMITTED" and _creates(shipbob)
+
+
+def test_a_refund_committed_during_a_retry_is_never_sent(psp, portal, store_client, shipbob, alerts, monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    shipbob.state["status"] = 503
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    cs = order["checkout_session_id"]
+    ship = _shipments(store_client, sid)[0]
+    assert ship["state"] == "QUEUED"
+    shipbob.state["status"] = 200
+    sent = len(_creates(shipbob))
+    real_reroute = f3._reroute
+
+    def refund_during(s, wh, store_id, warehouse_id):
+        real_reroute(s, wh, store_id, warehouse_id)  # passes the refund check, holds the claim
+        with _db_lock, nc._conn() as con:            # the refund commits; its cancel meets the claim
+            con.execute("UPDATE checkout_sessions SET state='REFUNDED' WHERE id=?", (cs,))
+
+    monkeypatch.setattr(f3, "_reroute", refund_during)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/retry-or-reroute", json={})
+    assert r.status_code == 200, r.text
+    assert len(_creates(shipbob)) == sent and _raw_shipment()["state"] == "QUEUED"
+
+
+def test_a_paid_order_is_still_sent_on_retry(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    shipbob.state["status"] = 503
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+    shipbob.state["status"] = 200
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/retry-or-reroute", json={})
+    assert r.status_code == 200, r.text
+    assert _raw_shipment()["state"] == "SUBMITTED"
+
+
+def test_a_reroute_stops_when_the_warehouse_cancels_meanwhile(psp, portal, store_client, shipbob, alerts,
+                                                             monkeypatch):
+    sid, pid, wh = _setup(portal, store_client)
+    before = _stock(pid)
+    _pay(store_client, _order(store_client, pid))   # SUBMITTED, with a warehouse order id
+    _apply("ON_HOLD")
+    ship = _shipments(store_client, sid)[0]
+
+    def cancel_arrives(s, w):
+        _apply("CANCELED")  # the old warehouse's webhook: back on sale, once
+
+    monkeypatch.setattr(f3, "_cancel_at_provider", cancel_arrives)
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/retry-or-reroute",
+                          json={"warehouse_id": wh["id"]})
+    assert r.status_code == 409 and "changed" in r.text.lower(), r.text
+    assert _raw_shipment()["state"] == "CANCELED" and _stock(pid) == before

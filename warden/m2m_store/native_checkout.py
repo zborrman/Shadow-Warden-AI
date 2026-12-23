@@ -711,7 +711,10 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
     if not event["event_id"] or not event["session_id"]:
         raise CheckoutError(400, "bad_payload", "The event names no order.")
     # Replaced keys confirm only the orders they were used to open.
-    return _apply(store, provider, event, only_sealed=None if current in matched else matched)
+    result = _apply(store, provider, event, only_sealed=None if current in matched else matched)
+    if event["state"] == "PAID" and not result.get("applied"):
+        _retry_release(store, provider, event["session_id"])  # a replay finishes a failed release
+    return result
 
 
 def _webhook_keys(store_id: str, provider: str) -> tuple[str, list[str]]:
@@ -774,15 +777,19 @@ def _hold_unmatched_reversal(store: Any, provider: str, event: dict[str, Any]) -
 
 
 def _release_reversals(store: Any, provider: str, session_id: str) -> None:
-    """Apply what was kept for an order that has just turned PAID, oldest first."""
+    """Apply what was kept for an order that has turned PAID, oldest first.
+
+    Expired ones (older than CONFIRM_GRACE_SECONDS) are dropped, never applied. While one is kept for
+    the order, ``fulfillment_3pl.submit`` does not send its shipment, so a failure here holds the
+    goods back; the next delivery of the payment event runs this again.
+    """
+    cutoff = int(time.time()) - CONFIRM_GRACE_SECONDS
     with _db_lock, _conn() as con:
-        ref = con.execute("SELECT payment_ref FROM checkout_aftercare WHERE checkout_session_id=?",
-                          (session_id,)).fetchone()
-        ref = ref[0] if ref else ""
+        con.execute("DELETE FROM checkout_pending_reversals WHERE received_at<?", (cutoff,))
         held = con.execute(
             "SELECT provider_event_id, event_json FROM checkout_pending_reversals WHERE store_id=? AND provider=?"
-            " AND (checkout_session_id=? OR (?<>'' AND payment_ref=?)) ORDER BY received_at, rowid",
-            (store["id"], provider, session_id, ref, ref)).fetchall()
+            " AND checkout_session_id=? AND received_at>=? ORDER BY received_at, rowid",
+            (store["id"], provider, session_id, cutoff)).fetchall()
     for event_id, blob in held:
         with _db_lock, _conn() as con:
             r = con.execute("SELECT * FROM checkout_sessions WHERE id=?", (session_id,)).fetchone()
@@ -922,6 +929,11 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
             return {"received": True, "applied": False}
         if event.get("payment_ref"):
             _note_payment(con, r, provider, event["payment_ref"], now)
+            # A refund or dispute that came first names only the payment: tie it to this order now,
+            # in the payment's transaction, so the shipment is held until it is applied.
+            con.execute("UPDATE checkout_pending_reversals SET checkout_session_id=? WHERE store_id=?"
+                        " AND provider=? AND checkout_session_id='' AND payment_ref=?",
+                        (r["id"], r["store_id"], provider, event["payment_ref"][:120]))
         if event["state"] == "PROCESSING":
             con.execute("UPDATE checkout_sessions SET state='PROCESSING' WHERE id=? AND state='OPEN'", (r["id"],))
             return {"received": True, "applied": True}
@@ -978,11 +990,9 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
                 record_failopen("m2m_3pl_record_unrouted", Reason.BACKEND_ERROR, again)
 
     # A refund or a dispute that came before this payment is applied now, before the shipment is sent.
-    # The payment itself is already recorded: a fault here must not turn its webhook into an error.
-    try:
-        _release_reversals(store, provider, r["id"])
-    except Exception as exc:
-        record_failopen("m2m_checkout_release_reversals", Reason.BACKEND_ERROR, exc)
+    # The payment itself is already recorded: a fault here must not turn its webhook into an error,
+    # and the shipment is not sent (submit refuses while a reversal is kept); a replay retries.
+    released = _try_release(store, provider, r["id"])
     telemetry.native_order(store["slug"], provider, "paid")
     facts = {"Order": "Paid Native Order", "SKUs": str(len(lines)),
              "Total": f"{_decimal(r['total_minor'], r['currency']):.{MINOR_DIGITS[r['currency']]}f} "
@@ -990,9 +1000,30 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
     if oversold:
         facts["Stock"] = "Short - check before shipping"
     slack_connect.notify(r["tenant_id"], r["store_id"], "paid_order", facts, once_key=f"paid:{r['id']}")
-    if shipment_id:
+    if shipment_id and released:
         fulfillment_3pl.dispatch_later(shipment_id)
     return {"received": True, "applied": True}
+
+
+def _try_release(store: Any, provider: str, session_id: str) -> bool:
+    try:
+        _release_reversals(store, provider, session_id)
+        return True
+    except Exception as exc:
+        record_failopen("m2m_checkout_release_reversals", Reason.BACKEND_ERROR, exc)
+        return False
+
+
+def _retry_release(store: Any, provider: str, session_id: str) -> None:
+    """A repeated payment event for an order already paid: finish a release that failed, then send."""
+    with _db_lock, _conn() as con:
+        waiting = con.execute("SELECT 1 FROM checkout_pending_reversals WHERE checkout_session_id=? AND store_id=?"
+                              " AND provider=? AND received_at>=?",
+                              (session_id, store["id"], provider, int(time.time()) - CONFIRM_GRACE_SECONDS)).fetchone()
+        ship = con.execute("SELECT id FROM fulfillment_shipments WHERE checkout_session_id=? AND store_id=?"
+                           " AND state='QUEUED'", (session_id, store["id"])).fetchone()
+    if waiting and _try_release(store, provider, session_id) and ship:
+        fulfillment_3pl.dispatch_later(ship[0])
 
 
 # ── Export and closure ────────────────────────────────────────────────────────
