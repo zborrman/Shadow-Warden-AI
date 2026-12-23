@@ -7,6 +7,7 @@ guards, which pin behaviour the new transaction code must keep).
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -1649,3 +1650,64 @@ def test_a_refund_during_a_seller_cancel_updates_the_return_note(psp, portal, st
     assert r.status_code == 200, r.text
     assert _stock(pid) == before
     assert _aftercare(cs) == "refunded_restocked"
+
+
+@pytest.mark.parametrize("failure", [TypeError("unreadable reply"),
+                                     f3.FulfillmentError(409, "response_too_large", "too large")])
+def test_an_unknown_cancel_outcome_keeps_the_units_off_sale(psp, portal, store_client, shipbob, alerts,
+                                                           monkeypatch, failure):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+
+    def taken_maybe(s, wh, **kw):
+        raise failure
+
+    monkeypatch.setattr(f3, "_cancel_at_provider", taken_maybe)
+    with pytest.raises(TypeError) if isinstance(failure, TypeError) else contextlib.nullcontext():
+        store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    _apply("CANCELED")  # the warehouse did take it
+    assert _stock(pid) == before - 2
+
+
+def test_a_refund_after_a_completed_return_says_the_units_are_back(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    cs = order["checkout_session_id"]
+    for state in ("SHIPPED", "DELIVERED", "RETURN_COMPLETED"):
+        _apply(state)
+    assert _stock(pid) == before
+    with _db_lock, nc._conn() as con:
+        con.execute("INSERT OR REPLACE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id,"
+                    " provider, payment_ref, updated_at) VALUES(?,?,?,?,?,?)",
+                    (cs, sid, "tenant-a", "stripe", "pi_ret", "x"))
+    assert _refund(store_client, "pi_ret", order["total_minor"]).json()["applied"] is True
+    assert _aftercare(cs) == "refunded_restocked" and _stock(pid) == before
+
+
+def test_a_warehouse_cancel_after_a_refund_note_updates_it(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    cs = order["checkout_session_id"]
+    with _db_lock, nc._conn() as con:
+        con.execute("INSERT OR REPLACE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id,"
+                    " provider, payment_ref, note, updated_at) VALUES(?,?,?,?,?,?,?)",
+                    (cs, sid, "tenant-a", "stripe", "pi_n", "refunded_check_return", "x"))
+    _apply("CANCELED")
+    assert _aftercare(cs) == "refunded_restocked"
+
+
+def test_an_expired_unmatched_reversal_is_logged(fresh, caplog):
+    event = {"state": "REFUNDED", "event_id": "evt_old", "type": "charge.refunded", "payment_ref": "pi_old",
+             "amount_minor": 100, "currency": "USD"}
+    with nc.immediate_tx() as con:
+        nc._hold_reversal(con, {"id": "store-x", "tenant_id": "t-x"}, "stripe", event, "")
+        con.execute("UPDATE checkout_pending_reversals SET received_at=1")
+    with caplog.at_level("WARNING", logger=nc.log.name), nc.immediate_tx() as con:
+        nc._expire_pending(con, int(time.time()))
+        assert con.execute("SELECT COUNT(*) FROM checkout_pending_reversals").fetchone()[0] == 0
+    assert any("matched no order and expired" in m for m in caplog.messages)

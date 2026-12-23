@@ -69,6 +69,8 @@ _RANK = {"UNROUTED": 0, "QUEUED": 0, "SUBMITTED": 1, "PICKING": 2, "ON_HOLD": 2,
          "RETURN_INITIATED": 6, "RETURN_COMPLETED": 7}
 ALERT_STATES = ("ON_HOLD", "EXCEPTION", "UNROUTED")
 RETRYABLE = ("UNROUTED", "QUEUED", "ON_HOLD", "EXCEPTION")
+# Provider errors raised after the request may have been taken: the warehouse's answer is unknown.
+UNCERTAIN_SEND_CODES = ("response_too_large", "provider_redirect")
 # Ledger reason suffix: the order was paid before its stock debits were recorded, so nothing came back.
 UNRECORDED = ":unrecorded"
 
@@ -528,14 +530,15 @@ def payment_reversed(con: Any, session_id: str, *, refunded: bool) -> str:
     s = con.execute("SELECT * FROM fulfillment_shipments WHERE checkout_session_id=?", (session_id,)).fetchone()
     if s is None:
         return "review"
-    if s["state"] == "CANCELED" and not s["shipped_at"]:
-        # Every cancel that put units back holds a ledger row. One without it is the seller's own
-        # cancel that kept them off sale to send the goods another way: they may have left since,
-        # so a refund restocks nothing and the seller checks for a return.
-        if not con.execute("SELECT 1 FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
-                           (session_id,)).fetchone():
-            return "review"
+    if con.execute("SELECT 1 FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
+                   (session_id,)).fetchone():
+        # The units are already back (a cancel, or a completed return): nothing more to restock.
         return "canceled_unrecorded" if _restock_unrecorded(con, session_id) else "canceled"
+    if s["state"] == "CANCELED" and not s["shipped_at"]:
+        # Every cancel that put units back holds a ledger row (above). One without it is the
+        # seller's own cancel that kept them off sale to send the goods another way: they may have
+        # left since, so a refund restocks nothing and the seller checks for a return.
+        return "review"
     now = int(time.time())
     unsent = ("(state IN ('UNROUTED','QUEUED') OR (state='ON_HOLD' AND hold_or_exception_reason="
               "'PAYMENT_DISPUTED')) AND external_order_id='' AND create_uncertain=0"
@@ -817,7 +820,7 @@ def submit(shipment_id: str) -> None:
                 log.warning("3pl cancel after a refund failed: %s", exc.code)
     except providers.ProviderError as exc:
         # A later refusal says nothing about an earlier attempt that got no answer.
-        uncertain = 1 if exc.transient or exc.code in ("response_too_large", "provider_redirect") else prior
+        uncertain = 1 if exc.transient or exc.code in UNCERTAIN_SEND_CODES else prior
         state, reason = ("QUEUED" if exc.transient else "EXCEPTION"), exc.code.upper()
     except FulfillmentError as exc:
         # A dispute holds the order for the seller; a refund whose earlier send is unknown is theirs to check.
@@ -1475,15 +1478,25 @@ def _record_learned(s: Any, learned: str) -> None:
             _apply_pending(con, s["id"])
 
 
-def _claim(shipment_id: str, store_id: str, tenant_id: str) -> tuple[Any, dict[str, Any] | None]:
-    """One cancel, retry or submit at a time; the row is read after the lock is ours."""
+def _claim(shipment_id: str, store_id: str, tenant_id: str, *,
+           keep_units: bool = False) -> tuple[Any, dict[str, Any] | None]:
+    """One cancel, retry or submit at a time; the row is read after the lock is ours.
+
+    ``keep_units``: a seller's cancel without restock. Its intent commits with the claim, under the
+    claim's token, so a warehouse CANCELED event at any point after the claim sees it.
+    """
     now = int(time.time())
+    token = uuid.uuid4().hex
     with _db_lock, _conn() as con:
         _owned_shipment(con, shipment_id, store_id, tenant_id)
         if not con.execute("UPDATE fulfillment_shipments SET submit_lock_until=?, dispatch_token=? WHERE id=?"
                            " AND submit_lock_until<?",
-                           (now + SUBMIT_LOCK_S, uuid.uuid4().hex, shipment_id, now)).rowcount:
+                           (now + SUBMIT_LOCK_S, token, shipment_id, now)).rowcount:
             raise FulfillmentError(409, "busy", "The order is being sent right now. Try again in a minute.")
+        if keep_units:
+            con.execute("INSERT OR REPLACE INTO fulfillment_cancel_intents(shipment_id, store_id, tenant_id,"
+                        " dispatch_token, created_at) VALUES(?,?,?,?,?)",
+                        (shipment_id, store_id, tenant_id, token, _now()))
         return _load(con, shipment_id)
 
 
@@ -1507,29 +1520,24 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str, restock: bo
     refunded: a seller who stops the warehouse order to ship it some other way still owes the goods,
     and putting them back on sale would sell them twice. A refund that comes later restocks once.
     """
-    s, wh = _claim(shipment_id, store_id, tenant_id)
-    # The no-restock decision ends when the cancel's outcome is known: it went through, or the
-    # warehouse refused it outright (a 409 such as cancel_locked: no cancel will follow). After a
-    # failed call (502, the warehouse did not answer) it stays: a CANCELED event the warehouse sends
-    # later is this attempt's, and must not put the units back. It is bound to this claim's dispatch
-    # token, so the next claim (a retry, a reroute, another cancel) ends it.
+    s, wh = _claim(shipment_id, store_id, tenant_id, keep_units=not restock)
+    # The no-restock decision ends only when the cancel's outcome is known: it went through, it was
+    # never sent, or the warehouse refused it outright (a 409 such as cancel_locked: no cancel
+    # follows). Whenever the warehouse may have taken it (no answer, a 5xx, an answer too large or
+    # redirected, an unreadable reply) the intent stays: a CANCELED event the warehouse sends later
+    # is this attempt's and must not put the units back. It is bound to this claim's dispatch token,
+    # so the next claim (a retry, a reroute, another cancel) ends it.
     outcome_known = True
     try:
         if _RANK[s["state"]] >= _RANK["SHIPPED"] or s["shipped_at"]:
             raise FulfillmentError(409, "closed", "This order has left the warehouse or is already closed.")
-        if not restock:  # before the call: the warehouse's own cancel event may land during it
-            with _db_lock, _conn() as con:
-                con.execute("INSERT OR REPLACE INTO fulfillment_cancel_intents(shipment_id, store_id, tenant_id,"
-                            " dispatch_token, created_at) VALUES(?,?,?,?,?)",
-                            (shipment_id, s["store_id"], s["tenant_id"], s["dispatch_token"], _now()))
+        outcome_known = False
         try:
             _cancel_recording(s, wh)
         except FulfillmentError as exc:
-            outcome_known = exc.status < 500
+            outcome_known = exc.status < 500 and exc.code not in UNCERTAIN_SEND_CODES
             raise
-        except providers.ProviderError:
-            outcome_known = False
-            raise
+        outcome_known = True
         with _db_lock, _conn() as con:
             _still_mine(con, s)
             # Read again inside the transaction: a SHIPPED webhook can commit during the provider call
@@ -1882,12 +1890,14 @@ def _apply_event(con: Any, s: Any, event: dict[str, Any]) -> tuple[bool, bool]:
         # cancelling it right now to send the goods another way.
         if not s["shipped_at"] and not _seller_keeps_units(con, s):
             restore_order_stock(con, s["checkout_session_id"], "shipment_canceled")
+            _note_refund_restock(con, s["checkout_session_id"])
     elif new not in ("ON_HOLD", "EXCEPTION"):
         # A hold or a fault before the warehouse took the order keeps the stock reserved: only a
         # state the warehouse reaches by having the order hands the stock over.
         _close_reservation(con, s, shipped=True)
     if new == "RETURN_COMPLETED":
         restore_order_stock(con, s["checkout_session_id"], "return_completed")
+        _note_refund_restock(con, s["checkout_session_id"])
     return True, True
 
 

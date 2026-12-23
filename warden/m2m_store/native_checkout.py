@@ -809,10 +809,17 @@ def _expire_pending(con: Any, now: int) -> None:
     kept, ``fulfillment_3pl.submit`` does not send the order, so dropping it would let a refunded
     order ship.
     """
-    con.execute("DELETE FROM checkout_pending_reversals WHERE received_at<? AND (checkout_session_id=''"
-                " OR checkout_session_id NOT IN (SELECT id FROM checkout_sessions"
-                "                                WHERE state IN ('PAID','DISPUTED','REFUNDED')))",
-                (now - CONFIRM_GRACE_SECONDS,))
+    stale = ("received_at<? AND (checkout_session_id='' OR checkout_session_id NOT IN"
+             " (SELECT id FROM checkout_sessions WHERE state IN ('PAID','DISPUTED','REFUNDED')))")
+    # Never silently: a refund or dispute that no order of ours claimed in the window may belong to
+    # an order paid before payment references were kept. The seller checks it in the provider.
+    for store_id, provider, n in con.execute(
+            f"SELECT store_id, provider, COUNT(*) FROM checkout_pending_reversals WHERE {stale}"
+            " GROUP BY store_id, provider", (now - CONFIRM_GRACE_SECONDS,)).fetchall():
+        log.warning("checkout %s: %d kept refund/dispute event(s) for store %s matched no order and expired",
+                    provider, n, store_id)
+        telemetry.native_order(None, provider, "unread")
+    con.execute(f"DELETE FROM checkout_pending_reversals WHERE {stale}", (now - CONFIRM_GRACE_SECONDS,))
 
 
 def _hold_unmatched_reversal(store: Any, provider: str, event: dict[str, Any]) -> dict[str, Any] | None:

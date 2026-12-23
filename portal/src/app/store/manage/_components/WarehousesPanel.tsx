@@ -179,7 +179,7 @@ function Shipments({ store, warehouses }: { store: Store; warehouses: Warehouse[
       {(list.data ?? []).length > 0 && (
         <div className="space-y-1">
           <Toggle label="When I cancel a shipment, put its units back on sale" checked={restock} onChange={setRestock} />
-          <p className="text-xs text-slate-400">Leave this off if you will send the order another way. A refunded order is put back on sale either way, once. Orders paid before stock was tracked per order are not put back: count their units instead.</p>
+          <p className="text-xs text-slate-400">Leave this off if you will send the order another way. An order already refunded when you cancel is put back on sale either way, once. If the refund comes after a cancel with this off, nothing is put back and the order is flagged to check for a return. Orders paid before stock was tracked per order are not put back: count their units instead.</p>
         </div>
       )}
       <ul className="divide-y divide-white/[0.06]">
