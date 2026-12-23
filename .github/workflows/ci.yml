@@ -291,6 +291,10 @@ jobs:
         run: npx tsc --noEmit
         working-directory: portal
 
+      - name: Packaging planner numbers
+        run: node --test e2e/packaging.test.mjs
+        working-directory: portal
+
   # ── Storefront audit (M2M plan M6): WCAG 2.1 AA + Lighthouse floors ─────────
   # Builds the portal against e2e/mock-gateway.mjs, which replays a fixture
   # recorded from the real m2m_store router (pytest test_storefront_fixture.py
