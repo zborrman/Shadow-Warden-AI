@@ -1346,6 +1346,58 @@ def test_a_reroute_refuses_when_a_kept_shipped_event_names_the_order_it_resent(p
     row = _raw_shipment()
     # Not requeued: no second order under a new reference, and the shipped mark stays.
     assert row["state"] == "SHIPPED" and row["external_order_id"] == "26000001" and row["shipped_at"]
+    assert _stock(pid) == before - 2  # the parcel left: the refused reroute puts nothing back on sale
+
+
+def _cancel_refused(monkeypatch, *, during_cancel=None, create=None):
+    """The warehouse refuses the cancel (picking started); optionally something happens during it."""
+    real = f3._adapter
+
+    def adapter(w):
+        client = real(w)
+
+        def cancel_locked(external, address):
+            if during_cancel:
+                during_cancel(external)
+            raise f3.providers.ProviderError("cancel_locked")
+
+        client.cancel = cancel_locked
+        if create:
+            client.create_order = create
+        return client
+
+    monkeypatch.setattr(f3, "_adapter", adapter)
+
+
+def test_a_failed_seller_cancel_keeps_the_order_number_it_resent_and_applies_its_events(psp, portal, store_client,
+                                                                                      alerts, monkeypatch):
+    sid, pid, before, cs, ship_id, seen = _quiqup_unanswered(psp, portal, store_client, monkeypatch)
+    _cancel_refused(monkeypatch, during_cancel=_hold_shipped)  # shipped, reported before we knew its number
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship_id}/cancel")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "cancel_locked", r.text
+    row = _raw_shipment()
+    assert row["external_order_id"] == "26000001" and row["shipped_at"]  # kept, and its event applied
+    assert _stock(pid) == before - 2  # a failed cancel restocks nothing
+    with _db_lock, nc._conn() as con:
+        assert not con.execute("SELECT 1 FROM fulfillment_pending_events").fetchone()
+
+
+def test_a_refund_stop_that_cannot_cancel_keeps_the_order_number_it_found(psp, portal, store_client, shipbob,
+                                                                         alerts, monkeypatch):
+    sid, pid, before, cs, ship_id = _queued(portal, store_client, shipbob)
+    ref = _raw_shipment()["idempotency_uuid"]
+    shipbob.state["existing"] = [{"reference_id": ref, "id": 777}]  # the unanswered create did land
+
+    def create_unanswered(*a, **kw):
+        _refund_now(cs)  # the refund commits while the warehouse does not answer
+        raise f3.providers.ProviderError("timeout", transient=True)
+
+    _cancel_refused(monkeypatch, create=create_unanswered)
+    f3.submit(ship_id)
+    row = _raw_shipment()
+    assert (row["state"], row["hold_or_exception_reason"]) == ("EXCEPTION", "REFUNDED_CHECK_WAREHOUSE")
+    assert row["external_order_id"] == "777"  # its later events now find the row
+    assert _stock(pid) == before - 2
 
 
 def _counted(monkeypatch):

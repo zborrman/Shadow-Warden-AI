@@ -203,6 +203,7 @@ class FulfillmentError(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+        self.learned = ""  # a warehouse order number found on the way, set by _cancel_at_provider
 
 
 def _not_found() -> FulfillmentError:
@@ -724,12 +725,14 @@ def _stop_after_refund(s: Any, wh: dict[str, Any] | None, uncertain: int) -> tup
     """A refunded order whose send did not complete. When a create got no answer the warehouse may
     hold the order: it is looked up and cancelled before the stock goes back. If the warehouse
     cannot say, the shipment waits for the seller (who can cancel it) and nothing is restocked.
-    The last value is the warehouse's number for an order found and cancelled, else ""."""
+    The last value is the warehouse's number for an order found, cancelled or not, else ""."""
     learned = ""
     if uncertain:
         try:
             learned = _cancel_at_provider(dict(s) | {"create_uncertain": 1}, wh, resend=False)
-        except (FulfillmentError, providers.ProviderError):
+        except FulfillmentError as exc:  # the number found still goes on the row, with its events
+            return "EXCEPTION", "REFUNDED_CHECK_WAREHOUSE", 1, exc.learned
+        except providers.ProviderError:
             return "EXCEPTION", "REFUNDED_CHECK_WAREHOUSE", 1, ""
     return "CANCELED", "PAYMENT_REFUNDED", 0, learned
 
@@ -1403,7 +1406,8 @@ def _reconcile(s: Any, wh: dict[str, Any] | None, *, resend: bool = True) -> str
 
 def _cancel_at_provider(s: Any, wh: dict[str, Any] | None, *, resend: bool = True) -> str:
     """Cancel the shipment's order at the warehouse. Returns the order number cancelled ("" when
-    there was none); one learned by ``_reconcile`` is not on the row yet (``_record_learned``)."""
+    there was none); one learned by ``_reconcile`` is not on the row yet (``_record_learned``).
+    If the cancel fails, the error carries that number in ``learned`` (``_cancel_recording``)."""
     external = s["external_order_id"]
     if not external and s["create_uncertain"]:
         external = _reconcile(s, wh, resend=resend)
@@ -1418,8 +1422,21 @@ def _cancel_at_provider(s: Any, wh: dict[str, Any] | None, *, resend: bool = Tru
     except providers.ProviderError as exc:
         message = ("The warehouse already started picking, so it can no longer be cancelled here."
                    if exc.code == "cancel_locked" else "The warehouse system did not cancel the order.")
-        raise FulfillmentError(409 if not exc.transient else 502, exc.code, message) from exc
+        error = FulfillmentError(409 if not exc.transient else 502, exc.code, message)
+        error.learned = "" if s["external_order_id"] else external
+        raise error from exc
     return external
+
+
+def _cancel_recording(s: Any, wh: dict[str, Any] | None) -> None:
+    """``_cancel_at_provider`` for a claimed row: a number learned on the way goes on the row and
+    its kept events apply, whether the cancel went through or failed (nothing is restocked here)."""
+    try:
+        learned = _cancel_at_provider(s, wh)
+    except FulfillmentError as exc:
+        _record_learned(s, exc.learned)
+        raise
+    _record_learned(s, learned)
 
 
 def _left(row: Any) -> bool:
@@ -1474,7 +1491,7 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str, restock: bo
     try:
         if _RANK[s["state"]] >= _RANK["SHIPPED"] or s["shipped_at"]:
             raise FulfillmentError(409, "closed", "This order has left the warehouse or is already closed.")
-        _record_learned(s, _cancel_at_provider(s, wh))
+        _cancel_recording(s, wh)
         with _db_lock, _conn() as con:
             _still_mine(con, s)
             # Read again inside the transaction: a SHIPPED webhook can commit during the provider call
@@ -1556,7 +1573,7 @@ def _reroute(s: Any, wh: dict[str, Any] | None, store_id: str, warehouse_id: str
         return  # the same request again, under the same reference
     # Never two live orders for one payment. A number learned on the way, and what the warehouse
     # reported for it meanwhile, go on the row first: a shipped one refuses the requeue below.
-    _record_learned(s, _cancel_at_provider(s, wh))
+    _cancel_recording(s, wh)
     with _db_lock, _conn() as con:
         _still_mine(con, s)
         _refused_if_refunded(con, s["checkout_session_id"])  # a refund during the provider call
