@@ -1,0 +1,426 @@
+"""Wave 1 integrity: router mounting, hosted checkout, order requests, 3PL stock and spend.
+
+Every test here failed on the code before this change (except the pragma and all-or-nothing
+guards, which pin behaviour the new transaction code must keep).
+"""
+# ruff: noqa: F811, F401
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+
+from warden import app_factory
+from warden.m2m_store import fulfillment_3pl as f3
+from warden.m2m_store import native_checkout as nc
+from warden.m2m_store import order_requests as orq
+from warden.m2m_store import sales_agent
+from warden.m2m_store.inventory import _conn, _db_lock, _get_db_path, get_inventory
+
+from .test_ai_feeds import API, fresh
+from .test_ai_feeds import client as store_client
+from .test_fulfillment_3pl import _order, _pay, _raw_shipment, _setup, _shipments, shipbob, vault
+from .test_native_checkout import HOOK, PP, _buy, _row, _store, psp
+from .test_slack_connect import _as, portal, slack_env
+
+CONTACT = {"name": "Ada Buyer", "email": "ada@example.org", "address_line1": "1 Main St",
+           "city": "Austin", "postal_code": "73301"}
+
+
+@pytest.fixture
+def alerts(monkeypatch):
+    sent: list[tuple] = []
+    monkeypatch.setattr(f3.slack_connect, "notify", lambda *a, **kw: sent.append((a, kw)))
+    return sent
+
+
+def _stock(pid):
+    return get_inventory().get_product(pid).stock
+
+
+def _stripe(client, kind, obj, event_id=None):
+    raw = json.dumps({"id": event_id or "evt_" + secrets.token_hex(6), "type": kind,
+                      "data": {"object": obj}}).encode()
+    ts = str(int(time.time()))
+    sig = hmac.new(HOOK.encode(), ts.encode() + b"." + raw, hashlib.sha256).hexdigest()
+    return client.post(f"{API}/storefront/shop-a/webhooks/stripe", content=raw,
+                       headers={"Stripe-Signature": f"t={ts},v1={sig}"})
+
+
+def _paid(client, order, pi):
+    r = _stripe(client, "checkout.session.completed", {
+        "id": _row(order["checkout_session_id"])["provider_session_id"],
+        "client_reference_id": order["checkout_session_id"], "payment_status": "paid",
+        "payment_intent": pi, "amount_total": order["total_minor"], "currency": "usd"})
+    assert r.status_code == 200 and r.json()["applied"] is True, r.text
+
+
+def _refund(client, pi, amount, *, whole=True, event_id=None):
+    return _stripe(client, "charge.refunded", {"id": "ch_" + pi, "payment_intent": pi, "refunded": whole,
+                                               "amount_refunded": amount, "currency": "usd"}, event_id)
+
+
+# ── Routers fail loudly ───────────────────────────────────────────────────────
+
+def test_a_required_router_that_cannot_import_refuses_to_boot(monkeypatch):
+    monkeypatch.delenv("WARDEN_ALLOW_DEGRADED_ROUTERS", raising=False)
+    spec = app_factory.RouterSpec("warden.no_such_money_router", label="missing")
+    with pytest.raises(app_factory.RequiredRouterError):
+        app_factory.register_required_router(FastAPI(), spec)
+
+
+def test_the_dev_opt_out_boots_degraded_and_never_in_production(monkeypatch):
+    monkeypatch.setattr(app_factory, "FAILED_REQUIRED_ROUTERS", [])
+    monkeypatch.setenv("WARDEN_ALLOW_DEGRADED_ROUTERS", "true")
+    spec = app_factory.RouterSpec("warden.no_such_money_router", label="missing")
+    monkeypatch.setattr(app_factory.settings, "warden_env", "dev")
+    app_factory.register_required_router(FastAPI(), spec)
+    assert app_factory.FAILED_REQUIRED_ROUTERS == ["warden.no_such_money_router"]
+    monkeypatch.setattr(app_factory.settings, "warden_env", "production")
+    with pytest.raises(app_factory.RequiredRouterError):
+        app_factory.register_required_router(FastAPI(), spec)
+
+
+def test_health_names_a_missing_required_router(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from warden.api import system
+    monkeypatch.setattr(system, "FAILED_REQUIRED_ROUTERS", ["warden.m2m_store.api"])
+    app = FastAPI()
+    app.include_router(system.router)
+    body = TestClient(app).get("/health").json()
+    assert body["status"] == "degraded" and body["failed_routers"] == ["warden.m2m_store.api"]
+
+
+def test_every_money_router_is_mounted_as_required():
+    source = (Path(__file__).resolve().parents[2] / "main.py").read_text(encoding="utf-8")
+    for module in app_factory.REQUIRED_MONEY_ROUTERS:
+        assert f'register_required_router(app, _RouterSpec("{module}"' in source, module
+        assert f'register_router_safe(app, _RouterSpec("{module}"' not in source, module
+    assert not hasattr(app_factory, "OPTIONAL_ROUTERS")
+
+
+# ── SQLite discipline ─────────────────────────────────────────────────────────
+
+def test_a_store_connection_has_wal_busy_timeout_and_foreign_keys(fresh):
+    with _db_lock, _conn() as con:
+        assert con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        assert con.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+        assert con.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+
+# ── Order requests ────────────────────────────────────────────────────────────
+
+def _quote_shop(portal, store_client):
+    sid, pid = _store(portal, store_client)
+    r = store_client.post(f"{API}/stores/{sid}/shipping-zones", json={
+        "name": "US", "countries": ["US"], "currency": "USD", "rate_minor": 700,
+        "free_over_minor": None, "duty_estimate_bps": 1250, "min_days": 2, "max_days": 5})
+    assert r.status_code == 201, r.text
+    return sid, pid
+
+
+def _request(store_client, pid, qty=2):
+    r = store_client.post(f"{API}/storefront/shop-a/order-requests", json={
+        "items": [{"product_id": pid, "qty": qty}], "currency": "USD", "country": "US", "contact": CONTACT})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _move(store_client, rid, status):
+    return store_client.patch(f"{API}/order-requests/{rid}", json={"status": status})
+
+
+def test_a_payment_link_saved_meanwhile_survives_the_next_status_change(portal, store_client, psp):
+    _, pid = _quote_shop(portal, store_client)
+    rid = _request(store_client, pid)["id"]
+    assert _move(store_client, rid, "ACCEPTED").status_code == 200
+    with _db_lock, _conn() as con:
+        stale = con.execute("SELECT * FROM m2m_order_requests WHERE id=?", (rid,)).fetchone()
+    orq.set_payment_link(rid, stale["seller_tenant_id"], "https://buy.stripe.com/test_link")
+    orq._move(stale, orq.PAID, "seller")  # read before the link was saved
+    with _db_lock, _conn() as con:
+        history = json.loads(con.execute("SELECT history_json FROM m2m_order_requests WHERE id=?",
+                                         (rid,)).fetchone()[0])
+    assert [h.get("event") for h in history].count("payment_link") == 1
+    assert history[-1]["status"] == orq.PAID
+
+
+def test_accepting_is_all_or_nothing_even_when_the_status_write_fails(portal, store_client, psp):
+    _, pid = _quote_shop(portal, store_client)
+    rid = _request(store_client, pid)["id"]
+    before = _stock(pid)
+    with _db_lock, _conn() as con:
+        con.execute("CREATE TRIGGER w1_refuse BEFORE UPDATE OF status ON m2m_order_requests"
+                    " BEGIN SELECT RAISE(ABORT, 'refused'); END")
+    try:
+        with pytest.raises(sqlite3.DatabaseError):
+            orq.seller_move(rid, "tenant-a", orq.StatusChangeIn(status="ACCEPTED"))
+    finally:
+        with _db_lock, _conn() as con:
+            con.execute("DROP TRIGGER w1_refuse")
+    assert _stock(pid) == before  # the stock went back with the failed status write
+    assert _move(store_client, rid, "ACCEPTED").status_code == 200
+    assert _stock(pid) == before - 2
+
+
+def test_a_short_line_takes_nothing(portal, store_client, psp):
+    _, pid = _quote_shop(portal, store_client)
+    rid = _request(store_client, pid, qty=3)["id"]
+    get_inventory().update_stock(pid, -2)  # 1 left
+    assert _move(store_client, rid, "ACCEPTED").status_code == 409
+    assert _stock(pid) == 1
+
+
+def test_accept_waits_for_another_workers_write_instead_of_failing(portal, store_client, psp):
+    _, pid = _quote_shop(portal, store_client)
+    rid = _request(store_client, pid)["id"]
+    other = sqlite3.connect(_get_db_path(), timeout=5, isolation_level=None)  # a second worker
+    other.execute("BEGIN IMMEDIATE")
+    other.execute("UPDATE m2m_order_requests SET locale='fr' WHERE id=?", (rid,))
+    done: dict[str, object] = {}
+
+    def accept() -> None:
+        try:
+            done["view"] = orq.seller_move(rid, "tenant-a", orq.StatusChangeIn(status="ACCEPTED"))
+        except Exception as exc:  # reported through the assertion below
+            done["error"] = exc
+
+    t = threading.Thread(target=accept)
+    t.start()
+    time.sleep(0.4)
+    assert t.is_alive()  # waiting on the lock, not failed
+    other.execute("COMMIT")
+    other.close()
+    t.join(10)
+    assert "error" not in done and done["view"]["status"] == "ACCEPTED"
+    assert _stock(pid) == 1
+
+
+# ── Hosted checkout ───────────────────────────────────────────────────────────
+
+def test_paid_orders_lists_only_money_that_arrived(portal, store_client, psp):
+    sid, pid = _store(portal, store_client)
+    get_inventory().update_stock(pid, 10)
+    _buy(store_client, pid, qty=1)                            # stays OPEN
+    expired = _buy(store_client, pid, qty=1).json()
+    with _db_lock, nc._conn() as con:
+        con.execute("UPDATE checkout_sessions SET expires_at=1 WHERE id=?", (expired["checkout_session_id"],))
+    paid = _buy(store_client, pid, qty=1).json()
+    _paid(store_client, paid, "pi_paid")
+    refunded = _buy(store_client, pid, qty=1).json()
+    _paid(store_client, refunded, "pi_back")
+    assert _refund(store_client, "pi_back", refunded["total_minor"]).status_code == 200
+    listed = portal.get(f"/portal/stores/{sid}/paid-orders", headers=_as()).json()["orders"]
+    assert [o["checkout_session_id"] for o in listed] == [paid["checkout_session_id"]]
+
+
+def test_a_payplus_callback_before_the_page_reference_is_stored_still_pays(portal, store_client, psp, monkeypatch):
+    _, pid = _store(portal, store_client, "payplus")
+    seen: dict[str, object] = {}
+
+    def fast_provider(url, **kw):
+        sid = kw["json"]["more_info"]
+        with _db_lock, nc._conn() as con:
+            total = con.execute("SELECT total_minor FROM checkout_sessions WHERE id=?", (sid,)).fetchone()[0]
+        raw = json.dumps({"transaction_type": "Charge", "transaction": {
+            "uid": "tx-fast", "status_code": "000", "payment_request_uid": "page-fast", "more_info": sid,
+            "amount": total / 100, "currency": "USD"}}, separators=(",", ":")).encode()
+        sig = base64.b64encode(hmac.new(PP["secret_key"].encode(), raw, hashlib.sha256).digest()).decode()
+        seen["result"] = nc.handle_webhook("shop-a", "payplus", raw, {"hash": sig, "user-agent": "PayPlus"})
+        return {"data": {"page_request_uid": "page-fast", "payment_page_link": "https://pp.example/pay"}}
+
+    monkeypatch.setattr(nc, "_post", fast_provider)
+    r = _buy(store_client, pid)
+    assert r.status_code == 201, r.text
+    assert seen["result"]["applied"] is True
+    row = _row(r.json()["checkout_session_id"])
+    assert (row["state"], row["provider_session_id"]) == ("PAID", "page-fast")
+
+
+def test_a_late_callback_with_another_page_reference_is_refused(portal, store_client, psp):
+    _, pid = _store(portal, store_client, "payplus")
+    order = _buy(store_client, pid).json()
+    from .test_native_checkout import _payplus_hook
+    assert _payplus_hook(store_client, order, ref="another-page").status_code == 409
+    assert _row(order["checkout_session_id"])["state"] == "OPEN"
+
+
+def test_order_requests_and_checkout_quote_the_same_shipping_and_duty(portal, store_client, psp):
+    _, pid = _quote_shop(portal, store_client)
+    request = _request(store_client, pid)
+    session = _buy(store_client, pid).json()
+    assert session["currency"] == request["currency"] == "USD"
+    assert session["subtotal_minor"] == request["subtotal_minor"]
+    assert session["shipping_minor"] == request["shipping_minor"] == 700
+    assert session["duty_estimate_minor"] == request["duty_estimate_minor"] > 0
+    assert session["total_minor"] == request["total_minor"]  # duty is never charged
+
+
+# ── Refunds and disputes ──────────────────────────────────────────────────────
+
+def test_a_refund_before_the_warehouse_has_it_cancels_and_restocks_once(psp, portal, store_client, shipbob,
+                                                                        alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    order = _order(store_client, pid)
+    shipbob.state["status"] = 503  # never reaches the warehouse: stays QUEUED
+    _pay(store_client, order, address={})  # no address: UNROUTED, nothing reserved
+    cs = order["checkout_session_id"]
+    with _db_lock, nc._conn() as con:
+        con.execute("INSERT OR REPLACE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id,"
+                    " provider, payment_ref, updated_at) VALUES(?,?,?,?,?,?)",
+                    (cs, sid, "tenant-a", "stripe", "pi_ship", "x"))
+    assert _stock(pid) == before - 2
+    r = _refund(store_client, "pi_ship", order["total_minor"], event_id="evt_refund")
+    assert r.json()["applied"] is True
+    assert _row(cs)["state"] == "REFUNDED"
+    assert _shipments(store_client, sid)[0]["state"] == "CANCELED"
+    assert _stock(pid) == before
+    assert _refund(store_client, "pi_ship", order["total_minor"], event_id="evt_refund").json()["applied"] is False
+    _refund(store_client, "pi_ship", order["total_minor"], event_id="evt_refund_again")
+    assert _stock(pid) == before  # replayed or repeated: restocked once
+
+
+def test_a_refund_after_dispatch_is_flagged_not_restocked(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    order = _order(store_client, pid)
+    _pay(store_client, order)  # SUBMITTED to ShipBob
+    cs = order["checkout_session_id"]
+    with _db_lock, nc._conn() as con:
+        con.execute("INSERT OR REPLACE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id,"
+                    " provider, payment_ref, updated_at) VALUES(?,?,?,?,?,?)",
+                    (cs, sid, "tenant-a", "stripe", "pi_sent", "x"))
+    assert _refund(store_client, "pi_sent", order["total_minor"]).json()["applied"] is True
+    assert _row(cs)["state"] == "REFUNDED" and _stock(pid) == before - 2
+    assert _shipments(store_client, sid)[0]["state"] == "SUBMITTED"
+    with _db_lock, nc._conn() as con:
+        assert con.execute("SELECT note FROM checkout_aftercare WHERE checkout_session_id=?",
+                           (cs,)).fetchone()[0] == "refunded_check_return"
+
+
+def test_the_payment_intent_is_kept_and_a_dispute_holds_an_unsent_order(psp, portal, store_client, shipbob,
+                                                                       alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    order = _order(store_client, pid)
+    _paid(store_client, order, "pi_disputed")  # no address in this event: UNROUTED
+    cs = order["checkout_session_id"]
+    r = _stripe(store_client, "charge.dispute.created", {"id": "dp_1", "payment_intent": "pi_disputed",
+                                                          "amount": order["total_minor"], "currency": "usd"})
+    assert r.json()["applied"] is True
+    assert _row(cs)["state"] == "DISPUTED"
+    ship = _shipments(store_client, sid)[0]
+    assert (ship["state"], ship["hold_or_exception_reason"]) == ("ON_HOLD", "PAYMENT_DISPUTED")
+    listed = portal.get(f"/portal/stores/{sid}/paid-orders", headers=_as()).json()["orders"]
+    assert listed[0]["state"] == "DISPUTED" and listed[0]["aftercare"] == "disputed_on_hold"
+    # A late "completed" never turns the dispute back into a plain payment.
+    _stripe(store_client, "checkout.session.completed", {
+        "id": _row(cs)["provider_session_id"], "client_reference_id": cs, "payment_status": "paid",
+        "payment_intent": "pi_disputed", "amount_total": order["total_minor"], "currency": "usd"})
+    assert _row(cs)["state"] == "DISPUTED"
+
+
+def test_a_part_refund_keeps_the_order_paid_and_flags_it(portal, store_client, psp):
+    _, pid = _store(portal, store_client)
+    before = _stock(pid)
+    order = _buy(store_client, pid).json()
+    _paid(store_client, order, "pi_part")
+    assert _refund(store_client, "pi_part", 100, whole=False).json()["applied"] is True
+    assert _row(order["checkout_session_id"])["state"] == "PAID" and _stock(pid) == before - 2
+
+
+def test_a_refund_for_a_payment_that_is_not_ours_changes_nothing(portal, store_client, psp):
+    _store(portal, store_client)
+    assert _refund(store_client, "pi_unknown", 500).json()["applied"] is False
+
+
+# ── 3PL stock ─────────────────────────────────────────────────────────────────
+
+def test_cancelling_an_unsent_shipment_restocks_once(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    shipbob.state["status"] = 503
+    order = _order(store_client, pid)
+    _pay(store_client, order)
+    ship = _shipments(store_client, sid)[0]
+    assert ship["state"] == "QUEUED" and _stock(pid) == before - 2
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    assert r.status_code == 200, r.text
+    assert _stock(pid) == before
+    with _db_lock, f3._conn() as con:
+        assert f3.payment_reversed(con, order["checkout_session_id"], refunded=True) == "canceled"
+    assert _stock(pid) == before  # a refund after the cancel restocks nothing more
+
+
+def _event(state, topic="x"):
+    return {"ref": "", "external": "", "state": state, "at": "", "carrier": "", "number": "", "url": "",
+            "topic": topic}
+
+
+def _apply(state):
+    with _db_lock, f3._conn() as con:
+        s = con.execute("SELECT * FROM fulfillment_shipments").fetchone()
+        return f3._apply_event(con, s, _event(state))
+
+
+def test_a_hold_before_the_warehouse_has_the_order_keeps_the_stock_reserved(psp, portal, store_client,
+                                                                          shipbob, alerts):
+    sid, pid, wh = _setup(portal, store_client)
+    shipbob.state["status"] = 503
+    _pay(store_client, _order(store_client, pid))
+    _apply("ON_HOLD")
+    cell = store_client.get(f"{API}/stores/{sid}/inventory-matrix").json()["rows"][0]["cells"][0]
+    assert (cell["on_hand"], cell["reserved"]) == (10, 2)
+    assert _raw_shipment()["reservation_open"] == 1
+
+
+def test_a_fault_after_shipping_never_moves_the_order_back(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    _pay(store_client, _order(store_client, pid))
+    for state in ("SHIPPED", "EXCEPTION", "PICKING", "CANCELED", "ON_HOLD"):
+        _apply(state)
+    assert _raw_shipment()["state"] == "EXCEPTION"
+    _apply("DELIVERED")
+    assert _raw_shipment()["state"] == "DELIVERED"
+    ship = _shipments(store_client, sid)[0]
+    r = store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/retry-or-reroute", json={})
+    assert r.status_code == 409
+
+
+def test_a_completed_return_restocks_once(psp, portal, store_client, shipbob, alerts):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    _pay(store_client, _order(store_client, pid))
+    for state in ("SHIPPED", "DELIVERED", "RETURN_INITIATED", "RETURN_COMPLETED", "RETURN_COMPLETED"):
+        _apply(state)
+    assert _stock(pid) == before
+
+
+# ── Reservations, dead code, spend ────────────────────────────────────────────
+
+def test_a_sale_cannot_consume_a_hold_for_another_product_or_amount(fresh):
+    inv = get_inventory()
+    from warden.m2m_store.models import Product
+    a = inv.add_product(Product(name="A", price_base=1, stock=5), tenant_id="t")
+    b = inv.add_product(Product(name="B", price_base=1, stock=5), tenant_id="t")
+    res = inv.reserve(a.id, 2)
+    assert inv.commit_stock(b.id, 2, res) is False
+    assert inv.commit_stock(a.id, 3, res) is False
+    assert inv.get_product(a.id).reserved == 2 and inv.get_product(b.id).stock == 5
+    assert inv.commit_stock(a.id, 2, res) is True
+    assert (inv.get_product(a.id).stock, inv.get_product(a.id).reserved) == (3, 0)
+
+
+def test_the_unused_agent_stock_hold_is_gone():
+    assert not hasattr(sales_agent, "hold_stock")
+    assert sales_agent.native_checkout_enabled() is False

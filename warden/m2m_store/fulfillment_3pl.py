@@ -40,7 +40,7 @@ from warden.db.ddl_registry import register
 from . import providers_3pl as providers
 from . import slack_connect, telemetry
 from . import storefront as sf
-from .inventory import _conn, _db_lock
+from .inventory import _conn, _db_lock, add_stock_in
 
 log = logging.getLogger("warden.m2m_store.3pl")
 
@@ -107,6 +107,13 @@ register("m2m_store", "fulfillment_3pl", """
         level_seq         INTEGER NOT NULL DEFAULT -1,
         updated_at        TEXT NOT NULL,
         PRIMARY KEY (warehouse_id, sku)
+    );
+    CREATE TABLE IF NOT EXISTS fulfillment_stock_restorations (
+        checkout_session_id TEXT PRIMARY KEY,
+        store_id            TEXT NOT NULL,
+        tenant_id           TEXT NOT NULL,
+        reason              TEXT NOT NULL,
+        restored_at         TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS fulfillment_shipments (
         id                       TEXT PRIMARY KEY,
@@ -429,6 +436,65 @@ def _close_reservation(con: Any, shipment: Any, *, shipped: bool) -> None:
             "UPDATE warehouse_inventory SET reserved=MAX(0, reserved-?), on_hand=MAX(0, on_hand-?), updated_at=?"
             " WHERE warehouse_id=? AND sku=?",
             (line["qty"], line["qty"] if shipped else 0, _now(), shipment["warehouse_id"], line["sku"]))
+
+
+def restore_order_stock(con: Any, session_id: str, reason: str) -> bool:
+    """Give a paid order's units back to the store's stock, at most once per order.
+
+    The units are those the payment took (the checkout session's lines). Inside the caller's
+    transaction: the ledger row and the stock move together, so a replayed refund, a cancel after
+    it or a completed return finds the row and restores nothing more.
+    """
+    r = con.execute("SELECT store_id, tenant_id, line_items_json FROM checkout_sessions WHERE id=?",
+                    (session_id,)).fetchone()
+    if r is None:
+        return False
+    if con.execute("INSERT OR IGNORE INTO fulfillment_stock_restorations(checkout_session_id, store_id,"
+                   " tenant_id, reason, restored_at) VALUES(?,?,?,?,?)",
+                   (session_id, r["store_id"], r["tenant_id"], reason[:40], _now())).rowcount != 1:
+        return False
+    for line in json.loads(r["line_items_json"]):
+        add_stock_in(con, line["product_id"], int(line["qty"]))
+    return True
+
+
+def payment_reversed(con: Any, session_id: str, *, refunded: bool) -> str:
+    """What a refunded (``refunded``) or disputed payment does to its shipment. No provider is called.
+
+    "canceled": not yet with the warehouse, so the shipment is stopped and the stock returns once.
+    "on_hold": a dispute on an order not yet sent; it waits for the seller.
+    "review": the order may already be with the warehouse or the carrier, or there is no shipment
+    record; the seller decides (a return), nothing is restocked here.
+    """
+    s = con.execute("SELECT * FROM fulfillment_shipments WHERE checkout_session_id=?", (session_id,)).fetchone()
+    if s is None:
+        return "review"
+    if s["state"] == "CANCELED" and not s["shipped_at"]:
+        if refunded:
+            restore_order_stock(con, session_id, "payment_refunded")
+        return "canceled"
+    now = int(time.time())
+    unsent = ("(state IN ('UNROUTED','QUEUED') OR (state='ON_HOLD' AND hold_or_exception_reason="
+              "'PAYMENT_DISPUTED')) AND external_order_id='' AND create_uncertain=0"
+              " AND late_external_order_id='' AND submit_lock_until<?")
+    # A new dispatch token in the same statement: a submit that claims the row later finds no QUEUED
+    # row, and one that already claimed it holds the lock, which this condition refuses.
+    if refunded:
+        moved = con.execute(
+            "UPDATE fulfillment_shipments SET state='CANCELED', hold_or_exception_reason='PAYMENT_REFUNDED',"
+            " dispatch_token=?, terminal_at=COALESCE(terminal_at, ?), updated_at=?, encrypted_shipping_pii=NULL,"
+            f" pii_scrubbed_at=? WHERE id=? AND {unsent}",
+            (uuid.uuid4().hex, _now(), _now(), _now(), s["id"], now)).rowcount
+        if moved:
+            _close_reservation(con, s, shipped=False)
+            restore_order_stock(con, session_id, "payment_refunded")
+            return "canceled"
+        return "review"
+    moved = con.execute(
+        "UPDATE fulfillment_shipments SET state='ON_HOLD', hold_or_exception_reason='PAYMENT_DISPUTED',"
+        f" dispatch_token=?, updated_at=? WHERE id=? AND {unsent}",
+        (uuid.uuid4().hex, _now(), s["id"], now)).rowcount
+    return "on_hold" if moved else "review"
 
 
 # ── From a paid order to a shipment ───────────────────────────────────────────
@@ -1169,7 +1235,7 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str) -> dict[str
     """Stops the shipment only. The buyer's payment is not refunded by this."""
     s, wh = _claim(shipment_id, store_id, tenant_id)
     try:
-        if _RANK[s["state"]] >= _RANK["SHIPPED"]:
+        if _RANK[s["state"]] >= _RANK["SHIPPED"] or s["shipped_at"]:
             raise FulfillmentError(409, "closed", "This order has left the warehouse or is already closed.")
         _cancel_at_provider(s, wh)
         with _db_lock, _conn() as con:
@@ -1178,6 +1244,8 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str) -> dict[str
             con.execute("UPDATE fulfillment_shipments SET state='CANCELED', hold_or_exception_reason=NULL,"
                         " terminal_at=COALESCE(terminal_at, ?), updated_at=?, encrypted_shipping_pii=NULL,"
                         " pii_scrubbed_at=? WHERE id=?", (_now(), _now(), _now(), shipment_id))
+            if not s["shipped_at"]:  # the units never left: back on sale, once
+                restore_order_stock(con, s["checkout_session_id"], "shipment_canceled")
             r = _owned_shipment(con, shipment_id, store_id, tenant_id)
     finally:
         _unclaim(shipment_id, s["dispatch_token"])
@@ -1200,7 +1268,8 @@ def retry_or_reroute(shipment_id: str, store_id: str, tenant_id: str, warehouse_
 
 
 def _reroute(s: Any, wh: dict[str, Any] | None, store_id: str, warehouse_id: str) -> None:
-    if s["state"] not in RETRYABLE:
+    if s["state"] not in RETRYABLE or s["shipped_at"]:
+        # A hold or a fault after the carrier took the parcel must not send the goods a second time.
         raise FulfillmentError(409, "state", "Only a queued, held or failed order can be sent again.")
     if not s["encrypted_shipping_pii"]:
         raise FulfillmentError(409, "address_unavailable",
@@ -1243,15 +1312,25 @@ _CUSTOM_STATES = {"picking": "PICKING", "on_hold": "ON_HOLD", "exception": "EXCE
                   "return_initiated": "RETURN_INITIATED", "return_completed": "RETURN_COMPLETED"}
 
 
-def _may_move(current: str, new: str) -> bool:
+def _floor(s: Any) -> int:
+    """The furthest a shipment has been: a hold or a fault after it does not undo that."""
+    if s["delivered_at"]:
+        return _RANK["DELIVERED"]
+    return _RANK["SHIPPED"] if s["shipped_at"] else 0
+
+
+def _may_move(current: str, new: str, floor: int = 0) -> bool:
     if current == new or current in ("CANCELED", "RETURN_COMPLETED"):
         return False
     if current == "DELIVERED":
         return new.startswith("RETURN_")
-    if new in ("ON_HOLD", "EXCEPTION", "CANCELED"):
-        return _RANK[current] < _RANK["SHIPPED"] or new == "EXCEPTION"
+    if new == "EXCEPTION":
+        return True
+    if new in ("ON_HOLD", "CANCELED"):
+        return _RANK[current] < _RANK["SHIPPED"] and floor < _RANK["SHIPPED"]
     if current in ("ON_HOLD", "EXCEPTION"):
-        return new not in ("QUEUED", "UNROUTED")
+        # Out of a hold or a fault: forward from where the shipment had got to, never back.
+        return new not in ("QUEUED", "UNROUTED") and _RANK[new] >= floor
     return _RANK[new] > _RANK[current]
 
 
@@ -1415,7 +1494,7 @@ def _apply_event(con: Any, s: Any, event: dict[str, Any]) -> tuple[bool, bool]:
     """(applied, state changed). States only move forward; a final one is never undone."""
     if event["at"] and event["at"] < s["provider_state_at"]:
         return False, False
-    new = event["state"] if event["state"] and _may_move(s["state"], event["state"]) else s["state"]
+    new = event["state"] if event["state"] and _may_move(s["state"], event["state"], _floor(s)) else s["state"]
     now = _now()
     # Only an accepted, not-future event moves the stale-event mark: else it would hide real ones.
     limit = (datetime.now(UTC) + timedelta(seconds=TOLERANCE_S)).isoformat(timespec="microseconds")
@@ -1433,7 +1512,16 @@ def _apply_event(con: Any, s: Any, event: dict[str, Any]) -> tuple[bool, bool]:
          s["terminal_at"] or (now if new in (*FINAL_STATES, "RETURN_INITIATED") else None), s["id"]))
     if new == s["state"]:
         return True, False
-    _close_reservation(con, s, shipped=new != "CANCELED")
+    if new == "CANCELED":
+        _close_reservation(con, s, shipped=False)
+        if not s["shipped_at"]:  # cancelled at the warehouse before it left: back on sale, once
+            restore_order_stock(con, s["checkout_session_id"], "shipment_canceled")
+    elif new not in ("ON_HOLD", "EXCEPTION"):
+        # A hold or a fault before the warehouse took the order keeps the stock reserved: only a
+        # state the warehouse reaches by having the order hands the stock over.
+        _close_reservation(con, s, shipped=True)
+    if new == "RETURN_COMPLETED":
+        restore_order_stock(con, s["checkout_session_id"], "return_completed")
     return True, True
 
 
@@ -1499,10 +1587,13 @@ def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
                           (store_id, tenant_id)).fetchall()
         asn = con.execute("SELECT * FROM warehouse_inbounds WHERE store_id=? AND tenant_id=?",
                           (store_id, tenant_id)).fetchall()
+        back = con.execute("SELECT checkout_session_id, reason, restored_at FROM fulfillment_stock_restorations"
+                           " WHERE store_id=? AND tenant_id=?", (store_id, tenant_id)).fetchall()
     return {"warehouses": [{k: w[k] for k in ("id", *_COLUMNS, "credentials_hint")} for w in wh],
             "warehouse_inventory": [dict(r) for r in inv],
             "shipments": [_shipment_view(r) for r in shp],
-            "inbounds": [_inbound_view(r) for r in asn]}
+            "inbounds": [_inbound_view(r) for r in asn],
+            "stock_restorations": [dict(r) for r in back]}
 
 
 def wipe_store(con: Any, store_id: str) -> None:
@@ -1520,6 +1611,7 @@ PURGE_SQL = {
                                   " (SELECT id FROM warehouse_locations WHERE tenant_id=?)",
     "fulfillment_pending_events": "DELETE FROM fulfillment_pending_events WHERE tenant_id=?",
     "fulfillment_shipments": "DELETE FROM fulfillment_shipments WHERE tenant_id=?",
+    "fulfillment_stock_restorations": "DELETE FROM fulfillment_stock_restorations WHERE tenant_id=?",
     "warehouse_inbounds": "DELETE FROM warehouse_inbounds WHERE tenant_id=?",
     "warehouse_inventory": "DELETE FROM warehouse_inventory WHERE tenant_id=?",
     "warehouse_locations": "DELETE FROM warehouse_locations WHERE tenant_id=?",

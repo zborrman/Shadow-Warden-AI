@@ -32,6 +32,7 @@ from pydantic import BaseModel
 import warden.circuit_breaker as circuit_breaker
 from warden.analytics import logger as event_logger
 from warden.api.ws_events import subscriber_count as ws_subscriber_count
+from warden.app_factory import FAILED_REQUIRED_ROUTERS
 from warden.auth_guard import AuthResult, require_api_key, set_default_rate_limit
 from warden.cache import _get_client as get_redis_client
 from warden.cache import check_redis_health
@@ -68,10 +69,15 @@ async def health():
     cb_state = await asyncio.to_thread(lambda: circuit_breaker.get_state(get_redis_client()))
     if cb_state.get("status") == "open":
         overall = "degraded"
+    # A required router that failed under the dev-only opt-out (app_factory): never "ok".
+    failed_routers = list(FAILED_REQUIRED_ROUTERS)
+    if failed_routers:
+        overall = "degraded"
 
     return {
         "status":           overall,
         "service":          "warden-gateway",
+        "failed_routers":   failed_routers,
         "evolution":        runtime.evolve is not None,
         # The backend actually serving calls. Differs from the configured
         # choice after an auto-mode demotion, which is the only place an
@@ -227,6 +233,8 @@ async def health_pipeline(deep: bool = False) -> dict:
         log.debug("suppressed exception: %r", _exc)
 
     degraded = [k for k, v in stages.items() if v["status"] not in ("ok", "loading")]
+    if FAILED_REQUIRED_ROUTERS:
+        degraded.append("routers")
 
     # Deep mode: live canary self-test through the real pipeline.
     canary: dict | None = None
@@ -277,6 +285,7 @@ async def health_pipeline(deep: bool = False) -> dict:
         "pqc":             pqc,
         "journal":         journal,
         "degraded_stages": degraded,
+        "failed_routers":  list(FAILED_REQUIRED_ROUTERS),
     }
     if canary is not None:
         result["canary"] = canary

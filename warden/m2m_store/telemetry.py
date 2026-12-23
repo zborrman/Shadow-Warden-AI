@@ -62,7 +62,7 @@ CHANNELS = frozenset({"storefront_chat", "mcp_jsonrpc", "embed_widget"})
 ACTIONS = frozenset({"search_catalog", "compare_products", "chat_turn"})
 CHECKOUT_ACTIONS = frozenset({"QUOTE_ONLY", "CLIENT_CART_HANDOFF", "NATIVE_CHECKOUT"})
 ORDER_PROVIDERS = frozenset({"stripe", "payplus"})
-ORDER_STATUSES = frozenset({"created", "paid", "failed"})
+ORDER_STATUSES = frozenset({"created", "paid", "failed", "refunded", "partially_refunded", "disputed"})
 SECURITY_REASONS = frozenset({
     "prompt_injection", "quarantine_tripped", "widget_origin_mismatch", "rate_limit_429",
     "checkout_bad_signature", "checkout_amount_mismatch", "3pl_bad_signature",

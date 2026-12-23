@@ -1426,7 +1426,7 @@ register_router_safe(app, _RouterSpec("warden.syndicates.invites_router", attr="
 
 register_router_safe(app, _RouterSpec("warden.communities.router", label="Business Communities mounted at /communities"))
 
-register_router_safe(app, _RouterSpec("warden.billing.router", label="Billing API mounted at /billing"))
+register_required_router(app, _RouterSpec("warden.billing.router", label="Billing API mounted at /billing"))
 
 register_router_safe(app, _RouterSpec("warden.api.monitor", label="Uptime Monitor API mounted at /monitors"))
 
@@ -1504,7 +1504,7 @@ except ImportError:
 
 register_router_safe(app, _RouterSpec("warden.api.config_api", label="Settings API mounted at /api/settings (Tier-1 approval gate)"))
 
-register_router_safe(app, _RouterSpec("warden.api.webhook", label="Lemon Squeezy webhook receiver mounted at POST /billing/webhook"))
+register_required_router(app, _RouterSpec("warden.api.webhook", label="Lemon Squeezy webhook receiver mounted at POST /billing/webhook"))
 
 register_router_safe(app, _RouterSpec("warden.api.integrations", label="Integrations router mounted at /integrations (IN-16/17/18/20)"))
 
@@ -1560,13 +1560,13 @@ register_router_safe(app, _RouterSpec("warden.communities.model_share", label="C
 
 register_router_safe(app, _RouterSpec("warden.api.settings", label="Settings API mounted at /settings (FE-41)"))
 
-register_router_safe(app, _RouterSpec("warden.business_community.agentic_commerce.api", label="Agentic Commerce mounted at /business-community/commerce (CM-40)"))
+register_required_router(app, _RouterSpec("warden.business_community.agentic_commerce.api", label="Agentic Commerce mounted at /business-community/commerce (CM-40)"))
 
 register_router_safe(app, _RouterSpec("warden.semantic_layer.api", label="Semantic Layer mounted at /semantic-layer (FE-42)"))
 
 register_router_safe(app, _RouterSpec("warden.blockchain.api", label="Web3 on-chain mandates mounted at /web3/mandates (Phase 1)"))
 
-register_router_safe(app, _RouterSpec("warden.m2m_store.api", label="M2M Commerce Store mounted at /m2m-store (Enterprise)"))
+register_required_router(app, _RouterSpec("warden.m2m_store.api", label="M2M Commerce Store mounted at /m2m-store (Enterprise)"))
 
 register_router_safe(app, _RouterSpec("warden.tax.api", label="Tax & Compliance mounted at /tax (Phase 3)"))
 
@@ -1617,7 +1617,7 @@ register_router_safe(app, _RouterSpec("warden.streams.api", label="Event Streami
 
 register_router_safe(app, _RouterSpec("warden.tokenomics.api", label="Agent Tokenomics (WAT) mounted at /tokenomics"))
 
-register_router_safe(app, _RouterSpec("warden.payments.api", label="USDC Payments mounted at /payments"))
+register_required_router(app, _RouterSpec("warden.payments.api", label="USDC Payments mounted at /payments"))
 
 register_router_safe(app, _RouterSpec("warden.security.api", label="ANS Certificate Authority mounted at /marketplace/agents/{id}/certificate"))
 
@@ -1985,7 +1985,7 @@ from warden.app_factory import (  # noqa: E402, I001
 )
 _register_staff_routers(app)
 register_router_safe(app, _RouterSpec("warden.mcp.gateway", label="MCP Paid Tools /mcp"))
-register_router_safe(app, _RouterSpec("warden.api.acp", label="ACP Protocol /acp"))
+register_required_router(app, _RouterSpec("warden.api.acp", label="ACP Protocol /acp"))
 
 # Turso schema migrations — only run when TURSO_AUTO_MIGRATE=true
 if os.getenv("TURSO_AUTO_MIGRATE", "false").lower() == "true":

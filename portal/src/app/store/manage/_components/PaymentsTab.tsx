@@ -25,6 +25,15 @@ interface PaymentConfig {
   webhook_urls: Record<Provider, string>
 }
 
+// What a refund or a dispute did to the order (native_checkout._apply_reversal).
+const AFTERCARE: Record<string, string> = {
+  refunded_restocked: 'refunded, shipment stopped, stock returned',
+  refunded_check_return: 'refunded after it was sent, check for a return',
+  disputed_on_hold: 'disputed, shipment on hold',
+  disputed_check_shipment: 'disputed, check the shipment',
+  partially_refunded_check_return: 'partly refunded, check for a return',
+}
+
 interface PaidOrder {
   checkout_session_id: string
   state: string
@@ -33,6 +42,7 @@ interface PaidOrder {
   total_minor: number
   items: { title: string; qty: number }[]
   oversold: boolean
+  aftercare?: string
   created_at: string
   paid_at: string | null
 }
@@ -185,7 +195,7 @@ export function PaymentsTab({ store }: { store: Store }) {
             </div>
             <p className="mt-1 text-xs text-slate-400">
               {provider === 'stripe'
-                ? 'Add it in Stripe with the events checkout.session.completed, checkout.session.expired, checkout.session.async_payment_succeeded and checkout.session.async_payment_failed. An order is marked paid only when this endpoint is called.'
+                ? 'Add it in Stripe with the events checkout.session.completed, checkout.session.expired, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed, charge.refunded and charge.dispute.created. An order is marked paid only when this endpoint is called; a refund or a dispute is shown on the order.'
                 : 'Sent to PayPlus with each payment page. An order is marked paid only when PayPlus calls it.'}
             </p>
           </div>
@@ -221,7 +231,7 @@ export function PaymentsTab({ store }: { store: Store }) {
                     <td className="pr-3">{o.items.map(i => `${i.qty} × ${i.title}`).join(', ')}</td>
                     <td className="pr-3 font-mono">{fromMinor(o.total_minor, o.currency)} {o.currency}</td>
                     <td className="pr-3">{o.provider === 'stripe' ? 'Stripe' : 'PayPlus'}</td>
-                    <td>{o.state}{o.oversold ? ' · stock was short' : ''}</td>
+                    <td>{o.state}{o.oversold ? ' · stock was short' : ''}{o.aftercare ? ` · ${AFTERCARE[o.aftercare] ?? o.aftercare}` : ''}</td>
                   </tr>
                 ))}
               </tbody>

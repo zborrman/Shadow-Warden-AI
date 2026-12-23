@@ -85,6 +85,42 @@ def _conn() -> Generator[sqlite3.Connection, None, None]:
         yield con
 
 
+@contextmanager
+def immediate_tx() -> Generator[sqlite3.Connection, None, None]:
+    """One write transaction taken before the first read: ``BEGIN IMMEDIATE``.
+
+    For a read-then-write that must hold across uvicorn workers (stock, then a status). Under WAL a
+    deferred read followed by a write can fail with SQLITE_BUSY_SNAPSHOT, which busy_timeout does not
+    retry; IMMEDIATE takes the write lock first, so the read is already the one the write sees.
+    Every statement inside must use the yielded connection: a nested ``_conn()`` on this thread opens
+    a second connection, whose write would wait on this one and fail as "database is locked".
+    The pragmas (WAL, busy_timeout=5000, foreign_keys=ON) come from ``open_db``'s ``init_pragmas``.
+    """
+    with _db_lock, _conn() as con:
+        if con.in_transaction:  # an implicit transaction left by the connection's previous user
+            con.commit()
+        con.execute("BEGIN IMMEDIATE")
+        yield con
+
+
+def take_stock_in(con: sqlite3.Connection, product_id: str, qty: int) -> bool:
+    """Take ``qty`` unreserved units inside the caller's transaction; False when they are not there."""
+    return con.execute(
+        "UPDATE m2m_products SET data_json=json_set(data_json,'$.stock',"
+        f" {_STOCK} - ?) WHERE id=? AND ? > 0 AND {_STOCK} - {_RESERVED} >= ?",
+        (qty, product_id, qty, qty),
+    ).rowcount == 1
+
+
+def add_stock_in(con: sqlite3.Connection, product_id: str, qty: int) -> None:
+    """Give ``qty`` units back inside the caller's transaction."""
+    con.execute(
+        "UPDATE m2m_products SET data_json=json_set(data_json,'$.stock',"
+        f" MAX(0, {_STOCK} + ?)) WHERE id=?",
+        (max(0, int(qty)), product_id),
+    )
+
+
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -236,13 +272,21 @@ class InventoryManager:
         return cur.rowcount == 1
 
     @staticmethod
-    def _claim_reservation(con: sqlite3.Connection, reservation_id: str) -> sqlite3.Row | None:
-        """Mark a reservation released exactly once; return it, or None if already released."""
+    def _claim_reservation(con: sqlite3.Connection, reservation_id: str,
+                           product_id: str | None = None, qty: int | None = None) -> sqlite3.Row | None:
+        """Mark a reservation released exactly once; return it, or None if already released.
+
+        With ``product_id``/``qty`` only a reservation for that product and quantity is claimed: a
+        sale must not consume a hold taken for another product or another amount.
+        """
         row = con.execute(
             "SELECT product_id, qty FROM m2m_reservations WHERE reservation_id=?",
             (reservation_id,),
         ).fetchone()
         if row is None:
+            return None
+        if (product_id is not None and row["product_id"] != product_id) or (
+                qty is not None and row["qty"] != qty):
             return None
         cur = con.execute(
             "UPDATE m2m_reservations SET released=1 WHERE reservation_id=? AND released=0",
@@ -271,8 +315,21 @@ class InventoryManager:
         reservation lapsed (or there is none) the sale needs unreserved stock,
         checked in the same statement that deducts it.
         """
+        if qty <= 0:
+            return False
         with _db_lock, _conn() as con:
-            held = self._claim_reservation(con, reservation_id) if reservation_id else None
+            if reservation_id:
+                held = self._claim_reservation(con, reservation_id, product_id, qty)
+                if held is None:
+                    # Unknown, already used, or held for another product or amount: never fall
+                    # through to unreserved stock, which would leave the hold and take more.
+                    mismatch = con.execute(
+                        "SELECT 1 FROM m2m_reservations WHERE reservation_id=? AND released=0",
+                        (reservation_id,)).fetchone()
+                    if mismatch is not None:
+                        return False
+            else:
+                held = None
             if held is not None:
                 con.execute(
                     "UPDATE m2m_products SET data_json=json_set(json_set(data_json,"

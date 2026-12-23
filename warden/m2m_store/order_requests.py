@@ -38,7 +38,7 @@ from pydantic import BaseModel, Field, field_validator
 from warden.db.ddl_registry import register
 
 from . import storefront as sf
-from .inventory import _conn, _db_lock, get_inventory
+from .inventory import _conn, _db_lock, add_stock_in, get_inventory, immediate_tx, take_stock_in
 from .security import PromptInjectionError, validate_content_string
 
 _DDL = """
@@ -409,40 +409,39 @@ def list_for_seller(store_id: str, tenant_id: str, status: str = "") -> list[dic
 
 # ── Status changes ────────────────────────────────────────────────────────────
 
-def _move(r: Any, new: str, by: str, note: str = "") -> Any:
+def _move(r: Any, new: str, by: str, note: str = "", *, take: bool = False, give_back: bool = False) -> Any:
+    """Move a request on from the status ``r`` was read in: one ``BEGIN IMMEDIATE`` transaction.
+
+    The row is read again inside the transaction, so the history written is the one stored now: a
+    payment link saved since ``r`` was read stays in it. ``take`` takes every line's stock first and
+    ``give_back`` returns it, in the same transaction - all lines or none, and never without the move.
+    """
     old = r["status"]
-    history = json.loads(r["history_json"])
-    entry: dict[str, Any] = {"status": new, "at": _now(), "by": by}
-    if note:
-        entry["note"] = note
-    history.append(entry)
-    with _db_lock, _conn() as con:
+    with immediate_tx() as con:
+        fresh = con.execute("SELECT * FROM m2m_order_requests WHERE id=?", (r["id"],)).fetchone()
+        if fresh is None or fresh["status"] != old:
+            raise sf.StoreConflictError("the request changed meanwhile; reload it")
+        items = json.loads(fresh["items_json"])
+        if take:
+            for line in items:
+                if not take_stock_in(con, line["product_id"], int(line["qty"])):
+                    raise sf.StoreConflictError(f"not enough stock for {line['name']}")  # rolls back
+        if give_back:
+            for line in items:
+                add_stock_in(con, line["product_id"], int(line["qty"]))
+        history = json.loads(fresh["history_json"])
+        entry: dict[str, Any] = {"status": new, "at": _now(), "by": by}
+        if note:
+            entry["note"] = note
+        history.append(entry)
         cur = con.execute(
             "UPDATE m2m_order_requests SET status=?, history_json=?, updated_at=?"
-            " WHERE id=? AND status=?",
-            (new, json.dumps(history), entry["at"], r["id"], old),
+            " WHERE id=? AND status=? AND updated_at=?",
+            (new, json.dumps(history), entry["at"], r["id"], old, fresh["updated_at"]),
         )
         if cur.rowcount != 1:
             raise sf.StoreConflictError("the request changed meanwhile; reload it")
         return con.execute("SELECT * FROM m2m_order_requests WHERE id=?", (r["id"],)).fetchone()
-
-
-def _take_stock(items: list[dict[str, Any]]) -> None:
-    """All lines or none: accepting takes the units, in one statement per line."""
-    inv = get_inventory()
-    taken: list[dict[str, Any]] = []
-    for line in items:
-        if not inv.commit_stock(line["product_id"], line["qty"]):
-            for t in taken:
-                inv.update_stock(t["product_id"], t["qty"])
-            raise sf.StoreConflictError(f"not enough stock for {line['name']}")
-        taken.append(line)
-
-
-def _return_stock(items: list[dict[str, Any]]) -> None:
-    inv = get_inventory()
-    for line in items:
-        inv.update_stock(line["product_id"], line["qty"])
 
 
 def seller_move(request_id: str, tenant_id: str, body: StatusChangeIn) -> dict[str, Any]:
@@ -456,18 +455,8 @@ def seller_move(request_id: str, tenant_id: str, body: StatusChangeIn) -> dict[s
         raise sf.StoreNotFoundError("order request")
     if new not in SELLER_MOVES.get(r["status"], ()):
         raise sf.StoreInvalidError(f"cannot move a {r['status']} request to {new}")
-    items = json.loads(r["items_json"])
-    if new == ACCEPTED:
-        _take_stock(items)
-        try:
-            r = _move(r, new, "seller", body.note)
-        except sf.StoreConflictError:
-            _return_stock(items)
-            raise
-    else:
-        r = _move(r, new, "seller", body.note)
-        if new == CANCELLED:  # only reachable after ACCEPTED, which took the stock
-            _return_stock(items)
+    # Accepting takes the stock; a seller can only cancel after ACCEPTED (or PAID), which took it.
+    r = _move(r, new, "seller", body.note, take=new == ACCEPTED, give_back=new == CANCELLED)
     return _seller_view(r)
 
 
