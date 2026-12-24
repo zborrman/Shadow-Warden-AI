@@ -324,3 +324,17 @@ def test_table_routes_need_a_signed_in_owner(store_client):
     body = {"rubric": "products_bulk_table", "merchant_input": "sku,title\nA,B\n"}
     assert store_client.post(_url(sid, "tables/plan"), headers=_as(role="member"), json=body).status_code == 403
     assert store_client.post(_url(sid, "tables/plan"), headers=HB, json=body).status_code == 404
+
+
+def test_a_table_key_reused_for_other_rows_is_a_409(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    rows = _plan(store_client, sid, "products_bulk_table",
+                 "sku,title,price\nK-1,Oil,3.00\nK-2,Wax,4.00\n")["rows"]
+    key = _key()
+    assert _apply_products(store_client, sid, [_row_in(rows[0])], key).status_code == 200
+    r = _apply_products(store_client, sid, [_row_in(rows[1])], key)
+    assert r.status_code == 409, r.text
+    with _db_lock, _conn() as con:
+        assert con.execute("SELECT COUNT(*) FROM m2m_products WHERE json_extract(data_json,'$.sku')='K-2'"
+                           ).fetchone()[0] == 0

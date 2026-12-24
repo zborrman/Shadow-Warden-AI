@@ -13,6 +13,7 @@ import toast from 'react-hot-toast'
 import { AlertTriangle, ArrowRight, Check, Loader2, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { useMe } from '@/hooks/useMe'
+import { readStored, removeStored, writeStored } from '@/lib/sessionDraft'
 import {
   errorMessage, storeApi, type Category, type HelpDraftRubric, type HelpGap, type HelpPlan,
   type HelpProvenance, type HelpRubric, type Store,
@@ -74,20 +75,6 @@ function needsTargetFor(rubric: HelpDraftRubric): boolean {
 
 function flatten(nodes: Category[], depth = 0): { id: string; label: string }[] {
   return nodes.flatMap(n => [{ id: n.id, label: `${'— '.repeat(depth)}${n.name}` }, ...flatten(n.children ?? [], depth + 1)])
-}
-
-// Browser storage may be blocked (SecurityError) or full: the draft then lives in memory only.
-function session(): Storage | null {
-  try { return typeof window === 'undefined' ? null : window.sessionStorage } catch { return null }
-}
-function readStored(key: string): string | null {
-  try { return session()?.getItem(key) ?? null } catch { return null }
-}
-function writeStored(key: string, value: unknown): void {
-  try { session()?.setItem(key, JSON.stringify(value)) } catch { /* keep the draft in memory */ }
-}
-function removeStored(key: string): void {
-  try { session()?.removeItem(key) } catch { /* nothing to remove */ }
 }
 
 function newKey() {

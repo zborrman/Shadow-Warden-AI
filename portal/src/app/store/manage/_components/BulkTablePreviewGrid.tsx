@@ -13,6 +13,7 @@ import toast from 'react-hot-toast'
 import { AlertTriangle, Check, Loader2, Table2 } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { fromMinor } from '@/lib/money'
+import { readStored, removeStored, writeStored } from '@/lib/sessionDraft'
 import {
   errorMessage, storeApi, type HelpProductRow, type HelpTablePlan, type HelpTableRubric, type HelpZoneRow,
   type Store,
@@ -71,21 +72,22 @@ export function HelpTablesPanel({ store, storageKey }: { store: Store; storageKe
   useEffect(() => {
     if (!key || loaded) return
     try {
-      const raw = sessionStorage.getItem(key)
+      const raw = readStored(key)
       if (raw) setD({ ...EMPTY, ...JSON.parse(raw) })
-    } catch { /* a broken entry starts a fresh draft */ }
+    } catch { removeStored(key) /* a broken entry starts a fresh draft */ }
     setLoaded(true)
   }, [key, loaded])
   useEffect(() => {
-    if (key && loaded) sessionStorage.setItem(key, JSON.stringify(d))
+    if (key && loaded) writeStored(key, d)
   }, [key, loaded, d])
 
+  // A read answers the kind of table it was asked for; one that arrives after a switch is dropped.
   const plan = useMutation({
-    mutationFn: () => storeApi.helpTablePlan(store.id, {
-      rubric: d.rubric, merchant_input: d.input,
-      answers: d.rubric === 'shipping_zones_table' && d.replaceExisting ? { replace_existing: 'yes' } : {},
+    mutationFn: (rubric: HelpTableRubric) => storeApi.helpTablePlan(store.id, {
+      rubric, merchant_input: d.input,
+      answers: rubric === 'shipping_zones_table' && d.replaceExisting ? { replace_existing: 'yes' } : {},
     }),
-    onSuccess: p => setD(x => ({
+    onSuccess: (p, rubric) => setD(x => x.rubric !== rubric ? x : ({
       ...x, plan: p, key: newKey(),
       picked: p.rows.filter(r => r.selected_default && r.ok).map(r => r.row),
       stockRows: p.rubric === 'products_bulk_table'
@@ -94,7 +96,7 @@ export function HelpTablesPanel({ store, storageKey }: { store: Store; storageKe
     onError: e => toast.error(errorMessage(e)),
   })
   const apply = useMutation({
-    mutationFn: () => {
+    mutationFn: (_key: string) => {
       const p = d.plan!
       const chosen = p.rows.filter(r => d.picked.includes(r.row))
       if (p.rubric === 'products_bulk_table') {
@@ -110,11 +112,11 @@ export function HelpTablesPanel({ store, storageKey }: { store: Store; storageKe
         zone_rows: (chosen as HelpZoneRow[]).map(r => pick(r, ZONE_KEYS)),
       })
     },
-    onSuccess: r => {
+    onSuccess: (r, applied) => {
       toast.success(r.replayed ? 'These rows were already applied.'
         : `Applied: ${[r.created ? `${r.created} created` : '', r.updated ? `${r.updated} updated` : '',
           r.retired ? `${r.retired} retired` : ''].filter(Boolean).join(', ') || 'no change'}.`)
-      setD(x => ({ ...x, plan: null, picked: [], stockRows: [], key: '' }))
+      setD(x => (x.key === applied ? { ...x, plan: null, picked: [], stockRows: [], key: '' } : x))
       for (const k of ['help-audit', 'm2m-products', 'm2m-zones', 'm2m-catalog']) {
         qc.invalidateQueries({ queryKey: [k, store.id] })
       }
@@ -122,8 +124,9 @@ export function HelpTablesPanel({ store, storageKey }: { store: Store; storageKe
     onError: e => toast.error(errorMessage(e)),
   })
 
+  // Other rows or other stock ticks are another request: they get their own idempotency key.
   const toggle = (list: 'picked' | 'stockRows', row: number) =>
-    setD(x => ({ ...x, [list]: x[list].includes(row) ? x[list].filter(n => n !== row) : [...x[list], row] }))
+    setD(x => ({ ...x, key: newKey(), [list]: x[list].includes(row) ? x[list].filter(n => n !== row) : [...x[list], row] }))
 
   const p = d.plan
   const errorFinding = p?.simulation?.findings.some(f => f.level === 'error') ?? false
@@ -158,7 +161,7 @@ export function HelpTablesPanel({ store, storageKey }: { store: Store; storageKe
                   placeholder={PLACEHOLDER[d.rubric]} onChange={e => setD(x => ({ ...x, input: e.target.value }))} />
       </label>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button onClick={() => plan.mutate()} disabled={plan.isPending || !d.input.trim()}>
+        <Button onClick={() => plan.mutate(d.rubric)} disabled={plan.isPending || !d.input.trim()}>
           {plan.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden /> : null}
           {p ? 'Read again' : 'Read table'}
         </Button>
@@ -169,7 +172,7 @@ export function HelpTablesPanel({ store, storageKey }: { store: Store; storageKe
       {p && <BulkTablePreviewGrid plan={p} picked={d.picked} stockRows={d.stockRows}
                                   onToggle={row => toggle('picked', row)} onToggleStock={row => toggle('stockRows', row)} />}
       {p && (
-        <Button className="mt-3" onClick={() => apply.mutate()} disabled={!canApply}>
+        <Button className="mt-3" onClick={() => apply.mutate(d.key)} disabled={!canApply}>
           {apply.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden /> : <Check className="mr-1.5 h-4 w-4" aria-hidden />}
           Apply Selected Changes
         </Button>

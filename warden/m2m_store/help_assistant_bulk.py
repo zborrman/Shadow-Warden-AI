@@ -25,7 +25,6 @@ import json
 import logging
 import re
 import uuid
-from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
@@ -37,10 +36,11 @@ from . import gtin as gtin_mod
 from . import storefront as sf
 from .fulfillment_3pl import UNRECORDED
 from .help_assistant import (
-    IDEMPOTENCY_DAYS,
     HelpAssistantConflictError,
     HelpAssistantError,
-    _now,
+    remember,
+    replayed,
+    request_hash,
 )
 from .inventory import _RESERVED, _STOCK, _conn, _db_lock, _now_iso, immediate_tx
 from .models import MINOR_DIGITS, SETTLEMENT_CURRENCIES, Product, ShippingZoneIn
@@ -546,11 +546,15 @@ def _write_products(con: Any, store_id: str, tenant_id: str, rows: list[dict[str
 
 # ── Shipping zones ────────────────────────────────────────────────────────────
 
-def zone_set_revision(con: Any, store_id: str) -> str:
-    rows = con.execute("SELECT id, name, countries_json, currency, rate_minor, free_over_minor, duty_estimate_bps,"
-                       " min_days, max_days FROM m2m_shipping_zones WHERE store_id=? AND deleted_at='' ORDER BY id",
+def live_zones(con: Any, store_id: str) -> list[dict[str, Any]]:
+    rows = con.execute("SELECT * FROM m2m_shipping_zones WHERE store_id=? AND deleted_at='' ORDER BY created_at",
                        (store_id,)).fetchall()
-    return hashlib.sha256(json.dumps([dict(r) for r in rows], sort_keys=True).encode()).hexdigest()
+    return [sf._zone_row(r) for r in rows]
+
+
+def zone_set_revision(zones: list[dict[str, Any]]) -> str:
+    """Hash of the live zone set; computed from the same rows the draft or the write reads."""
+    return hashlib.sha256(json.dumps(sorted(zones, key=lambda z: z["id"]), sort_keys=True).encode()).hexdigest()
 
 
 def _countries(text: str) -> list[str]:
@@ -572,9 +576,8 @@ def _days(text: str) -> tuple[int, int] | None:
     return (min(nums), max(nums))
 
 
-def _zone_rows(source: list[dict[str, str]], text: str, store: dict[str, Any], replace_existing: bool
-               ) -> list[dict[str, Any]]:
-    existing = sf.list_zones(store["id"])
+def _zone_rows(source: list[dict[str, str]], text: str, store: dict[str, Any], replace_existing: bool,
+               existing: list[dict[str, Any]]) -> list[dict[str, Any]]:
     by_name = {z["name"].casefold(): z for z in existing}
     rows: list[dict[str, Any]] = []
     matched: set[str] = set()
@@ -631,9 +634,10 @@ def _zone_in(row: dict[str, Any]) -> ShippingZoneIn:
         duty_estimate_bps=int((duty * 100).to_integral_value()), min_days=row["min_days"], max_days=row["max_days"])
 
 
-def check_zone_rows(store: dict[str, Any], rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def check_zone_rows(store: dict[str, Any], rows: list[dict[str, Any]], zones: list[dict[str, Any]]
+                    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Per-row checks, then the proposed set tried with the checkout rule. Saves nothing."""
-    existing = {z["id"]: z for z in sf.list_zones(store["id"])}
+    existing = {z["id"]: z for z in zones}
     out = []
     retired: set[str] = set()
     proposed: list[dict[str, Any]] = []
@@ -728,9 +732,10 @@ def plan(store_id: str, tenant_id: str, body: TablePlanIn) -> dict[str, Any]:
                 "rows_total": len(rows), "truncated": len(source) >= MAX_ROWS}
     source, mode, reason = _source_rows(body, tenant_id, ZONE_HEADERS)
     replace = str(body.answers.get("replace_existing", "")).strip().lower() in ("yes", "true", "1")
-    zrows, sim = check_zone_rows(store, _zone_rows(source, body.merchant_input, store, replace))
     with _db_lock, _conn() as con:
-        revision = zone_set_revision(con, store["id"])
+        zones = live_zones(con, store["id"])  # the zones and their revision from one read
+    revision = zone_set_revision(zones)
+    zrows, sim = check_zone_rows(store, _zone_rows(source, body.merchant_input, store, replace, zones), zones)
     for r in zrows:
         r.setdefault("selected_default", r["ok"])
         r["selected_default"] = r["selected_default"] and r["ok"]
@@ -743,12 +748,13 @@ def _hash(result: dict[str, Any]) -> str:
 
 
 def apply(store_id: str, tenant_id: str, body: TableApplyIn) -> dict[str, Any]:
-    """The selected rows, checked again and written in one BEGIN IMMEDIATE transaction."""
+    """The selected rows, checked again and written in one BEGIN IMMEDIATE transaction. The key is bound
+    to a fingerprint of the rows: the same key for other rows is a 409, never a silent replay."""
+    fingerprint = request_hash(body)
     with _db_lock, _conn() as con:
-        seen = con.execute("SELECT rubric, response_hash FROM help_assistant_idempotency WHERE store_id=?"
-                           " AND idempotency_key=?", (store_id, body.idempotency_key)).fetchone()
+        seen = replayed(con, store_id, body.idempotency_key, fingerprint)
     if seen is not None:
-        return {"replayed": True, "rubric": seen["rubric"], "response_hash": seen["response_hash"]}
+        return seen
     store = sf.get_store(store_id, tenant_id)
     if body.rubric == "products_bulk_table":
         if not body.product_rows:
@@ -762,7 +768,10 @@ def apply(store_id: str, tenant_id: str, body: TableApplyIn) -> dict[str, Any]:
     else:
         if not body.zone_rows:
             raise HelpAssistantError("Select at least one row.")
-        zone_rows, sim = check_zone_rows(store, [r.model_dump() | {"row": i} for i, r in enumerate(body.zone_rows, 1)])
+        with _db_lock, _conn() as con:
+            zones = live_zones(con, store_id)
+        zone_rows, sim = check_zone_rows(store, [r.model_dump() | {"row": i} for i, r in enumerate(body.zone_rows, 1)],
+                                         zones)
         bad = [r for r in zone_rows if not r["ok"]]
         if bad:
             raise HelpAssistantError("; ".join(f"row {r['row']}: {e}" for r in bad for e in r["errors"])[:2000])
@@ -770,14 +779,13 @@ def apply(store_id: str, tenant_id: str, body: TableApplyIn) -> dict[str, Any]:
             raise HelpAssistantError(next(f["message"] for f in sim["findings"] if f["level"] == "error"))
         rows = []
     with immediate_tx() as con:
-        seen = con.execute("SELECT rubric, response_hash FROM help_assistant_idempotency WHERE store_id=?"
-                           " AND idempotency_key=?", (store_id, body.idempotency_key)).fetchone()
+        seen = replayed(con, store_id, body.idempotency_key, fingerprint)
         if seen is not None:  # another worker applied the same key meanwhile
-            return {"replayed": True, "rubric": seen["rubric"], "response_hash": seen["response_hash"]}
+            return seen
         if body.rubric == "products_bulk_table":
             result: dict[str, Any] = {"rubric": body.rubric, **_write_products(con, store_id, tenant_id, rows)}
         else:
-            if body.expected_revision and zone_set_revision(con, store_id) != body.expected_revision:
+            if body.expected_revision and zone_set_revision(live_zones(con, store_id)) != body.expected_revision:
                 raise HelpAssistantConflictError("The shipping zones changed since the draft. Draft the table again.")
             now = _now_iso()
             created = retired = 0
@@ -793,11 +801,7 @@ def apply(store_id: str, tenant_id: str, body: TableApplyIn) -> dict[str, Any]:
                     created += 1
             result = {"rubric": body.rubric, "created": created, "retired": retired}
         digest = _hash(result)
-        con.execute("INSERT INTO help_assistant_idempotency(tenant_id, store_id, idempotency_key, rubric,"
-                    " response_hash, created_at) VALUES(?,?,?,?,?,?)",
-                    (tenant_id, store_id, body.idempotency_key, body.rubric, digest, _now().isoformat()))
-        con.execute("DELETE FROM help_assistant_idempotency WHERE created_at<?",
-                    ((_now() - timedelta(days=IDEMPOTENCY_DAYS)).isoformat(),))
+        remember(con, tenant_id, store_id, body.idempotency_key, body.rubric, digest, fingerprint)
     if body.rubric == "products_bulk_table":
         ai_feeds.invalidate_store(store_id)
     return result | {"replayed": False, "response_hash": digest,
