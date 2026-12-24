@@ -265,6 +265,9 @@ def test_counts_are_exported_purged_and_read_by_the_hour_index(store_client, mon
     exported = closure.export_tenant("tenant-a")
     events = [e for s in exported["stores"] for e in s.get("help_assistant_events", [])]
     assert {e["event_kind"] for e in events} >= {"audit", "apply"}
+    keys = [k for s in exported["stores"] for k in s.get("help_assistant_idempotency", [])]
+    assert len(keys) == 1 and keys[0]["request_hash"] and set(keys[0]) == {
+        "idempotency_key", "rubric", "response_hash", "request_hash", "created_at"}
     with _db_lock, _conn() as con:
         plan = " ".join(str(r[-1]) for r in con.execute(
             "EXPLAIN QUERY PLAN SELECT count FROM help_assistant_events_hourly WHERE store_id=? AND hour>=?",
@@ -328,3 +331,75 @@ def test_a_dispute_after_shipping_is_a_review_item(store_client):
                     " updated_at) VALUES('cs-x', ?, 'tenant-a', 'stripe', 'disputed_check_shipment', 'x')", (sid,))
     gaps = store_client.get(_url(sid, "audit"), headers=HA).json()["gaps"]
     assert any(g["code"] == "disputed_check_shipment" and g["kind"] == "OPERATIONAL_REVIEW" for g in gaps)
+
+
+# ── Review round 1 (CodeRabbit on a179f85f) ──────────────────────────────────
+
+def test_a_key_reused_for_other_fields_is_a_409_not_a_silent_replay(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    key = _key()
+    first = {"rubric": "documents_settings", "idempotency_key": key, "changes": {"legal_business_name": "Acme Ltd"}}
+    assert store_client.post(_url(sid, "apply"), headers=HA, json=first).status_code == 200
+    other = first | {"changes": {"support_email": "help@acme.example"}}
+    r = store_client.post(_url(sid, "apply"), headers=HA, json=other)
+    assert r.status_code == 409, r.text
+    with _db_lock, _conn() as con:
+        assert con.execute("SELECT support_email FROM m2m_store_settings WHERE store_id=?", (sid,)).fetchone()[0] == ""
+
+
+def test_ingredients_and_brands_named_in_prose_or_nested_keys_are_dropped(store_client, monkeypatch):
+    sid = _store(store_client)
+    pid = _product(store_client, sid, profile=False)
+    monkeypatch.setattr(ha, "_llm", lambda *a, **k: {
+        "plain_description": "Ingredients: Aqua, Glycerin.",
+        "technical_attributes": {"brand": "InventedCo", "finish": "matte", "materials": "steel, oak"},
+        "confirmed_uses": ["Made by Acme for walls"]})
+    r = store_client.post(_url(sid, "plan"), headers=HA, json={
+        "rubric": "product_profile", "target_id": pid, "merchant_input": "finish: matte\nmaterials: steel, oak"})
+    out = r.json()
+    fields = {i["field"]: i["proposed"] for i in out["items"]}
+    assert "plain_description" not in fields and "confirmed_uses" not in fields
+    assert fields["technical_attributes"] == {"finish": "matte", "materials": "steel, oak"}
+    asked = {m["key"] for m in out["missing_required_facts"]}
+    assert {"plain_description", "confirmed_uses", "technical_attributes.brand"} <= asked
+    monkeypatch.setattr(ha, "_llm", lambda *a, **k: {"plain_description": "Contains aqua and glycerin."})
+    r = store_client.post(_url(sid, "plan"), headers=HA, json={
+        "rubric": "product_profile", "target_id": pid, "merchant_input": "INCI: Aqua, Glycerin"})
+    assert "plain_description" in {i["field"] for i in r.json()["items"]}
+
+
+def test_a_hold_promise_with_the_subject_first_is_caught(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    cid = store_client.post(f"{API}/stores/{sid}/categories", headers=T, json={"slug": "paint", "name": "Paint"}).json()["id"]
+    for text in ("Your items are reserved while you chat.", "Stock is held during chat."):
+        r = store_client.post(_url(sid, "apply"), headers=HA, json={
+            "rubric": "sales_agent", "idempotency_key": _key(), "changes": {"welcome_message": text}})
+        assert r.status_code == 422, text
+        r = store_client.post(_url(sid, "apply"), headers=HA, json={
+            "rubric": "categories", "target_id": cid, "idempotency_key": _key(), "changes": {"ai_buying_guide": text}})
+        assert r.status_code == 422, text
+
+
+def test_reviews_come_before_the_gap_cap(store_client, monkeypatch):
+    sid = _store(store_client)
+    _w1_state(sid)
+    for n in range(3):
+        _product(store_client, sid, name=f"Paint {n}", profile=False)
+    monkeypatch.setattr(ha, "MAX_GAPS", 3)
+    gaps = store_client.get(_url(sid, "audit"), headers=HA).json()["gaps"]
+    assert len(gaps) == 3 and all(g["kind"] == "OPERATIONAL_REVIEW" for g in gaps)
+
+
+def test_an_unexpected_fault_is_not_counted_as_ok(store_client, monkeypatch):
+    import pytest
+
+    sid = _store(store_client)
+    monkeypatch.setattr(ha, "audit", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError):
+        store_client.get(_url(sid, "audit"), headers=HA)
+    with _db_lock, _conn() as con:
+        rows = con.execute("SELECT status_class FROM help_assistant_events_hourly WHERE store_id=? AND event_kind="
+                           "'audit'", (sid,)).fetchall()
+    assert [r[0] for r in rows] == ["error"]

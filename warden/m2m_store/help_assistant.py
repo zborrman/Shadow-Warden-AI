@@ -66,6 +66,7 @@ register("m2m_store", "help_assistant", """
         idempotency_key TEXT NOT NULL,
         rubric          TEXT NOT NULL,
         response_hash   TEXT NOT NULL,
+        request_hash    TEXT NOT NULL DEFAULT '',
         created_at      TEXT NOT NULL,
         PRIMARY KEY (store_id, idempotency_key)
     );
@@ -97,10 +98,24 @@ FIELDS: dict[str, tuple[str, ...]] = {
 # Hard facts: a value must be backed by the seller's words or the stored record, never invented.
 HARD_FIELDS = {"brand_name", "identifier_value", "support_email", "legal_business_name"}
 HARD_ATTRIBUTE = re.compile(r"inci|ingredient|volume|\bml\b|capacity|return[_ ]?days", re.I)
+# Keys whose value names what a product is made of or who makes it: every named part must be the
+# seller's or the record's own, at any depth (technical_attributes.brand, materials, allergens...).
+HARD_KEY = re.compile(r"brand|manufacturer|maker|ingredient|inci|composition|material|allergen|active", re.I)
+# A claim of composition or brand inside prose; group 1 is what the claim names.
+_CLAIM = re.compile(
+    r"\b(?:ingredients?|inci|contains?|containing|made (?:with|from|of|by)|formulated with|composition|"
+    r"materials?|allergens?|brand(?:ed)?|manufactured by|produced by)\b\s*(?:is|are|:|-|\u2014)?\s*"
+    r"([^.\n;!?]{1,300})", re.I)
+_FILLER = re.compile(r"^(?:the|a|an|our|its|only|pure|real)\s+", re.I)
 
-# A promise the store cannot keep: the chat never holds stock (W1 removed the hold).
-_STOCK_HOLD = re.compile(r"\b(?:reserv\w*|hold\w*|held|set aside|put aside|lock\w*)\b[^.]{0,40}"
-                         r"\b(?:stock|units?|items?|it|them|order|for you)\b", re.I)
+# A promise the store cannot keep: the chat never holds stock (W1 removed the hold). Both orders:
+# "we reserve stock for you" and "your items are reserved while you chat".
+_STOCK_HOLD = re.compile(
+    r"\b(?:reserv\w*|hold\w*|held|set aside|put aside|lock\w*)\b[^.]{0,40}"
+    r"\b(?:stock|units?|items?|it|them|order|for you)\b"
+    r"|\b(?:stock|units?|items?|products?|orders?|goods|it|them)\b[^.]{0,30}"
+    r"\b(?:is|are|will be|get|gets|stays?|remains?|being)\s+(?:\w+\s+)?"
+    r"(?:reserved|held|set aside|put aside|locked|kept)\b", re.I)
 _PAY_LINK = re.compile(r"\b(?:checkout|check out|pay(?:ment)?\s*(?:link|page|now)|buy now)\b", re.I)
 
 
@@ -138,7 +153,11 @@ def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
     with _db_lock, _conn() as con:
         rows = con.execute("SELECT hour, rubric, event_kind, status_class, count FROM help_assistant_events_hourly"
                            " WHERE store_id=? AND tenant_id=? ORDER BY hour", (store_id, tenant_id)).fetchall()
-    return {"help_assistant_events": [dict(r) for r in rows]}
+        keys = con.execute("SELECT idempotency_key, rubric, response_hash, request_hash, created_at"
+                           " FROM help_assistant_idempotency WHERE store_id=? AND tenant_id=? ORDER BY created_at",
+                           (store_id, tenant_id)).fetchall()
+    return {"help_assistant_events": [dict(r) for r in rows],
+            "help_assistant_idempotency": [dict(r) for r in keys]}
 
 
 # ── Audit ────────────────────────────────────────────────────────────────────
@@ -280,7 +299,7 @@ def audit(store_id: str, tenant_id: str) -> dict[str, Any]:
           _gap("documents_settings", "no_shipping_policy", "No shipping policy is published or linked.",
                draft="documents_settings"))
 
-    gaps += _operational(sid, tenant_id)
+    gaps = _operational(sid, tenant_id) + gaps  # reviews first: the cap never cuts them off
     cards = []
     for r in RUBRICS:
         done = checks[r]
@@ -315,30 +334,30 @@ class ApplyIn(BaseModel):
 
 
 def _record(rubric: str, store_id: str, tenant_id: str, target_id: str) -> tuple[dict[str, Any], str]:
-    """(current values of the draftable fields, revision) of the target record."""
-    with _db_lock, _conn() as con:
-        if rubric == "categories":
-            row = con.execute("SELECT * FROM m2m_categories WHERE id=? AND store_id=? AND deleted_at=''",
-                              (target_id, store_id)).fetchone()
-            if row is None:
-                raise sf.StoreNotFoundError("category")
-            cur = next(c for c in categories.rows(store_id) if c["id"] == target_id)
-            return {k: cur[k] for k in FIELDS["categories"]}, _revision(con, rubric, store_id, tenant_id, target_id)
-        if rubric == "product_profile":
-            product = sf._owned_product(target_id, tenant_id)
-            if product.store_id != store_id:
-                raise sf.StoreNotFoundError("product")
-            row = con.execute("SELECT data_json, updated_at FROM m2m_product_agentic WHERE product_id=?"
-                              " AND tenant_id=?", (target_id, tenant_id)).fetchone()
-            profile = agentic.ProfileIn(**json.loads(row["data_json"])) if row else agentic.ProfileIn()
-            return profile.model_dump(), _revision(con, rubric, store_id, tenant_id, target_id)
-        if rubric == "sales_agent":
-            return (sales_workbench.saved_config(store_id).model_dump(),
-                    _revision(con, rubric, store_id, tenant_id, target_id))
-        row = con.execute("SELECT * FROM m2m_store_settings WHERE store_id=? AND tenant_id=?",
-                          (store_id, tenant_id)).fetchone()
-        return ({k: (row[k] if row else "") for k in doc_reg.CONTACT_FIELDS},
-                _revision(con, rubric, store_id, tenant_id, target_id))
+    """(current values of the draftable fields, revision) of the target record, both from the one row a
+    single SELECT returns: the values and the revision always describe the same stored state."""
+    if rubric == "product_profile":
+        product = sf._owned_product(target_id, tenant_id)
+        if product.store_id != store_id:
+            raise sf.StoreNotFoundError("product")
+    with _db_lock, sf._catalog_conn() as con:  # the catalog connection adds any missing category column
+        row = _row(con, rubric, store_id, tenant_id, target_id)
+    revision = _row_revision(row)
+    if rubric == "categories":
+        if row is None:
+            raise sf.StoreNotFoundError("category")
+        values = {k: row[k] for k in FIELDS["categories"] if k != "disclosures"}
+        values["disclosures"] = categories._disclosures(row["disclosures_json"])
+        return values, revision
+    if rubric == "product_profile":
+        profile = agentic.ProfileIn(**json.loads(row["data_json"])) if row else agentic.ProfileIn()
+        return profile.model_dump(), revision
+    if rubric == "sales_agent":
+        raw = json.loads(row["data_json"]) if row else {}
+        if "welcome_message" not in raw:
+            raw = raw | {"welcome_message": sales_workbench._default_greeting(store_id)}
+        return sales_workbench.SalesAgentConfig.model_validate(raw).model_dump(), revision
+    return {k: (row[k] if row else "") for k in doc_reg.CONTACT_FIELDS}, revision
 
 
 def _norm(text: str) -> str:
@@ -364,10 +383,53 @@ def _backed(value: Any, corpus: str, current: Any) -> bool:
     return _norm(text) in _norm(pool) or _norm(text).replace(".", "") in _norm(pool).replace(".", "")
 
 
+def _components(text: str) -> list[str]:
+    """The named parts of a composition or brand: "Aqua, Glycerin and Shea butter" -> three parts."""
+    parts = re.split(r",|;|/|&|\+|\band\b|\bor\b|\bwith\b", str(text), flags=re.I)
+    out = []
+    for part in parts:
+        part = _FILLER.sub("", part.strip(" .:-'\"()[]")).strip()
+        if len(_norm(part)) >= 2:
+            out.append(part)
+    return out
+
+
+def _parts_backed(text: str, pool: str) -> bool:
+    flat = _norm(pool)
+    return all(_norm(c) in flat for c in _components(text))
+
+
+def _strings(value: Any, key: str = "") -> list[tuple[str, str]]:
+    """Every (key, text) inside a value, at any depth: dict keys carry down to their strings."""
+    if isinstance(value, str):
+        return [(key, value)]
+    if isinstance(value, dict):
+        return [x for k, v in value.items() for x in _strings(v, str(k))]
+    if isinstance(value, list):
+        return [x for v in value for x in _strings(v, key)]
+    return [(key, str(value))] if value is not None else []
+
+
+def _claims_backed(value: Any, pool: str) -> bool:
+    """A composition or brand named in the value, under a hard key or after a claim word in prose, is
+    the seller's or the record's: every named part must appear in their text."""
+    for key, text in _strings(value):
+        if key and HARD_KEY.search(key) and not _parts_backed(text, pool):
+            return False
+        for match in _CLAIM.finditer(text):
+            if not _parts_backed(match.group(1), pool):
+                return False
+    return True
+
+
 def _guard(rubric: str, proposed: dict[str, Any], current: dict[str, Any], body: PlanIn
            ) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """HardFactGuard: drop a hard fact neither the seller nor the record backs; ask for it instead."""
+    """HardFactGuard: drop a hard fact neither the seller nor the record backs; ask for it instead.
+
+    Hard facts are the listed fields, every figure, and every ingredient, material or brand the draft
+    names - in an attribute at any depth or in prose after a word such as "contains" or "made by"."""
     corpus = _corpus(body)
+    pool = corpus + "\n" + json.dumps(current, ensure_ascii=False)
     missing: list[dict[str, str]] = []
     kept: dict[str, Any] = {}
     for field, value in proposed.items():
@@ -380,7 +442,7 @@ def _guard(rubric: str, proposed: dict[str, Any], current: dict[str, Any], body:
             for k, v in value.items():
                 stored = (current.get(field) or {}).get(k)
                 if (HARD_ATTRIBUTE.search(k) and not _backed(v, corpus, stored)) \
-                        or not _backed_numbers(v, corpus, stored):
+                        or not _backed_numbers(v, corpus, stored) or not _claims_backed({k: v}, pool):
                     missing.append({"key": f"technical_attributes.{k}",
                                     "question": f"What is the exact {k}? Copy it from the label."})
                     continue
@@ -390,6 +452,10 @@ def _guard(rubric: str, proposed: dict[str, Any], current: dict[str, Any], body:
             # A figure in drafted wording that the seller never gave: the whole field is dropped.
             missing.append({"key": field, "question": f"The draft for {field.replace('_', ' ')} used a figure "
                             "you did not give. Add the figure you want stated, or leave it out."})
+            continue
+        elif not _claims_backed(value, pool):
+            missing.append({"key": field, "question": f"The draft for {field.replace('_', ' ')} named an "
+                            "ingredient, material or brand you did not give. List it exactly, or leave it out."})
             continue
         kept[field] = value
     return kept, missing
@@ -692,13 +758,38 @@ def _hash(result: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(result, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def request_hash(body: Any) -> str:
+    """Fingerprint of what an apply asks for, without its key: the same key may only replay the same ask."""
+    data = body.model_dump(exclude={"idempotency_key"})
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def replayed(con: Any, store_id: str, key: str, fingerprint: str) -> dict[str, Any] | None:
+    """The stored answer for this key, or None. The key reused for a different request is a 409."""
+    seen = con.execute("SELECT rubric, response_hash, request_hash FROM help_assistant_idempotency WHERE store_id=?"
+                       " AND idempotency_key=?", (store_id, key)).fetchone()
+    if seen is None:
+        return None
+    if seen["request_hash"] != fingerprint:
+        raise HelpAssistantConflictError("This key was already used for a different change. Draft it again.")
+    return {"replayed": True, "rubric": seen["rubric"], "response_hash": seen["response_hash"]}
+
+
+def remember(con: Any, tenant_id: str, store_id: str, key: str, rubric: str, digest: str, fingerprint: str) -> None:
+    con.execute("INSERT INTO help_assistant_idempotency(tenant_id, store_id, idempotency_key, rubric,"
+                " response_hash, request_hash, created_at) VALUES(?,?,?,?,?,?,?)",
+                (tenant_id, store_id, key, rubric, digest, fingerprint, _now().isoformat()))
+    con.execute("DELETE FROM help_assistant_idempotency WHERE created_at<?",
+                ((_now() - timedelta(days=IDEMPOTENCY_DAYS)).isoformat(),))
+
+
 def apply(store_id: str, tenant_id: str, body: ApplyIn) -> dict[str, Any]:
     """Write the ticked fields in one BEGIN IMMEDIATE transaction; a stale draft is a 409."""
+    fingerprint = request_hash(body)
     with _db_lock, _conn() as con:
-        seen = con.execute("SELECT rubric, response_hash FROM help_assistant_idempotency WHERE store_id=?"
-                           " AND idempotency_key=?", (store_id, body.idempotency_key)).fetchone()
+        seen = replayed(con, store_id, body.idempotency_key, fingerprint)
     if seen is not None:
-        return {"replayed": True, "rubric": seen["rubric"], "response_hash": seen["response_hash"]}
+        return seen
     current, revision = _record(body.rubric, store_id, tenant_id, body.target_id)
     expected = revision if body.expected_revision is None else body.expected_revision
     checked = validate(body.rubric, store_id, tenant_id, body.target_id, current, body.changes)
@@ -707,10 +798,9 @@ def apply(store_id: str, tenant_id: str, body: ApplyIn) -> dict[str, Any]:
     prepared = checked["prepared"]
     result = {"rubric": body.rubric, "target_id": body.target_id, "applied_fields": sorted(body.changes)}
     with immediate_tx() as con:
-        seen = con.execute("SELECT rubric, response_hash FROM help_assistant_idempotency WHERE store_id=?"
-                           " AND idempotency_key=?", (store_id, body.idempotency_key)).fetchone()
+        seen = replayed(con, store_id, body.idempotency_key, fingerprint)
         if seen is not None:  # another worker applied the same key meanwhile
-            return {"replayed": True, "rubric": seen["rubric"], "response_hash": seen["response_hash"]}
+            return seen
         if _revision(con, body.rubric, store_id, tenant_id, body.target_id) != expected:
             raise HelpAssistantConflictError("This record changed since the draft was made. Draft it again.")
         if body.rubric == "product_profile":
@@ -723,11 +813,7 @@ def apply(store_id: str, tenant_id: str, body: ApplyIn) -> dict[str, Any]:
         else:
             doc_reg.write_contact_fields(con, store_id, tenant_id, prepared)
         digest = _hash(result)
-        con.execute("INSERT INTO help_assistant_idempotency(tenant_id, store_id, idempotency_key, rubric,"
-                    " response_hash, created_at) VALUES(?,?,?,?,?,?)",
-                    (tenant_id, store_id, body.idempotency_key, body.rubric, digest, _now().isoformat()))
-        con.execute("DELETE FROM help_assistant_idempotency WHERE created_at<?",
-                    ((_now() - timedelta(days=IDEMPOTENCY_DAYS)).isoformat(),))
+        remember(con, tenant_id, store_id, body.idempotency_key, body.rubric, digest, fingerprint)
     if body.rubric in ("categories", "product_profile", "documents_settings"):
         ai_feeds.invalidate_store(store_id)
     return result | {"replayed": False, "response_hash": digest, "warnings": checked["warnings"]}
@@ -741,14 +827,22 @@ _REVISION_SQL = {
 }
 
 
-def _revision(con: Any, rubric: str, store_id: str, tenant_id: str, target_id: str) -> str:
-    """SHA-256 of the record's stored row ("" when there is none yet). A timestamp would miss a save
-    made in the same second; the content does not."""
+def _row(con: Any, rubric: str, store_id: str, tenant_id: str, target_id: str) -> Any:
     args = {"categories": (target_id, store_id), "product_profile": (target_id, tenant_id)}.get(
         rubric, (store_id, tenant_id))
-    row = con.execute(_REVISION_SQL[rubric], args).fetchone()
+    return con.execute(_REVISION_SQL[rubric], args).fetchone()
+
+
+def _row_revision(row: Any) -> str:
+    """SHA-256 of the stored row ("" when there is none yet). A timestamp would miss a save made in
+    the same second; the content does not."""
     if row is None:
-        if rubric == "categories":
-            raise sf.StoreNotFoundError("category")
         return ""
     return hashlib.sha256(json.dumps(dict(row), sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _revision(con: Any, rubric: str, store_id: str, tenant_id: str, target_id: str) -> str:
+    row = _row(con, rubric, store_id, tenant_id, target_id)
+    if row is None and rubric == "categories":
+        raise sf.StoreNotFoundError("category")
+    return _row_revision(row)

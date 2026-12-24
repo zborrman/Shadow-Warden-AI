@@ -66,8 +66,26 @@ function show(v: unknown): string {
   return JSON.stringify(v, null, 1)
 }
 
+function needsTargetFor(rubric: HelpDraftRubric): boolean {
+  return rubric === 'categories' || rubric === 'product_profile'
+}
+
 function flatten(nodes: Category[], depth = 0): { id: string; label: string }[] {
   return nodes.flatMap(n => [{ id: n.id, label: `${'— '.repeat(depth)}${n.name}` }, ...flatten(n.children ?? [], depth + 1)])
+}
+
+// Browser storage may be blocked (SecurityError) or full: the draft then lives in memory only.
+function session(): Storage | null {
+  try { return typeof window === 'undefined' ? null : window.sessionStorage } catch { return null }
+}
+function readStored(key: string): string | null {
+  try { return session()?.getItem(key) ?? null } catch { return null }
+}
+function writeStored(key: string, value: unknown): void {
+  try { session()?.setItem(key, JSON.stringify(value)) } catch { /* keep the draft in memory */ }
+}
+function removeStored(key: string): void {
+  try { session()?.removeItem(key) } catch { /* nothing to remove */ }
 }
 
 function newKey() {
@@ -84,13 +102,13 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
   useEffect(() => {  // restore the draft of this tenant and store, once the tenant is known
     if (!storageKey || loaded) return
     try {
-      const raw = sessionStorage.getItem(storageKey)
+      const raw = readStored(storageKey)
       if (raw) setDraft({ ...EMPTY, ...JSON.parse(raw) })
-    } catch { /* a broken entry starts a fresh draft */ }
+    } catch { removeStored(storageKey) /* a broken entry starts a fresh draft */ }
     setLoaded(true)
   }, [storageKey, loaded])
   useEffect(() => {
-    if (storageKey && loaded) sessionStorage.setItem(storageKey, JSON.stringify(draft))
+    if (storageKey && loaded) writeStored(storageKey, draft)
   }, [storageKey, loaded, draft])
 
   const audit = useQuery({ queryKey: ['help-audit', store.id], queryFn: () => storeApi.helpAudit(store.id) })
@@ -98,22 +116,23 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
   const cats = useQuery({ queryKey: ['m2m-categories', store.id], queryFn: () => storeApi.categories(store.id) })
   const catOptions = useMemo(() => flatten(cats.data ?? []), [cats.data])
 
-  const needsTarget = draft.rubric === 'categories' || draft.rubric === 'product_profile'
+  const needsTarget = needsTargetFor(draft.rubric)
   const targets = draft.rubric === 'categories' ? catOptions
     : (products.data ?? []).map(p => ({ id: p.id, label: p.name }))
 
+  // A draft answers the selection it was asked for: one that arrives after the seller picked another
+  // record or kind of record is dropped, so the preview and the write always name the same record.
   const plan = useMutation({
-    mutationFn: () => storeApi.helpPlan(store.id, {
-      rubric: draft.rubric, target_id: needsTarget ? draft.target : '', merchant_input: draft.input,
-      answers: draft.answers,
+    mutationFn: (sel: { rubric: HelpDraftRubric; target: string }) => storeApi.helpPlan(store.id, {
+      rubric: sel.rubric, target_id: sel.target, merchant_input: draft.input, answers: draft.answers,
     }),
-    onSuccess: p => setDraft(d => ({
-      ...d, plan: p, key: newKey(), picked: p.items.filter(i => i.selected_default).map(i => i.field),
-    })),
+    onSuccess: (p, sel) => setDraft(d => (d.rubric !== sel.rubric || (needsTargetFor(d.rubric) ? d.target : '') !== sel.target)
+      ? d
+      : { ...d, plan: p, key: newKey(), picked: p.items.filter(i => i.selected_default).map(i => i.field) }),
     onError: e => toast.error(errorMessage(e)),
   })
   const apply = useMutation({
-    mutationFn: () => {
+    mutationFn: (_key: string) => {
       const p = draft.plan!
       const changes = Object.fromEntries(p.items.filter(i => draft.picked.includes(i.field)).map(i => [i.field, i.proposed]))
       return storeApi.helpApply(store.id, {
@@ -121,9 +140,9 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
         expected_revision: p.expected_revision, changes,
       })
     },
-    onSuccess: r => {
+    onSuccess: (r, key) => {
       toast.success(r.replayed ? 'These changes were already applied.' : 'Changes applied.')
-      setDraft(d => ({ ...d, plan: null, picked: [], key: '' }))
+      setDraft(d => (d.key === key ? { ...d, plan: null, picked: [], key: '' } : d))
       qc.invalidateQueries({ queryKey: ['help-audit', store.id] })
       qc.invalidateQueries({ queryKey: ['m2m-products', store.id] })
       qc.invalidateQueries({ queryKey: ['m2m-categories', store.id] })
@@ -136,8 +155,10 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
     setDraft({ ...EMPTY, rubric: g.draft_rubric, target: g.target_id })
     document.getElementById('help-workspace')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
+  // A different set of fields is a different request: it gets its own idempotency key.
   const togglePick = (field: string) =>
-    setDraft(d => ({ ...d, picked: d.picked.includes(field) ? d.picked.filter(f => f !== field) : [...d.picked, field] }))
+    setDraft(d => ({ ...d, key: newKey(),
+      picked: d.picked.includes(field) ? d.picked.filter(f => f !== field) : [...d.picked, field] }))
 
   const gaps = audit.data?.gaps ?? []
   const config = gaps.filter(g => g.kind === 'CONFIG_GAP')
@@ -268,7 +289,7 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
         )}
 
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button onClick={() => plan.mutate()} disabled={plan.isPending || (needsTarget && !draft.target)}>
+          <Button onClick={() => plan.mutate({ rubric: draft.rubric, target: needsTarget ? draft.target : '' })} disabled={plan.isPending || (needsTarget && !draft.target)}>
             {plan.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden /> : null}
             {p ? 'Draft again' : 'Draft'}
           </Button>
@@ -328,7 +349,7 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
                 {p.dry_run_summary.warnings.map(w => <li key={w} className="flex gap-1"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />{w}</li>)}
               </ul>
             )}
-            <Button onClick={() => apply.mutate()} disabled={!canApply}>
+            <Button onClick={() => apply.mutate(draft.key)} disabled={!canApply}>
               {apply.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden /> : <Check className="mr-1.5 h-4 w-4" aria-hidden />}
               Apply Selected Changes
             </Button>

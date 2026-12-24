@@ -46,12 +46,15 @@ def _errors() -> Iterator[None]:
 
 async def _run(kind: str, rubric: str, auth: AuthResult, store_id: str, fn: Callable[..., Any],
                *args: Any) -> Any:
-    status = "ok"
+    status = "error"  # until fn returns: an unexpected fault is never counted as a success
     try:
         with _errors():
-            return await asyncio.to_thread(fn, *args)
+            out = await asyncio.to_thread(fn, *args)
+        status = "ok"
+        return out
     except HTTPException as exc:
-        status = {409: "conflict", 422: "invalid", 404: "not_found", 429: "limited"}.get(exc.status_code, "error")
+        status = {409: "conflict", 422: "invalid", 404: "not_found", 429: "limited"}.get(
+            exc.status_code, "rejected" if exc.status_code < 500 else "error")
         raise
     finally:
         await asyncio.to_thread(ha.count_event, auth.tenant_id, store_id, rubric, kind, status)
