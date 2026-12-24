@@ -137,12 +137,17 @@ def put_config(store_id: str, tenant_id: str, body: SalesAgentConfig) -> dict[st
     for value in (raw["agent_display_name"], raw.get("welcome_message", ""), *raw["starter_prompts"]):
         validate_content_string(value, "sales agent text")
     with _db_lock, _conn() as con:
-        con.execute(
-            "INSERT INTO m2m_sales_agent_configs(store_id, tenant_id, data_json, updated_at) VALUES(?,?,?,?)"
-            " ON CONFLICT(store_id) DO UPDATE SET data_json=excluded.data_json, updated_at=excluded.updated_at"
-            " WHERE m2m_sales_agent_configs.tenant_id=excluded.tenant_id",
-            (store_id, tenant_id, json.dumps(raw), datetime.now(UTC).isoformat()))
+        write_config(con, store_id, tenant_id, raw)
     return saved_config(store_id).model_dump()
+
+
+def write_config(con: Any, store_id: str, tenant_id: str, raw: dict[str, Any]) -> None:
+    """Store screened display texts on the caller's connection."""
+    con.execute(
+        "INSERT INTO m2m_sales_agent_configs(store_id, tenant_id, data_json, updated_at) VALUES(?,?,?,?)"
+        " ON CONFLICT(store_id) DO UPDATE SET data_json=excluded.data_json, updated_at=excluded.updated_at"
+        " WHERE m2m_sales_agent_configs.tenant_id=excluded.tenant_id",
+        (store_id, tenant_id, json.dumps(raw), datetime.now(UTC).isoformat()))
 
 
 def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:

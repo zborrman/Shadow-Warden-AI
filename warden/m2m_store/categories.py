@@ -332,6 +332,18 @@ def _screen(*texts: str | None) -> None:
 
 def edit(store_id: str, category_id: str, tenant_id: str, body: CategoryEdit) -> dict[str, Any]:
     sf.get_store(store_id, tenant_id)
+    given = prepare_edit(body)
+    try:
+        with _db_lock, sf._catalog_conn() as con:
+            write_edit(con, store_id, category_id, given)
+    except sqlite3.IntegrityError as exc:
+        raise sf.StoreConflictError("That address is already used by another category of this store.") from exc
+    return next(c for c in rows(store_id) if c["id"] == category_id)
+
+
+def prepare_edit(body: CategoryEdit) -> dict[str, Any]:
+    """The columns an edit writes, screened and checked. Pure: no database (the Help Assistant
+    validates a draft with it before its own transaction)."""
     given = body.model_dump(exclude_none=True, exclude={"smart_rules", "disclosures"})
     if body.disclosures is not None:
         given["disclosures_json"] = json.dumps(_disclosures(json.dumps(body.disclosures)))
@@ -358,21 +370,21 @@ def edit(store_id: str, category_id: str, tenant_id: str, body: CategoryEdit) ->
         given["position"] = given.pop("sort_order")
     if "is_visible" in given:
         given["is_visible"] = int(given["is_visible"])
-    try:
-        with _db_lock, sf._catalog_conn() as con:
-            parents = _lock_and_parents(con, store_id)
-            if category_id not in parents:
-                raise sf.StoreNotFoundError("category")
-            if "parent_id" in given:
-                check_tree(parents | {category_id: given["parent_id"]})
-            if given:
-                given["updated_at"] = _now_iso()
-                sets = ", ".join(f"{name}=?" for name in given)  # names come from CategoryEdit
-                con.execute(f"UPDATE m2m_categories SET {sets} WHERE id=? AND store_id=?",
-                            (*given.values(), category_id, store_id))
-    except sqlite3.IntegrityError as exc:
-        raise sf.StoreConflictError("That address is already used by another category of this store.") from exc
-    return next(c for c in rows(store_id) if c["id"] == category_id)
+    return given
+
+
+def write_edit(con: sqlite3.Connection, store_id: str, category_id: str, given: dict[str, Any]) -> None:
+    """Write a :func:`prepare_edit` result on the caller's connection (tree checked under the lock)."""
+    parents = _lock_and_parents(con, store_id)
+    if category_id not in parents:
+        raise sf.StoreNotFoundError("category")
+    if "parent_id" in given:
+        check_tree(parents | {category_id: given["parent_id"]})
+    if given:
+        given = given | {"updated_at": _now_iso()}
+        sets = ", ".join(f"{name}=?" for name in given)  # names come from CategoryEdit
+        con.execute(f"UPDATE m2m_categories SET {sets} WHERE id=? AND store_id=?",
+                    (*given.values(), category_id, store_id))
 
 
 def reorder(store_id: str, tenant_id: str, body: ReorderIn) -> dict[str, int]:
