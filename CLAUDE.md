@@ -5,12 +5,13 @@
 - No summaries after completing tasks. No filler phrases.
 
 ## Checks & Tests
-- Verify a change once. Run the full test suite only at the end of the work.
-- Do not re-run tests that already passed unless the user asks.
+- Verify each change once, right after making it. Run the full test suite only at the end of the work.
+- Do not re-run tests that already passed unless the user asks. The one final full-suite run is the exception: it covers the final code, including tests that passed earlier.
 - Exception: hard-to-diagnose bugs and risky code changes — check as many times as needed there.
 
 ## Commands
 - Run long-running commands in parallel.
+- Do not run two pytest sessions at the same time with the default environment: they share the `/tmp` test databases set in `warden/tests/conftest.py` (e.g. `THREAT_DB_PATH`, whose `blocked_ips` table is wiped at session start). Give each session its own paths or run them one after another.
 
 ## Language Rule
 - **All project content is English-only.** Every page, UI string, comment, label, and copy on the site (`site/`), dashboard (`dashboard/`), and portal (`portal/`) must be written in English. Never write Russian, Hebrew, or any other language in project files.
