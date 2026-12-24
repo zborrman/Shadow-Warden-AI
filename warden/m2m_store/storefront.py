@@ -647,18 +647,22 @@ def delete_zone(zone_id: str, tenant_id: str) -> None:
         raise StoreNotFoundError("zone")
 
 
-def quote_shipping(slug: str, country: str, currency: str, subtotal_minor: int) -> dict[str, Any]:
+def pick_zone(store_id: str, country: str, currency: str, subtotal_minor: int,
+              zone_id: str | None = None) -> dict[str, Any]:
+    """The one shipping rule, shared by order requests and hosted checkout.
+
+    A zone naming the country beats the ``*`` zone, and among equals the cheapest rate wins
+    (``zone_id`` narrows the choice to one zone). Free shipping applies from ``free_over_minor``. The
+    duty figure is the seller's own rate applied to the subtotal and is labelled an estimate; it is
+    paid on import and never added to a total.
     """
-    Shipping for one destination: a zone naming the country beats the ``*``
-    zone, and among equals the cheapest rate wins. The duty figure is the
-    seller's own rate applied to the subtotal and is labelled an estimate.
-    """
-    store = get_public_store(slug)
     country = country.strip().upper()
     currency = currency.strip().upper()
-    zones = [z for z in list_zones(store["id"]) if z["currency"] == currency]
+    zones = [z for z in list_zones(store_id) if z["currency"] == currency]
     exact = [z for z in zones if country in z["countries"]]
     candidates = exact or [z for z in zones if "*" in z["countries"]]
+    if zone_id:
+        candidates = [z for z in candidates if z["id"] == zone_id]
     if not candidates:
         raise StoreNotFoundError("no shipping zone covers this destination in this currency")
     zone = min(candidates, key=lambda z: (z["rate_minor"], z["name"]))
@@ -671,6 +675,12 @@ def quote_shipping(slug: str, country: str, currency: str, subtotal_minor: int) 
         "duty_estimate_minor": duty, "duty_is_estimate": True,
         "min_days": zone["min_days"], "max_days": zone["max_days"],
     }
+
+
+def quote_shipping(slug: str, country: str, currency: str, subtotal_minor: int) -> dict[str, Any]:
+    """Shipping for one destination of a public store; see :func:`pick_zone`."""
+    store = get_public_store(slug)
+    return pick_zone(store["id"], country, currency, subtotal_minor)
 
 
 # ── Feed ──────────────────────────────────────────────────────────────────────

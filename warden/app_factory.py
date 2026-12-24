@@ -1,31 +1,29 @@
 """
 Application Factory — router registry for Shadow Warden AI.
 
-Pattern: RouterSpec describes each optional sub-router with its import path,
-include_router kwargs, and a label for logging. register_router_safe() wraps
-every registration in try/except Exception — not just ImportError — so a broken
-router's module-level initializer cannot crash the security pipeline.
+Pattern: RouterSpec describes a sub-router with its import path, include_router
+kwargs, and a label for logging.
 
-Migration guide
-───────────────
-Move try/except include_router blocks from main.py into OPTIONAL_ROUTERS (or a
-domain-specific list like STAFF_ROUTERS). Call register_router_group(app, specs)
-once from main.py. This keeps main.py slim and isolates subsystem failures.
-
-Currently migrated:  staff/* (STAFF-01..05)
-Pending migration:   all other routers (auth, billing, billing, sep, …) — low risk
-                     because they already have try/except, but moving them here
-                     gives unified logging + BaseException safety.
+* ``register_router_safe()`` wraps a registration in try/except Exception — not
+  just ImportError — so a broken *optional* router cannot crash the security
+  pipeline. It logs and returns False.
+* ``register_required_router()`` is for routers the product cannot serve
+  without: the /filter group and the routers money and payment webhooks arrive
+  on (``REQUIRED_MONEY_ROUTERS``). A failure refuses to boot. Outside production
+  ``WARDEN_ALLOW_DEGRADED_ROUTERS=true`` boots anyway, records the failure in
+  ``FAILED_REQUIRED_ROUTERS`` and ``/health`` reports ``degraded`` and names it.
 """
 from __future__ import annotations
 
 import importlib
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import FastAPI
 
+from warden.config import settings
 from warden.surfaces import is_lab, lab_enabled
 
 log = logging.getLogger(__name__)
@@ -66,6 +64,28 @@ class RequiredRouterError(RuntimeError):
     """A router the product cannot serve without failed to mount."""
 
 
+# Routers that receive money or payment webhooks. A silently missing one answers 404 to a
+# provider's webhook (which then retries into nothing) while /health stays 200.
+REQUIRED_MONEY_ROUTERS: tuple[str, ...] = (
+    "warden.billing.router",
+    "warden.api.webhook",
+    "warden.payments.api",
+    "warden.business_community.agentic_commerce.api",
+    "warden.m2m_store.api",
+    "warden.api.acp",
+)
+
+# Required routers that failed while the dev-only opt-out was on; read by /health.
+FAILED_REQUIRED_ROUTERS: list[str] = []
+
+
+def degraded_boot_allowed() -> bool:
+    """``WARDEN_ALLOW_DEGRADED_ROUTERS=true``, honoured only outside production."""
+    if os.getenv("WARDEN_ALLOW_DEGRADED_ROUTERS", "").strip().lower() != "true":
+        return False
+    return not settings.is_prod
+
+
 def register_required_router(app: FastAPI, spec: RouterSpec) -> None:
     """Register a router whose absence is not survivable. Raises instead of 404ing.
 
@@ -85,6 +105,11 @@ def register_required_router(app: FastAPI, spec: RouterSpec) -> None:
     Refusing to boot is the only signal that cannot be missed.
     """
     if not register_router_safe(app, spec):
+        label = spec.label or spec.import_path
+        if degraded_boot_allowed():
+            FAILED_REQUIRED_ROUTERS.append(spec.import_path)
+            log.error("REQUIRED router missing, booting degraded (WARDEN_ALLOW_DEGRADED_ROUTERS): %s", label)
+            return
         raise RequiredRouterError(
             f"required router {spec.import_path!r} failed to mount — refusing to boot. "
             "See the logged ImportError/Exception above for the cause; the gateway "
@@ -312,45 +337,3 @@ _GSAM_DDL = """
     );
     CREATE INDEX IF NOT EXISTS idx_gsam_stats_tenant ON gsam_agent_stats(tenant_id, hour_bucket);
 """
-
-
-# ── Full optional router registry (add remaining routers here over time) ───────
-
-OPTIONAL_ROUTERS: list[RouterSpec] = [
-    RouterSpec("warden.auth.router",                   label="Auth /auth"),
-    RouterSpec("warden.openai_proxy",                  label="OpenAI proxy /v1"),
-    RouterSpec("warden.portal_router",                 kwargs={"prefix": "/portal"}, label="Portal /portal"),
-    RouterSpec("warden.agentic.router",                label="Agentic AP2 /agents"),
-    RouterSpec("warden.api.financial",                 label="Financial /financial"),
-    RouterSpec("warden.api.tenant_impact",             label="Tenant Impact /tenant/impact"),
-    RouterSpec("warden.billing.router",                label="Billing /billing"),
-    RouterSpec("warden.api.monitor",                   label="Uptime Monitor /monitors"),
-    RouterSpec("warden.api.agent",                     label="SOVA Agent /agent/sova"),
-    RouterSpec("warden.api.shadow_ai",                 label="Shadow AI /shadow-ai"),
-    RouterSpec("warden.gsam.api",                      label="GSAM /gsam"),
-    RouterSpec("warden.api.sep",                       label="SEP /sep"),
-    RouterSpec("warden.api.sovereign",                 label="Sovereign /sovereign"),
-    RouterSpec("warden.api.secrets",                   label="Secrets /secrets"),
-    RouterSpec("warden.api.xai",                       label="XAI /xai"),
-    RouterSpec("warden.api.compliance_report",         label="Compliance /compliance"),
-    RouterSpec("warden.api.vendor_gov",                label="Vendor Gov /vendor-gov"),
-    RouterSpec("warden.api.cost_allocation",           label="Cost Allocation /financial/allocation"),
-    RouterSpec("warden.api.budget",                    label="Budget /financial/budget"),
-    RouterSpec("warden.api.incident_register",         label="Incidents /incidents"),
-    RouterSpec("warden.api.supplier_risk",             label="Supplier Risk /supplier-risk"),
-    RouterSpec("warden.api.prompt_library",            label="Prompt Library /prompt-library"),
-    RouterSpec("warden.api.training_records",          label="Training /training"),
-    RouterSpec("warden.api.smb_suite",                 label="SMB Suite /smb-suite"),
-    RouterSpec("warden.semantic_layer.api",            label="Semantic Layer /semantic-layer"),
-    RouterSpec("warden.settings.api",                  label="Settings /settings"),
-    RouterSpec("warden.business_intelligence.router",  label="BI /business-intelligence"),
-    RouterSpec("warden.api.doc_converter",             label="Doc Converter /doc-converter"),
-    RouterSpec("warden.document_intel.api",            label="Document Intel /document-intel"),
-    RouterSpec("warden.api.obsidian",                  label="Obsidian /obsidian"),
-    RouterSpec("warden.agent.master",                  attr="master_router",  label="MasterAgent /agent/master"),
-    RouterSpec("warden.mcp.gateway",                   label="MCP Paid Tools /mcp"),
-    RouterSpec("warden.api.kya",                       label="KYA DIDs /kya"),
-    RouterSpec("warden.api.discovery",                 label="Agent Discovery /.well-known"),
-    # Staff subsystem — registered via register_staff_routers()
-    *STAFF_ROUTERS,
-]

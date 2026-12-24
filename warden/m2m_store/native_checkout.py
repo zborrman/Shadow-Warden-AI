@@ -17,6 +17,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import time
 import uuid
@@ -36,7 +37,7 @@ from warden.observability import Reason, record_failopen
 
 from . import fulfillment_3pl, slack_connect, telemetry
 from . import storefront as sf
-from .inventory import _conn, _db_lock, get_inventory
+from .inventory import _conn, _db_lock, get_inventory, immediate_tx
 from .models import MINOR_DIGITS
 
 log = logging.getLogger("warden.m2m_store.native_checkout")
@@ -57,6 +58,8 @@ MAX_WEBHOOK_BYTES = 64 * 1024
 MAX_LINES = 20
 # How long an unfinished order can still be confirmed after its page expired (Stripe retries for 3 days).
 CONFIRM_GRACE_SECONDS = 3 * 24 * 3600
+# Refunds and disputes kept for an order that is not paid yet, per store (the oldest go first).
+MAX_PENDING_REVERSALS = 200
 
 register("m2m_store", "native_checkout", """
     CREATE TABLE IF NOT EXISTS store_payment_configs (
@@ -93,6 +96,17 @@ register("m2m_store", "native_checkout", """
         created_at          TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_checkout_sessions_store ON checkout_sessions(store_id, created_at);
+    CREATE TABLE IF NOT EXISTS checkout_aftercare (
+        checkout_session_id TEXT PRIMARY KEY,
+        store_id            TEXT NOT NULL,
+        tenant_id           TEXT NOT NULL,
+        provider            TEXT NOT NULL,
+        payment_ref         TEXT NOT NULL DEFAULT '',
+        refunded_minor      INTEGER NOT NULL DEFAULT 0,
+        note                TEXT NOT NULL DEFAULT '',
+        updated_at          TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_checkout_aftercare_ref ON checkout_aftercare(provider, payment_ref);
     CREATE TABLE IF NOT EXISTS checkout_webhook_events (
         provider            TEXT NOT NULL,
         provider_event_id   TEXT NOT NULL,
@@ -101,6 +115,33 @@ register("m2m_store", "native_checkout", """
         processed_at        TEXT NOT NULL,
         PRIMARY KEY (provider, provider_event_id)
     );
+    -- What each paid line actually took from stock: an oversold line takes less than it ordered,
+    -- and a refund or a cancel gives back only this (fulfillment_3pl.restore_order_stock).
+    CREATE TABLE IF NOT EXISTS checkout_stock_debits (
+        checkout_session_id TEXT NOT NULL,
+        line_no             INTEGER NOT NULL,
+        store_id            TEXT NOT NULL,
+        tenant_id           TEXT NOT NULL,
+        product_id          TEXT NOT NULL,
+        qty                 INTEGER NOT NULL,
+        PRIMARY KEY (checkout_session_id, line_no)
+    );
+    -- A refund or a dispute that came before its order was paid (Stripe does not order its events):
+    -- kept, bounded and for CONFIRM_GRACE_SECONDS, and applied when the order turns PAID.
+    CREATE TABLE IF NOT EXISTS checkout_pending_reversals (
+        provider            TEXT NOT NULL,
+        provider_event_id   TEXT NOT NULL,
+        store_id            TEXT NOT NULL,
+        tenant_id           TEXT NOT NULL,
+        payment_ref         TEXT NOT NULL DEFAULT '',
+        checkout_session_id TEXT NOT NULL DEFAULT '',
+        event_json          TEXT NOT NULL,
+        received_at         INTEGER NOT NULL,
+        attempted_at        INTEGER NOT NULL DEFAULT 0,
+        -- per store: two stores on one provider account both receive the same event
+        PRIMARY KEY (store_id, provider, provider_event_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_checkout_pending_reversals ON checkout_pending_reversals(store_id, provider);
 """)
 
 
@@ -339,7 +380,7 @@ def _quote(store: dict[str, Any], body: SessionIn) -> dict[str, Any]:
             raise CheckoutError(409, "out_of_stock", "Not enough stock for this order.")
         products.append((p, ln.quantity))
 
-    zone, country = None, (body.customer_country or "").upper()
+    country = (body.customer_country or "").upper()
     all_zones = sf.list_zones(store["id"])
     zones = [z for z in all_zones if z["currency"] in CURRENCIES]
     if all_zones and not zones:  # never turn unusable zones into free shipping
@@ -349,13 +390,14 @@ def _quote(store: dict[str, Any], body: SessionIn) -> dict[str, Any]:
     if not country:
         raise CheckoutError(422, "country_required", "Choose the country to ship to.")
     if zones:
+        # The currency: the store's own when a zone for this destination is priced in it, else the
+        # cheapest zone's. The zone, rate and duty then come from the same rule order requests use.
         fit = [z for z in zones if country in z["countries"]] or [z for z in zones if "*" in z["countries"]]
         if body.shipping_zone_id:
             fit = [z for z in fit if z["id"] == body.shipping_zone_id]
         if not fit:
             raise CheckoutError(422, "no_shipping", "This store does not ship to that destination.")
-        zone = min(fit, key=lambda z: (z["currency"] != currency, z["rate_minor"], z["name"]))
-        currency = zone["currency"]
+        currency = min(fit, key=lambda z: (z["currency"] != currency, z["rate_minor"], z["name"]))["currency"]
     elif body.shipping_zone_id:
         raise CheckoutError(422, "no_shipping", "This store has no shipping zones.")
     if currency not in CURRENCIES:
@@ -369,12 +411,16 @@ def _quote(store: dict[str, Any], body: SessionIn) -> dict[str, Any]:
             raise CheckoutError(422, "no_price", "A product has no price in the checkout currency.")
         lines.append({"product_id": p.id, "title": p.name[:120], "qty": qty, "unit_minor": int(unit)})
     subtotal = sum(x["unit_minor"] * x["qty"] for x in lines)
-    shipping = 0
-    if zone and not (zone["free_over_minor"] is not None and subtotal >= zone["free_over_minor"]):
-        shipping = int(zone["rate_minor"])
+    quote: dict[str, Any] = {"zone_id": None, "zone": "", "shipping_minor": 0, "duty_estimate_minor": 0}
+    if zones:
+        try:
+            quote = sf.pick_zone(store["id"], country, currency, subtotal, zone_id=body.shipping_zone_id)
+        except sf.StoreNotFoundError as exc:
+            raise CheckoutError(422, "no_shipping", "This store does not ship to that destination.") from exc
+    shipping = int(quote["shipping_minor"])
     return {"currency": currency, "lines": lines, "subtotal": subtotal, "shipping": shipping,
-            "total": subtotal + shipping, "zone_id": zone["id"] if zone else None,
-            "zone_name": zone["name"] if zone else "", "country": country}
+            "total": subtotal + shipping, "zone_id": quote["zone_id"], "zone_name": quote["zone"],
+            "duty_estimate_minor": int(quote["duty_estimate_minor"]), "country": country}
 
 
 def _decimal(minor: int, currency: str) -> Decimal:
@@ -480,12 +526,16 @@ def create_session(store: dict[str, Any], body: SessionIn, source_channel: str =
         telemetry.native_order(store.get("slug"), provider, "failed")
         raise
     with _db_lock, _conn() as con:
-        con.execute("UPDATE checkout_sessions SET provider_session_id=?, checkout_url=? WHERE id=?",
-                    (ref, url, sid))
+        # A fast webhook may have bound the provider's reference already: never overwrite it.
+        con.execute("UPDATE checkout_sessions SET provider_session_id=COALESCE(provider_session_id, ?),"
+                    " checkout_url=? WHERE id=?", (ref, url, sid))
     telemetry.native_order(store.get("slug"), provider, "created")
     return {"checkout_session_id": sid, "checkout_url": url, "status_token": token,
             "expires_at": expires, "total_minor": q["total"], "currency": q["currency"],
-            "subtotal_minor": q["subtotal"], "shipping_minor": q["shipping"]}
+            "subtotal_minor": q["subtotal"], "shipping_minor": q["shipping"],
+            # The seller's own duty rate, the same estimate an order request shows; paid on import,
+            # never charged here.
+            "duty_estimate_minor": q["duty_estimate_minor"], "duty_is_estimate": True}
 
 
 def _state_now(r: Any) -> str:
@@ -508,11 +558,38 @@ def paid_orders(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
     """The seller's fulfilment list. Buyer details are in the seller's provider dashboard."""
     sf.get_store(store_id, tenant_id)
     with _db_lock, _conn() as con:
+        # Only money that arrived: never an open, expired, failed or refunded page. A disputed
+        # payment stays listed - the seller has to answer it - and says so.
         rows = con.execute(
-            "SELECT * FROM checkout_sessions WHERE store_id=? AND tenant_id=?"
-            " AND state IN ('PAID','PROCESSING','OPEN','EXPIRED') ORDER BY (state='PAID') DESC, created_at DESC LIMIT 100",
+            "SELECT s.*, a.note AS aftercare_note FROM checkout_sessions s LEFT JOIN checkout_aftercare a"
+            " ON a.checkout_session_id=s.id WHERE s.store_id=? AND s.tenant_id=?"
+            " AND s.state IN ('PAID','DISPUTED') ORDER BY s.paid_at DESC, s.created_at DESC LIMIT 100",
             (store_id, tenant_id)).fetchall()
-    return [_session_view(r) for r in rows]
+    return [_session_view(r) | {"aftercare": r["aftercare_note"] or ""} for r in rows]
+
+
+REFUNDED_PAGE = 50
+
+
+def refunded_orders(store_id: str, tenant_id: str, offset: int = 0) -> dict[str, Any]:
+    """Every wholly refunded order with what the refund did, with or without a shipment record.
+
+    ``paid_orders`` leaves them out; here the seller sees which ones to check for a return. Paged:
+    ``next_offset`` is the offset of the next page, or None after the last one.
+    """
+    sf.get_store(store_id, tenant_id)
+    offset = max(0, int(offset))
+    with _db_lock, _conn() as con:
+        rows = con.execute(
+            "SELECT s.*, a.note AS aftercare_note, a.refunded_minor AS refunded_minor FROM checkout_sessions s"
+            " LEFT JOIN checkout_aftercare a ON a.checkout_session_id=s.id WHERE s.store_id=? AND s.tenant_id=?"
+            " AND s.state='REFUNDED' ORDER BY a.updated_at DESC, s.paid_at DESC, s.id LIMIT ? OFFSET ?",
+            (store_id, tenant_id, REFUNDED_PAGE + 1, offset)).fetchall()
+    more = len(rows) > REFUNDED_PAGE
+    return {"orders": [_session_view(r) | {"aftercare": r["aftercare_note"] or "",
+                                           "refunded_minor": r["refunded_minor"] or 0}
+                       for r in rows[:REFUNDED_PAGE]],
+            "next_offset": offset + REFUNDED_PAGE if more else None}
 
 
 def _session_view(r: Any) -> dict[str, Any]:
@@ -531,9 +608,27 @@ def _store_by_slug(slug: str) -> Any:
         return con.execute("SELECT id, slug, tenant_id FROM m2m_stores WHERE slug=?", (slug,)).fetchone()
 
 
+def _stripe_reversal(kind: str, payload: dict[str, Any], obj: dict[str, Any]) -> dict[str, Any] | None:
+    """``charge.refunded`` (a Charge) and ``charge.dispute.created`` (a Dispute), matched to an order
+    through the PaymentIntent the paid Checkout Session named. Neither carries our session id."""
+    if kind == "charge.refunded":
+        # Stripe sends this for partial refunds too; ``refunded`` is true only for the whole amount.
+        state = "REFUNDED" if obj.get("refunded") is True else "PARTIALLY_REFUNDED"
+        amount = obj.get("amount_refunded")
+    elif kind == "charge.dispute.created":
+        state, amount = "DISPUTED", obj.get("amount")
+    else:
+        return None
+    return {"state": state, "event_id": str(payload.get("id") or ""), "type": kind, "session_id": "",
+            "ref": "", "payment_ref": str(obj.get("payment_intent") or ""),
+            "amount_minor": amount, "currency": str(obj.get("currency") or "").upper()}
+
+
 def _stripe_event(payload: dict[str, Any]) -> dict[str, Any] | None:
     kind = str(payload.get("type") or "")
     obj = (payload.get("data") or {}).get("object") or {}
+    if kind.startswith("charge."):
+        return _stripe_reversal(kind, payload, obj)
     paid = kind in ("checkout.session.completed", "checkout.session.async_payment_succeeded")
     new = ("PAID" if paid else "EXPIRED" if kind == "checkout.session.expired"
            else "FAILED" if kind == "checkout.session.async_payment_failed" else "")
@@ -543,14 +638,17 @@ def _stripe_event(payload: dict[str, Any]) -> dict[str, Any] | None:
         new = "PROCESSING"  # a delayed method: the async result decides
     return {"state": new, "event_id": str(payload.get("id") or ""), "type": kind,
             "session_id": str(obj.get("client_reference_id") or ""), "ref": str(obj.get("id") or ""),
+            "payment_ref": str(obj.get("payment_intent") or ""),
             "amount_minor": obj.get("amount_total"), "currency": str(obj.get("currency") or "").upper()}
 
 
 def _payplus_event(payload: dict[str, Any]) -> dict[str, Any] | None:
     tx = payload.get("transaction") if isinstance(payload.get("transaction"), dict) else payload
     kind = str(payload.get("transaction_type") or tx.get("type") or "Charge")
-    if str(tx.get("status_code")) != "000" or kind.lower() != "charge":
-        return None  # a refusal can be retried by the buyer; a refund is not a payment
+    # PayPlus names its callback fields loosely and they are unverified against a live account
+    # (Task 18): a charge and a refund are read; any other type, a chargeback included, is ignored.
+    if str(tx.get("status_code")) != "000" or kind.lower() not in ("charge", "refund"):
+        return None  # a refusal can be retried by the buyer
     currency = str(tx.get("currency") or tx.get("currency_code") or "").upper()
     amount = None
     try:
@@ -559,10 +657,29 @@ def _payplus_event(payload: dict[str, Any]) -> dict[str, Any] | None:
             amount = int(exact) if exact == exact.to_integral_value(ROUND_HALF_UP) else None
     except (InvalidOperation, ValueError, OverflowError):
         amount = None
-    return {"state": "PAID", "event_id": str(tx.get("uid") or tx.get("transaction_uid") or ""),
-            "type": "payplus.charge", "session_id": str(tx.get("more_info") or payload.get("more_info") or ""),
+    refund = kind.lower() == "refund"
+    return {"state": "REFUNDED" if refund else "PAID",
+            "event_id": str(tx.get("uid") or tx.get("transaction_uid") or ""),
+            "type": "payplus.refund" if refund else "payplus.charge", "payment_ref": "",
+            "session_id": str(tx.get("more_info") or payload.get("more_info") or ""),
             "ref": str(tx.get("payment_request_uid") or payload.get("payment_request_uid") or ""),
             "amount_minor": amount, "currency": currency}
+
+
+def _payplus_unread_type(payload: dict[str, Any]) -> str:
+    """The type of a successful PayPlus callback we do not read (a chargeback, say), or ""."""
+    tx = payload.get("transaction") if isinstance(payload.get("transaction"), dict) else payload
+    kind = str(payload.get("transaction_type") or tx.get("type") or "Charge")
+    if str(tx.get("status_code")) != "000" or kind.lower() in ("charge", "refund"):
+        return ""  # a refusal (the buyer can retry) or a type we read
+    return re.sub(r"[^A-Za-z0-9_-]", "", kind)[:40] or "unnamed"
+
+
+def _unread(store: Any, provider: str, what: str) -> dict[str, Any]:
+    """A verified event that changes nothing here: logged and counted so the seller's case is not lost."""
+    log.warning("checkout %s event not applied for store %s: %s", provider, store["slug"], what)
+    telemetry.native_order(store["slug"], provider, "unread")
+    return {"received": True, "applied": False}
 
 
 def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[str, Any]:
@@ -605,11 +722,36 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
     except (ValueError, AttributeError, TypeError) as exc:
         raise CheckoutError(400, "bad_payload", "Unreadable event.") from exc
     if event is None:
-        return {"received": True, "applied": False}
+        unread = _payplus_unread_type(payload) if provider == "payplus" else ""
+        return _unread(store, provider, f"type {unread}") if unread else {"received": True, "applied": False}
+    if event["type"] == "payplus.refund" and event["amount_minor"] is None:
+        log.warning("checkout payplus refund for store %s has no readable amount; kept as a part refund",
+                    store["slug"])
+        telemetry.native_order(store["slug"], provider, "unread")
+    if event["state"] in REVERSALS and not event["session_id"] and not event.get("payment_ref"):
+        # Every Checkout Session payment has a PaymentIntent, so this cannot be matched to an order.
+        return _unread(store, provider, f"{event['type']} names no payment")
+    if not event["session_id"] and event.get("payment_ref"):
+        event["session_id"] = _session_for_payment(store["id"], provider, event["payment_ref"])
+        if not event["session_id"]:
+            if event["state"] not in REVERSALS:  # a payment of the seller's own account, not one of ours
+                return {"received": True, "applied": False}
+            if not event["event_id"]:
+                raise CheckoutError(400, "bad_payload", "The event names no order.")
+            if current not in matched:  # a retired key holds nothing for orders it may not have opened
+                return _unread(store, provider, f"{event['type']} for an unknown payment, signed by a retired key")
+            # Ours but not paid here yet, or not ours at all: kept either way, and it changes no
+            # order until a payment with this reference turns one PAID.
+            held = _hold_unmatched_reversal(store, provider, event)
+            if held is not None:
+                return held
     if not event["event_id"] or not event["session_id"]:
         raise CheckoutError(400, "bad_payload", "The event names no order.")
     # Replaced keys confirm only the orders they were used to open.
-    return _apply(store, provider, event, only_sealed=None if current in matched else matched)
+    result = _apply(store, provider, event, only_sealed=None if current in matched else matched)
+    if event["state"] == "PAID" and not result.get("applied"):
+        _retry_release(store, provider, event["session_id"])  # a replay finishes a failed release
+    return result
 
 
 def _webhook_keys(store_id: str, provider: str) -> tuple[str, list[str]]:
@@ -626,16 +768,218 @@ def _webhook_keys(store_id: str, provider: str) -> tuple[str, list[str]]:
     return current, ([current] if current else []) + [k for k in old if k != current]
 
 
+def _session_for_payment(store_id: str, provider: str, payment_ref: str) -> str:
+    with _db_lock, _conn() as con:
+        r = con.execute("SELECT checkout_session_id FROM checkout_aftercare WHERE provider=? AND payment_ref=?"
+                        " AND store_id=?", (provider, payment_ref, store_id)).fetchone()
+    return r[0] if r else ""
+
+
+REVERSALS = ("REFUNDED", "PARTIALLY_REFUNDED", "DISPUTED")
+# States in which money has arrived, so a refund or a dispute can be applied (or is a repeat).
+SETTLED = ("PAID", "DISPUTED", "REFUNDED")
+
+
+def _hold_reversal(con: Any, store: Any, provider: str, event: dict[str, Any], session_id: str) -> None:
+    """Keep a refund or dispute for later, inside the caller's transaction. Its event id is not spent."""
+    now = int(time.time())
+    _expire_pending(con, now)
+    if con.execute("SELECT 1 FROM checkout_webhook_events WHERE provider=? AND provider_event_id=?",
+                   (provider, event["event_id"])).fetchone():
+        return  # already applied once: a replay is a duplicate, as before
+    amount = event.get("amount_minor")
+    kept = {"state": event["state"], "event_id": str(event["event_id"])[:120], "type": str(event["type"])[:80],
+            "payment_ref": str(event.get("payment_ref") or "")[:120],
+            "amount_minor": amount if type(amount) is int else None,
+            "currency": str(event.get("currency") or "")[:3]}
+    con.execute("INSERT OR IGNORE INTO checkout_pending_reversals(provider, provider_event_id, store_id, tenant_id,"
+                " payment_ref, checkout_session_id, event_json, received_at) VALUES(?,?,?,?,?,?,?,?)",
+                (provider, kept["event_id"], store["id"], store["tenant_id"], kept["payment_ref"],
+                 session_id[:80], json.dumps(kept), now))
+    # The cap applies to those no paid order claims yet; one bound to a paid order is never evicted.
+    con.execute("DELETE FROM checkout_pending_reversals WHERE rowid IN (SELECT rowid FROM checkout_pending_reversals"
+                " WHERE store_id=? AND checkout_session_id='' ORDER BY received_at DESC, rowid DESC LIMIT -1 OFFSET ?)",
+                (store["id"], MAX_PENDING_REVERSALS))
+
+
+def _expire_pending(con: Any, now: int) -> None:
+    """Drop kept reversals older than the window, except those bound to a paid order.
+
+    A reversal bound to a PAID (or DISPUTED, REFUNDED) order stays until it is applied: while it is
+    kept, ``fulfillment_3pl.submit`` does not send the order, so dropping it would let a refunded
+    order ship.
+    """
+    stale = ("received_at<? AND (checkout_session_id='' OR checkout_session_id NOT IN"
+             " (SELECT id FROM checkout_sessions WHERE state IN ('PAID','DISPUTED','REFUNDED')))")
+    # Never silently: a refund or dispute that no order of ours claimed in the window may belong to
+    # an order paid before payment references were kept. The seller checks it in the provider.
+    for store_id, provider, n in con.execute(
+            f"SELECT store_id, provider, COUNT(*) FROM checkout_pending_reversals WHERE {stale}"
+            " GROUP BY store_id, provider", (now - CONFIRM_GRACE_SECONDS,)).fetchall():
+        log.warning("checkout %s: %d kept refund/dispute event(s) for store %s matched no order and expired",
+                    provider, n, store_id)
+        telemetry.native_order(None, provider, "unread")
+    con.execute(f"DELETE FROM checkout_pending_reversals WHERE {stale}", (now - CONFIRM_GRACE_SECONDS,))
+
+
+def _hold_unmatched_reversal(store: Any, provider: str, event: dict[str, Any]) -> dict[str, Any] | None:
+    """None when the payment was matched meanwhile (``event["session_id"]`` is then set)."""
+    with immediate_tx() as con:
+        r = con.execute("SELECT checkout_session_id FROM checkout_aftercare WHERE provider=? AND payment_ref=?"
+                        " AND store_id=?", (provider, event["payment_ref"], store["id"])).fetchone()
+        if r is not None:
+            event["session_id"] = r[0]
+            return None
+        _hold_reversal(con, store, provider, event, "")
+    return {"received": True, "applied": False, "held": True}
+
+
+def _release_reversals(store: Any, provider: str, session_id: str) -> None:
+    """Apply what was kept for an order that has turned PAID, oldest first.
+
+    Only reversals bound to the order (in the payment's transaction, or kept for it by id) are
+    applied, and those never expire. While one is kept, ``fulfillment_3pl.submit`` does not send the
+    order, so a failure here holds the goods back until a later call succeeds: a repeated payment
+    event, or the seller's retry (``settle_held``).
+    """
+    with _db_lock, _conn() as con:
+        _expire_pending(con, int(time.time()))
+        held = con.execute(
+            "SELECT provider_event_id, event_json FROM checkout_pending_reversals WHERE store_id=? AND provider=?"
+            " AND checkout_session_id=? ORDER BY received_at, rowid",
+            (store["id"], provider, session_id)).fetchall()
+    for event_id, blob in held:
+        with _db_lock, _conn() as con:
+            r = con.execute("SELECT * FROM checkout_sessions WHERE id=?", (session_id,)).fetchone()
+        if r is None or r["state"] not in SETTLED:
+            return
+        try:
+            _apply_reversal(store, provider, json.loads(blob) | {"session_id": session_id}, r)
+        except CheckoutError as exc:  # it does not match this order after all: drop it
+            log.warning("held reversal %s not applied to %s: %s", event_id, session_id, exc.code)
+            with _db_lock, _conn() as con:
+                con.execute("DELETE FROM checkout_pending_reversals WHERE store_id=? AND provider=?"
+                            " AND provider_event_id=?", (store["id"], provider, event_id))
+
+
+def _note_payment(con: Any, r: Any, provider: str, payment_ref: str, now: str) -> None:
+    """Keep the provider's payment id, so a later refund or dispute finds its order."""
+    con.execute("INSERT OR IGNORE INTO checkout_aftercare(checkout_session_id, store_id, tenant_id, provider,"
+                " updated_at) VALUES(?,?,?,?,?)", (r["id"], r["store_id"], r["tenant_id"], provider, now))
+    if payment_ref:
+        con.execute("UPDATE checkout_aftercare SET payment_ref=?, updated_at=? WHERE checkout_session_id=?"
+                    " AND payment_ref=''", (payment_ref[:120], now, r["id"]))
+
+
+def _bind(con: Any, r: Any, event: dict[str, Any]) -> None:
+    """The provider's page reference, bound on first sight inside the event's transaction.
+
+    PayPlus can call back before ``create_session`` has stored the page reference; the order is still
+    ours (``more_info`` and a verified signature name it), so the event's reference is bound here and
+    the later write in ``create_session`` keeps it. Two different references stay a conflict.
+    """
+    if not event["ref"]:
+        return
+    con.execute("UPDATE checkout_sessions SET provider_session_id=? WHERE id=? AND provider_session_id IS NULL",
+                (event["ref"], r["id"]))
+    bound = con.execute("SELECT provider_session_id FROM checkout_sessions WHERE id=?", (r["id"],)).fetchone()[0]
+    if bound != event["ref"]:
+        raise CheckoutError(409, "session_mismatch", "The event does not match the order.")
+
+
+def _apply_reversal(store: Any, provider: str, event: dict[str, Any], r: Any) -> dict[str, Any]:
+    """A refund or a dispute of a paid order: state, shipment and stock in one transaction (``_reverse``).
+
+    One that comes before the order is paid is kept (``_hold_reversal``) with its event id unspent,
+    and ``_release_reversals`` applies it once the payment arrives.
+    """
+    if event["currency"] and event["currency"] != r["currency"]:
+        raise CheckoutError(409, "amount_mismatch", "The event does not match the order.")
+    state = event["state"]
+    amount = event["amount_minor"] if type(event["amount_minor"]) is int else 0
+    now = datetime.now(UTC).isoformat()
+    held = fresh = False
+    with immediate_tx() as con:
+        current = con.execute("SELECT state FROM checkout_sessions WHERE id=?", (r["id"],)).fetchone()
+        if current is None or current[0] not in SETTLED:
+            # Not paid yet (a delayed method still PROCESSING, or the completion still on its way):
+            # applying now would change nothing and spend the event id, so it waits for the payment.
+            _hold_reversal(con, store, provider, event, r["id"])
+            held = True
+        else:
+            fresh = con.execute(
+                "INSERT OR IGNORE INTO checkout_webhook_events(provider, provider_event_id,"
+                " checkout_session_id, event_type, processed_at) VALUES(?,?,?,?,?)",
+                (provider, event["event_id"], r["id"], event["type"][:80], now)).rowcount == 1
+            con.execute("DELETE FROM checkout_pending_reversals WHERE store_id=? AND provider=?"
+                        " AND provider_event_id=?", (store["id"], provider, event["event_id"]))
+        if fresh and state == "REFUNDED" and provider == "payplus":
+            # PayPlus sends each refund's own amount, not a "whole refund" flag: the refunds of an
+            # order add up (each event id once), and the one that reaches the total refunds it.
+            before = con.execute("SELECT refunded_minor FROM checkout_aftercare WHERE checkout_session_id=?",
+                                 (r["id"],)).fetchone()
+            amount += int(before[0]) if before else 0
+            if amount < r["total_minor"]:
+                state = "PARTIALLY_REFUNDED"
+        note = _reverse(con, r, provider, state, amount, now) if not held and fresh else ""
+    if held:
+        return {"received": True, "applied": False, "held": True}
+    if not fresh:
+        return {"received": True, "applied": False}
+    telemetry.native_order(store["slug"], provider, state.lower())
+    return {"received": True, "applied": bool(note)}
+
+
+def _reverse(con: Any, r: Any, provider: str, state: str, amount: int, now: str) -> str:
+    """The state, shipment and stock change of a reversal, inside its transaction. Returns the note.
+
+    Stock comes back only while the warehouse has not got the order, at most once per order and only
+    what the payment took; otherwise the order is flagged for the seller to handle as a return.
+    """
+    _note_payment(con, r, provider, "", now)
+    note = ""
+    if state == "REFUNDED":
+        if con.execute("UPDATE checkout_sessions SET state='REFUNDED', sealed_credentials=NULL"
+                       " WHERE id=? AND state IN ('PAID','DISPUTED')", (r["id"],)).rowcount:
+            outcome = fulfillment_3pl.payment_reversed(con, r["id"], refunded=True)
+            note = {"canceled": "refunded_restocked",
+                    "canceled_unrecorded": "refunded_check_stock"}.get(outcome, "refunded_check_return")
+    elif state == "DISPUTED":
+        # A second dispute on a disputed payment (Stripe allows several) holds the order again: the
+        # hold's version moves, so a retry that read the earlier one does not release this one.
+        if con.execute("UPDATE checkout_sessions SET state='DISPUTED' WHERE id=? AND state IN ('PAID','DISPUTED')",
+                       (r["id"],)).rowcount:
+            outcome = fulfillment_3pl.payment_reversed(con, r["id"], refunded=False)
+            note = "disputed_on_hold" if outcome == "on_hold" else "disputed_check_shipment"
+    elif con.execute("SELECT 1 FROM checkout_sessions WHERE id=? AND state IN ('PAID','DISPUTED')",
+                     (r["id"],)).fetchone():
+        note = "partially_refunded_check_return"  # nothing is restocked for a part refund
+    if note:
+        con.execute("UPDATE checkout_aftercare SET note=?, refunded_minor=MAX(refunded_minor, ?), updated_at=?"
+                    " WHERE checkout_session_id=?", (note, amount if state != "DISPUTED" else 0, now, r["id"]))
+    return note
+
+
 def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[str] | None = None) -> dict[str, Any]:
     with _db_lock, _conn() as con:
         r = con.execute("SELECT * FROM checkout_sessions WHERE id=? AND store_id=? AND provider=?",
                         (event["session_id"], store["id"], provider)).fetchone()
     if r is None:  # an event of the seller's own provider account that is not one of ours
+        if event["state"] in REVERSALS:  # a refund we cannot place must not pass unseen
+            return _unread(store, provider, f"{event['type']} names no order of this store")
         return {"received": True, "applied": False}
+    # A key kept only for unfinished orders confirms just the orders opened with it. A closed order
+    # (its sealed copy gone) is reached only by the current key: the provider signs new events with
+    # it, and a retired secret must not reverse an order it never opened.
     if only_sealed is not None and r["sealed_credentials"] not in only_sealed:
+        if event["state"] in REVERSALS:
+            return _unread(store, provider, f"{event['type']} signed by a retired key for an order it did not open")
         return {"received": True, "applied": False}
-    unbound = provider == "payplus" and (not event["ref"] or not r["provider_session_id"])
-    if unbound or (event["ref"] and r["provider_session_id"] and event["ref"] != r["provider_session_id"]):
+    if event["state"] in REVERSALS:
+        return _apply_reversal(store, provider, event, r)
+    if provider == "payplus" and not event["ref"]:
+        raise CheckoutError(409, "session_mismatch", "The event does not match the order.")
+    if event["ref"] and r["provider_session_id"] and event["ref"] != r["provider_session_id"]:
         raise CheckoutError(409, "session_mismatch", "The event does not match the order.")
     if event["state"] == "PAID" and (
             type(event["amount_minor"]) is not int or event["amount_minor"] != r["total_minor"]
@@ -646,12 +990,21 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
 
     now = datetime.now(UTC).isoformat()
     oversold = False
-    with _db_lock, _conn() as con:  # one transaction: the event, the state and the stock
+    with immediate_tx() as con:  # one transaction: the event, the state and the stock
+        _bind(con, r, event)
         if con.execute(
             "INSERT OR IGNORE INTO checkout_webhook_events(provider, provider_event_id,"
             " checkout_session_id, event_type, processed_at) VALUES(?,?,?,?,?)",
                 (provider, event["event_id"], r["id"], event["type"][:80], now)).rowcount != 1:
             return {"received": True, "applied": False}
+        if event.get("payment_ref"):
+            _note_payment(con, r, provider, event["payment_ref"], now)
+            # A refund or dispute that came first names only the payment: tie it to this order now,
+            # in the payment's transaction, so the shipment is held until it is applied.
+            con.execute("UPDATE checkout_pending_reversals SET checkout_session_id=? WHERE store_id=?"
+                        " AND provider=? AND checkout_session_id='' AND payment_ref=? AND received_at>=?",
+                        (r["id"], r["store_id"], provider, event["payment_ref"][:120],
+                         int(time.time()) - CONFIRM_GRACE_SECONDS))
         if event["state"] == "PROCESSING":
             con.execute("UPDATE checkout_sessions SET state='PROCESSING' WHERE id=? AND state='OPEN'", (r["id"],))
             return {"received": True, "applied": True}
@@ -659,12 +1012,14 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
             con.execute("UPDATE checkout_sessions SET state=?, sealed_credentials=NULL"
                         " WHERE id=? AND state IN ('OPEN','PROCESSING')", (event["state"], r["id"]))
             return {"received": True, "applied": True}
+        # A late confirmation may still turn an expired or failed page into a sale; a refund or a
+        # dispute is never turned back into an unremarked payment.
         if con.execute("UPDATE checkout_sessions SET state='PAID', paid_at=?, sealed_credentials=NULL"
-                       " WHERE id=? AND state!='PAID'",
+                       " WHERE id=? AND state IN ('OPEN','PROCESSING','EXPIRED','FAILED')",
                        (now, r["id"])).rowcount != 1:
             return {"received": True, "applied": False}
         lines = json.loads(r["line_items_json"])
-        for line in lines:
+        for line_no, line in enumerate(lines):
             have = con.execute(
                 "SELECT COALESCE(json_extract(data_json,'$.stock'),0),"
                 " COALESCE(json_extract(data_json,'$.reserved'),0) FROM m2m_products WHERE id=?",
@@ -677,6 +1032,14 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
                 "         COALESCE(json_extract(data_json,'$.reserved'),0)),"
                 "     COALESCE(json_extract(data_json,'$.stock'),0) - ?)) WHERE id=?",
                 (line["qty"], line["product_id"]))
+            # What this line really took (less than ordered when stock was short): a refund or a
+            # cancel gives back exactly this, never units the payment did not take.
+            after = con.execute("SELECT COALESCE(json_extract(data_json,'$.stock'),0) FROM m2m_products"
+                                " WHERE id=?", (line["product_id"],)).fetchone()
+            taken = max(0, int(have[0]) - int(after[0])) if have is not None and after is not None else 0
+            con.execute("INSERT OR IGNORE INTO checkout_stock_debits(checkout_session_id, line_no, store_id,"
+                        " tenant_id, product_id, qty) VALUES(?,?,?,?,?,?)",
+                        (r["id"], line_no, r["store_id"], r["tenant_id"], line["product_id"], taken))
         if oversold:
             con.execute("UPDATE checkout_sessions SET oversold=1 WHERE id=?", (r["id"],))
         # Task 20: a fulfillment fault must not roll back a payment that already happened.
@@ -697,6 +1060,10 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
             except Exception as again:
                 record_failopen("m2m_3pl_record_unrouted", Reason.BACKEND_ERROR, again)
 
+    # A refund or a dispute that came before this payment is applied now, before the shipment is sent.
+    # The payment itself is already recorded: a fault here must not turn its webhook into an error,
+    # and the shipment is not sent (submit refuses while a reversal is kept); a replay retries.
+    released = _try_release(store, provider, r["id"])
     telemetry.native_order(store["slug"], provider, "paid")
     facts = {"Order": "Paid Native Order", "SKUs": str(len(lines)),
              "Total": f"{_decimal(r['total_minor'], r['currency']):.{MINOR_DIGITS[r['currency']]}f} "
@@ -704,9 +1071,93 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
     if oversold:
         facts["Stock"] = "Short - check before shipping"
     slack_connect.notify(r["tenant_id"], r["store_id"], "paid_order", facts, once_key=f"paid:{r['id']}")
-    if shipment_id:
+    if shipment_id and released:
         fulfillment_3pl.dispatch_later(shipment_id)
     return {"received": True, "applied": True}
+
+
+def _try_release(store: Any, provider: str, session_id: str) -> bool:
+    try:
+        _release_reversals(store, provider, session_id)
+        return True
+    except Exception as exc:
+        record_failopen("m2m_checkout_release_reversals", Reason.BACKEND_ERROR, exc)
+        return False
+
+
+def _retry_release(store: Any, provider: str, session_id: str) -> None:
+    """A repeated payment event for an order already paid: finish a release that failed, then send.
+
+    The order is sent only once nothing is kept for it, and only if it was never sent before
+    (no warehouse order id, no uncertain create): a plain duplicate of a delivered event sends nothing.
+    """
+    bound = _bound_reversals(session_id)
+    if bound and not _try_release(store, provider, session_id):
+        return
+    if bound and _bound_reversals(session_id):
+        return
+    if bound:
+        _dispatch_if_never_sent(store["id"], session_id)
+
+
+def _dispatch_if_never_sent(store_id: str, session_id: str) -> bool:
+    """Send the order's shipment that a kept reversal held back, if it was never sent at all."""
+    with _db_lock, _conn() as con:
+        ship = con.execute("SELECT id FROM fulfillment_shipments WHERE checkout_session_id=? AND store_id=?"
+                           " AND state='QUEUED' AND external_order_id='' AND create_uncertain=0",
+                           (session_id, store_id)).fetchone()
+    if ship:
+        fulfillment_3pl.dispatch_later(ship[0])
+    return bool(ship)
+
+
+RECONCILE_BATCH = 100
+
+
+def reconcile_held(limit: int = RECONCILE_BATCH) -> dict[str, int]:
+    """The scheduled pass (``warden/workers/checkout_reversal_recon.py``) over paid orders whose
+    early refund or dispute is still kept because applying it failed: apply it, then send the order
+    if nothing is kept any more. A failure leaves the order held for the next pass, never sent."""
+    now = int(time.time())
+    with _db_lock, _conn() as con:
+        # The least recently tried first, and each one marked as tried before it runs: an order whose
+        # release keeps failing moves to the back, so it never keeps later orders from a turn.
+        sessions = [r[0] for r in con.execute(
+            "SELECT p.checkout_session_id FROM checkout_pending_reversals p"
+            " JOIN checkout_sessions s ON s.id=p.checkout_session_id"
+            " WHERE s.state IN ('PAID','DISPUTED','REFUNDED') GROUP BY p.checkout_session_id"
+            " ORDER BY MAX(p.attempted_at), MIN(p.received_at) LIMIT ?", (max(1, int(limit)),)).fetchall()]
+        con.executemany("UPDATE checkout_pending_reversals SET attempted_at=? WHERE checkout_session_id=?",
+                        [(now, x) for x in sessions])
+    counts = {"held": len(sessions), "settled": 0, "sent": 0}
+    for session_id in sessions:
+        if settle_held(session_id):
+            counts["settled"] += 1
+            with _db_lock, _conn() as con:
+                store_id = con.execute("SELECT store_id FROM checkout_sessions WHERE id=?",
+                                       (session_id,)).fetchone()[0]
+            counts["sent"] += int(_dispatch_if_never_sent(store_id, session_id))
+    return counts
+
+
+def _bound_reversals(session_id: str) -> int:
+    with _db_lock, _conn() as con:
+        return int(con.execute("SELECT COUNT(*) FROM checkout_pending_reversals WHERE checkout_session_id=?",
+                               (session_id,)).fetchone()[0])
+
+
+def settle_held(session_id: str) -> bool:
+    """Apply what is kept for an order before it is sent again. True when nothing is kept any more."""
+    if not _bound_reversals(session_id):
+        return True
+    with _db_lock, _conn() as con:
+        r = con.execute("SELECT store_id, provider FROM checkout_sessions WHERE id=?", (session_id,)).fetchone()
+        store = con.execute("SELECT id, slug, tenant_id FROM m2m_stores WHERE id=?",
+                            (r["store_id"],)).fetchone() if r else None
+    if store is None:
+        return False
+    _try_release(store, r["provider"], session_id)
+    return not _bound_reversals(session_id)
 
 
 # ── Export and closure ────────────────────────────────────────────────────────
@@ -718,14 +1169,21 @@ def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
                           (store_id, tenant_id)).fetchone()
         rows = con.execute("SELECT * FROM checkout_sessions WHERE store_id=? AND tenant_id=?"
                            " ORDER BY created_at", (store_id, tenant_id)).fetchall()
+        after = con.execute("SELECT checkout_session_id, provider, payment_ref, refunded_minor, note, updated_at"
+                            " FROM checkout_aftercare WHERE store_id=? AND tenant_id=?",
+                            (store_id, tenant_id)).fetchall()
     return {"payment_config": dict(cfg) if cfg else None,
-            "checkout_sessions": [_session_view(r) for r in rows]}
+            "checkout_sessions": [_session_view(r) for r in rows],
+            "checkout_aftercare": [dict(r) for r in after]}
 
 
 PURGE_SQL = {
     # events first: they are found through the sessions
     "checkout_webhook_events": "DELETE FROM checkout_webhook_events WHERE checkout_session_id IN"
                                " (SELECT id FROM checkout_sessions WHERE tenant_id=?)",
+    "checkout_pending_reversals": "DELETE FROM checkout_pending_reversals WHERE tenant_id=?",
+    "checkout_stock_debits": "DELETE FROM checkout_stock_debits WHERE tenant_id=?",
+    "checkout_aftercare": "DELETE FROM checkout_aftercare WHERE tenant_id=?",
     "checkout_sessions": "DELETE FROM checkout_sessions WHERE tenant_id=?",
     "store_payment_configs": "DELETE FROM store_payment_configs WHERE tenant_id=?",
 }

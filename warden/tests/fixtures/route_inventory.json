@@ -1009,6 +1009,7 @@
     "GET /portal/stores/{store_id}/products",
     "GET /portal/stores/{store_id}/products/{product_id}/ai-preview",
     "GET /portal/stores/{store_id}/products/{product_id}/variants",
+    "GET /portal/stores/{store_id}/refunded-orders",
     "GET /portal/taxonomy/search",
     "PATCH /portal/keys/{key_id}",
     "PATCH /portal/me",

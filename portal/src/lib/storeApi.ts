@@ -227,6 +227,7 @@ export interface CustomerSummary {
   orders: number
   /** Agreed sales only (accepted, paid, shipped, completed), per currency, minor units. */
   spent_minor: Record<string, number>
+  open_quote_minor?: Record<string, number>
   tags: string[]
   first_seen_at: string
   last_seen_at: string

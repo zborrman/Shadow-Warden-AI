@@ -91,8 +91,9 @@ MAX_BODY = 5000
 MAX_ENTRIES = 500
 NOTE, MESSAGE = "note", "message"
 LOGGED, DRAFT, SENT = "LOGGED", "DRAFT", "SENT"
-# Statuses in which the seller agreed to sell: what the buyer "spent" with it.
-_COUNTED = frozenset({orq.ACCEPTED, orq.PAID, orq.SHIPPED, orq.COMPLETED})
+# Statuses in which money or goods moved: what the buyer "spent" with the store. The same set as
+# shop_productivity.CONFIRMED; an accepted but unpaid quote is an open quote, never spend.
+_COUNTED = frozenset({orq.PAID, orq.SHIPPED, orq.COMPLETED})
 
 
 class CustomerPatch(BaseModel):
@@ -192,10 +193,10 @@ def _orders(con: Any, customer_id: str) -> list[Any]:
     ).fetchall()
 
 
-def _totals(orders: list[Any]) -> dict[str, int]:
+def _totals(orders: list[Any], statuses: frozenset[str] = _COUNTED) -> dict[str, int]:
     spent: dict[str, int] = {}
     for o in orders:
-        if o["status"] in _COUNTED:
+        if o["status"] in statuses:
             spent[o["currency"]] = spent.get(o["currency"], 0) + int(o["total_minor"])
     return spent
 
@@ -207,6 +208,8 @@ def _summary(c: Any, orders: list[Any]) -> dict[str, Any]:
         "name": contact.get("name", ""), "email": contact.get("email", ""),
         "country": orders[0]["country"] if orders else "",
         "orders": len(orders), "spent_minor": _totals(orders),
+        # Accepted, not yet paid: what the buyer may still pay. Kept apart from spend.
+        "open_quote_minor": _totals(orders, frozenset({orq.ACCEPTED})),
         "tags": json.loads(c["tags_json"]),
         "first_seen_at": c["first_seen_at"], "last_seen_at": c["last_seen_at"],
     }

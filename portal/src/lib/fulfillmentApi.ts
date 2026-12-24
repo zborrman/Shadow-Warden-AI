@@ -36,6 +36,8 @@ export interface Shipment {
   state: string; hold_or_exception_reason: string | null; carrier: string | null; tracking_number: string | null
   tracking_url: string | null; destination_country: string; created_at: string; updated_at: string
   items: { sku?: string; qty?: number }[]
+  // The buyer's payment (checkout_sessions.state) and what a refund or dispute did to the order.
+  payment_state?: string; aftercare?: string
 }
 
 const get = <T,>(p: string) => api.get<T>(`${BASE}${p}`).then(r => r.data)
@@ -52,5 +54,7 @@ export const fulfillmentApi = {
   shipments: (storeId: string) => get<Shipment[]>(`/stores/${storeId}/shipments`),
   retry: (storeId: string, id: string, warehouseId = '') =>
     post<Shipment>(`/stores/${storeId}/shipments/${id}/retry-or-reroute`, { warehouse_id: warehouseId }),
-  cancel: (storeId: string, id: string) => post<Shipment>(`/stores/${storeId}/shipments/${id}/cancel`),
+  // restock: put the order's units back on sale; off when the seller ships the order another way
+  cancel: (storeId: string, id: string, restock = false) =>
+    post<Shipment & { restocked: boolean; check_stock?: boolean }>(`/stores/${storeId}/shipments/${id}/cancel`, { restock }),
 }

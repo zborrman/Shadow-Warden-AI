@@ -2353,9 +2353,16 @@ async def retry_shipment(store_id: str, shipment_id: str, body: RerouteIn, auth:
                       body.warehouse_id, limit=("3pl_sync", auth.tenant_id, store_id, THREEPL_SYNC_LIMITS))
 
 
+class CancelShipmentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    restock: bool = False  # put the order's units back on sale; off when the seller ships it another way
+
+
 @router.post("/stores/{store_id}/shipments/{shipment_id}/cancel", response_model=dict)
-async def cancel_shipment(store_id: str, shipment_id: str, auth: AuthResult = OwnerDep):
+async def cancel_shipment(store_id: str, shipment_id: str, body: CancelShipmentIn | None = None,
+                          auth: AuthResult = OwnerDep):
     return await _3pl(fulfillment_3pl.cancel_shipment, shipment_id, store_id, auth.tenant_id,
+                      bool(body and body.restock),
                       limit=("3pl_sync", auth.tenant_id, store_id, THREEPL_SYNC_LIMITS))
 
 

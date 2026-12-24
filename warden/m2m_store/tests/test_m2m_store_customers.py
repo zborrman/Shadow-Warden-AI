@@ -57,7 +57,7 @@ def test_orders_from_one_address_make_one_customer(client):
         ("ada@example.org", 2), ("bob@example.org", 1)]
 
 
-def test_the_card_shows_the_latest_address_and_only_agreed_spend(client):
+def test_the_card_shows_the_latest_address_and_only_paid_spend(client):
     sid, pids, h = _shop(client)
     first = _request(client, pids).json()
     _request(client, pids, contact=CONTACT | {"city": "Paris"})
@@ -67,8 +67,13 @@ def test_the_card_shows_the_latest_address_and_only_agreed_spend(client):
     card = client.get(f"{API}/stores/{sid}/customers/{cid}", headers=h).json()
     assert card["contact"]["city"] == "Paris"
     assert len(card["order_requests"]) == 2
-    # Only the accepted request counts; the pending one is a request, not a sale.
-    assert card["spent_minor"] == {"EUR": first["total_minor"]}
+    # An accepted, unpaid quote is open, not spend; the pending one is neither.
+    assert card["spent_minor"] == {}
+    assert card["open_quote_minor"] == {"EUR": first["total_minor"]}
+    r = client.patch(f"{API}/order-requests/{first['id']}", headers=h, json={"status": "PAID"})
+    assert r.status_code == 200, r.text
+    card = client.get(f"{API}/stores/{sid}/customers/{cid}", headers=h).json()
+    assert card["spent_minor"] == {"EUR": first["total_minor"]} and card["open_quote_minor"] == {}
 
 
 def test_another_seller_cannot_list_read_edit_export_or_erase(client):

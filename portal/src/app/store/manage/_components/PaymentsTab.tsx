@@ -4,7 +4,7 @@
 // The seller connects their own Stripe or PayPlus account; the money goes to them and they are the
 // merchant of record. Keys are sent once over the portal session and never come back.
 import { useEffect, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { Copy } from 'lucide-react'
 import { Button } from '@/components/ui'
@@ -25,6 +25,16 @@ interface PaymentConfig {
   webhook_urls: Record<Provider, string>
 }
 
+// What a refund or a dispute did to the order (native_checkout._apply_reversal).
+const AFTERCARE: Record<string, string> = {
+  refunded_restocked: 'refunded, shipment stopped, stock returned',
+  refunded_check_return: 'refunded, check how it was fulfilled and whether a return is needed',
+  refunded_check_stock: 'refunded, shipment stopped, stock not returned (paid before stock tracking), check the count',
+  disputed_on_hold: 'disputed, shipment on hold',
+  disputed_check_shipment: 'disputed, check the shipment',
+  partially_refunded_check_return: 'partly refunded, check for a return',
+}
+
 interface PaidOrder {
   checkout_session_id: string
   state: string
@@ -33,8 +43,10 @@ interface PaidOrder {
   total_minor: number
   items: { title: string; qty: number }[]
   oversold: boolean
+  aftercare?: string
   created_at: string
   paid_at: string | null
+  refunded_minor?: number
 }
 
 const MODES: { id: Mode; label: string; note: string }[] = [
@@ -66,6 +78,15 @@ export function PaymentsTab({ store }: { store: Store }) {
     queryKey: ['m2m-paid-orders', store.id],
     queryFn: () => api.get<{ orders: PaidOrder[] }>(`${base}/paid-orders`).then(r => r.data.orders),
   })
+  // Wholly refunded orders, with or without a shipment: which ones to check for a return.
+  const refundedPages = useInfiniteQuery({
+    queryKey: ['m2m-refunded-orders', store.id],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.get<{ orders: PaidOrder[]; next_offset: number | null }>(
+      `${base}/refunded-orders`, { params: { offset: pageParam } }).then(r => r.data),
+    getNextPageParam: last => last.next_offset ?? undefined,
+  })
+  const refunded = { ...refundedPages, data: refundedPages.data?.pages.flatMap(p => p.orders) }
 
   const [mode, setMode] = useState<Mode>('QUOTE_ONLY')
   const [provider, setProvider] = useState<Provider>('stripe')
@@ -185,7 +206,7 @@ export function PaymentsTab({ store }: { store: Store }) {
             </div>
             <p className="mt-1 text-xs text-slate-400">
               {provider === 'stripe'
-                ? 'Add it in Stripe with the events checkout.session.completed, checkout.session.expired, checkout.session.async_payment_succeeded and checkout.session.async_payment_failed. An order is marked paid only when this endpoint is called.'
+                ? 'Add it in Stripe with the events checkout.session.completed, checkout.session.expired, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed, charge.refunded and charge.dispute.created. An order is marked paid only when this endpoint is called; a refund or a dispute is shown on the order.'
                 : 'Sent to PayPlus with each payment page. An order is marked paid only when PayPlus calls it.'}
             </p>
           </div>
@@ -221,12 +242,53 @@ export function PaymentsTab({ store }: { store: Store }) {
                     <td className="pr-3">{o.items.map(i => `${i.qty} × ${i.title}`).join(', ')}</td>
                     <td className="pr-3 font-mono">{fromMinor(o.total_minor, o.currency)} {o.currency}</td>
                     <td className="pr-3">{o.provider === 'stripe' ? 'Stripe' : 'PayPlus'}</td>
-                    <td>{o.state}{o.oversold ? ' · stock was short' : ''}</td>
+                    <td>{o.state}{o.oversold ? ' · stock was short' : ''}{o.aftercare ? ` · ${AFTERCARE[o.aftercare] ?? o.aftercare}` : ''}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
             <p className="mt-2 text-xs text-slate-400">The buyer’s name and address are in your provider dashboard.</p>
+          </div>
+        )}
+      </section>
+
+      <section className={box} aria-labelledby="refunded-orders">
+        <h2 id="refunded-orders" className="text-sm font-medium text-white">Refunded Orders</h2>
+        {!refunded.data?.length ? (
+          <p className="mt-2 text-xs text-slate-400">
+            {refunded.isError ? errorMessage(refunded.error)
+              : refunded.isPending ? 'Loading refunded orders…' : 'No refunded orders.'}
+          </p>
+        ) : (
+          <div className="mt-2 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="text-slate-400">
+                <tr><th className="py-1 pr-3">Paid</th><th className="pr-3">Items</th><th className="pr-3">Refunded</th>
+                  <th className="pr-3">Provider</th><th>What to do</th></tr>
+              </thead>
+              <tbody className="divide-y divide-white/10 text-slate-200">
+                {refunded.data.map(o => (
+                  <tr key={o.checkout_session_id}>
+                    <td className="py-1 pr-3">{new Date(o.paid_at ?? o.created_at).toLocaleString()}</td>
+                    <td className="pr-3">{o.items.map(i => `${i.qty} × ${i.title}`).join(', ')}</td>
+                    <td className="pr-3 font-mono">{fromMinor(o.refunded_minor || o.total_minor, o.currency)} {o.currency}</td>
+                    <td className="pr-3">{o.provider === 'stripe' ? 'Stripe' : 'PayPlus'}</td>
+                    <td>{o.aftercare ? (AFTERCARE[o.aftercare] ?? o.aftercare) : 'refunded, check the order'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {refundedPages.hasNextPage && (
+              <Button type="button" variant="outline" className="mt-2" disabled={refundedPages.isFetchingNextPage}
+                      onClick={() => refundedPages.fetchNextPage()}>
+                {refundedPages.isFetchNextPageError ? 'Try loading more refunded orders again' : 'Show more refunded orders'}
+              </Button>
+            )}
+            {refundedPages.isFetchNextPageError && (
+              <p role="alert" className="mt-1 text-xs text-red-300">
+                More refunded orders could not be loaded: {errorMessage(refundedPages.error)}
+              </p>
+            )}
           </div>
         )}
       </section>

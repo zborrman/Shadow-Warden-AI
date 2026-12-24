@@ -56,7 +56,6 @@ CheckoutHandoffMode = Literal["PRODUCT_LINK", "SHOPIFY_CART_PERMALINK", "WOOCOMM
 MAX_SEARCH_RESULTS = 8
 MAX_COMPARE_ITEMS = 4
 MAX_CART_LINES = 20
-NATIVE_STOCK_LOCK_TTL_SECONDS = 45
 SESSION_MAX_TURNS = 20
 SESSION_TTL = 3600
 MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -392,11 +391,10 @@ def prepare_server_priced_checkout(
     if hosted_checkout:  # the seller's own payment page (Task 18); no stock is held for it
         return PreparedCheckoutPlan(action_type="NATIVE_CHECKOUT", currency=currency,
                                     subtotal_amount=float(subtotal), line_items=lines_out)
-    return PreparedCheckoutPlan(
-        action_type="NATIVE_CHECKOUT_RESERVATION" if native_checkout_enabled else "QUOTE_ONLY",
-        currency=currency, subtotal_amount=float(subtotal),
-        stock_lock_ttl_seconds=NATIVE_STOCK_LOCK_TTL_SECONDS if native_checkout_enabled else None,
-        line_items=lines_out)
+    # No stock is held for an agent plan: the 45-second hold was never reachable and is removed, so a
+    # plan never claims a lock (``native_checkout_enabled`` no longer changes the answer).
+    return PreparedCheckoutPlan(action_type="QUOTE_ONLY", currency=currency,
+                                subtotal_amount=float(subtotal), line_items=lines_out)
 
 
 # ── Catalog from the store ────────────────────────────────────────────────────
@@ -467,7 +465,6 @@ def native_checkout_enabled() -> bool:
 # ── Sessions and usage counters ───────────────────────────────────────────────
 
 _turns_local: OrderedDict[str, tuple[float, int]] = OrderedDict()
-_locks_local: OrderedDict[str, tuple[float, str]] = OrderedDict()
 _state_lock = threading.Lock()
 _PREFIX = "warden:salesagent:"
 
@@ -508,31 +505,6 @@ def take_turn(slug: str, session_id: str) -> None:
             _turns_local.popitem(last=False)
         if n > SESSION_MAX_TURNS:
             raise StoreQuotaError("agent_session", max(1, int(exp - now)))
-
-
-def hold_stock(slug: str, session_id: str, plan: PreparedCheckoutPlan) -> None:
-    """A 45-second hold per product (only when a native checkout exists; see native_checkout_enabled)."""
-    owner = _digest(slug, session_id.lower())
-    for line in plan.line_items:
-        key = f"{_PREFIX}hold:{_digest(slug, line['product_id'])}"
-        r = _redis()
-        if r is not None:
-            try:
-                if not r.set(key, owner, nx=True, ex=NATIVE_STOCK_LOCK_TTL_SECONDS) and r.get(key) != owner:
-                    raise ValueError("Another buyer is holding this product right now")
-                continue
-            except ValueError:
-                raise
-            except Exception:
-                record_failopen("sales_agent", Reason.REDIS_UNAVAILABLE, RuntimeError("hold"))
-        now = time.monotonic()
-        with _state_lock:
-            cur = _locks_local.get(key)
-            if cur and cur[0] > now and cur[1] != owner:
-                raise ValueError("Another buyer is holding this product right now")
-            _locks_local[key] = (now + NATIVE_STOCK_LOCK_TTL_SECONDS, owner)
-            while len(_locks_local) > 4096:
-                _locks_local.popitem(last=False)
 
 
 def record_event(store: dict[str, Any], kind: str, session_id: str = "") -> None:
@@ -696,8 +668,6 @@ def respond(
                 store_id=store["id"], session_id=session_id, hmac_secret=secret,
                 native_checkout_enabled=native_checkout_enabled(),
                 hosted_checkout=native_checkout.enabled(store["id"]))
-            if plan.action_type == "NATIVE_CHECKOUT_RESERVATION" and not preview:
-                hold_stock(store["slug"], session_id, plan)
             out["checkout_plan"] = plan.model_dump()
             if not preview:
                 note_plan(store, plan, session_id)
@@ -737,8 +707,6 @@ def checkout_plan(store: dict[str, Any], session_id: str, lines: list[CheckoutLi
         catalog_items=items, requested_lines=lines, store_id=store["id"], session_id=session_id,
         hmac_secret=secret, native_checkout_enabled=native_checkout_enabled(),
         hosted_checkout=native_checkout.enabled(store["id"]))
-    if plan.action_type == "NATIVE_CHECKOUT_RESERVATION":
-        hold_stock(store["slug"], session_id, plan)
     note_plan(store, plan, session_id)
     event = {"QUOTE_ONLY": "quote_request", "CLIENT_CART_HANDOFF": "cart_handoff"}.get(plan.action_type)
     if event:
