@@ -118,7 +118,7 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
       const changes = Object.fromEntries(p.items.filter(i => draft.picked.includes(i.field)).map(i => [i.field, i.proposed]))
       return storeApi.helpApply(store.id, {
         rubric: p.rubric, target_id: p.target_id, idempotency_key: draft.key,
-        expected_updated_at: p.expected_updated_at, changes,
+        expected_revision: p.expected_revision, changes,
       })
     },
     onSuccess: r => {

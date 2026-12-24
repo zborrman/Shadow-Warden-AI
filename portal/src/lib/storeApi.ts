@@ -477,11 +477,11 @@ export interface HelpPlan {
   items: HelpPlanItem[]
   missing_required_facts: { key: string; question: string }[]
   dry_run_summary: { ok: boolean; errors: string[]; warnings: string[]; score_before?: number; score_after?: number; tier_after?: string }
-  expected_updated_at: string
+  expected_revision: string
 }
 export interface HelpPlanIn { rubric: HelpDraftRubric; target_id: string; merchant_input: string; answers: Record<string, string> }
 export interface HelpApplyIn {
-  rubric: HelpDraftRubric; target_id: string; idempotency_key: string; expected_updated_at: string
+  rubric: HelpDraftRubric; target_id: string; idempotency_key: string; expected_revision: string
   changes: Record<string, unknown>
 }
 export interface HelpApplyResult { replayed: boolean; applied_fields?: string[]; warnings?: string[]; score_after?: number }

@@ -306,10 +306,6 @@ PORTAL_ONLY = (
     "GET /stores/{store_id}/shipments",
     "POST /stores/{store_id}/shipments/{shipment_id}/retry-or-reroute",
     "POST /stores/{store_id}/shipments/{shipment_id}/cancel",
-    # PR-HA1: the Help Assistant drafts and applies for a signed-in seller, not a key.
-    "GET /stores/{store_id}/help-assistant/audit",
-    "POST /stores/{store_id}/help-assistant/plan",
-    "POST /stores/{store_id}/help-assistant/apply",
 )
 
 ROUTE_SCOPES: dict[str, ApiKeyScope] = {
