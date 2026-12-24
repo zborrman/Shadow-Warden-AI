@@ -382,6 +382,42 @@ def test_a_hold_promise_with_the_subject_first_is_caught(store_client, monkeypat
         assert r.status_code == 422, text
 
 
+def test_a_claim_that_names_the_part_first_is_dropped(store_client, monkeypatch):
+    sid = _store(store_client)
+    pid = _product(store_client, sid, profile=False)
+    for prose in ("Glycerin is an ingredient.", "Aqua and Glycerin are the main ingredients.",
+                  "InventedCo is the brand."):
+        monkeypatch.setattr(ha, "_llm", lambda *a, _p=prose, **k: {"plain_description": _p})
+        out = store_client.post(_url(sid, "plan"), headers=HA, json={
+            "rubric": "product_profile", "target_id": pid, "merchant_input": "finish: matte"}).json()
+        assert "plain_description" not in {i["field"] for i in out["items"]}, prose
+        assert "plain_description" in {m["key"] for m in out["missing_required_facts"]}, prose
+    monkeypatch.setattr(ha, "_llm", lambda *a, **k: {"plain_description": "Glycerin is an ingredient."})
+    out = store_client.post(_url(sid, "plan"), headers=HA, json={
+        "rubric": "product_profile", "target_id": pid, "merchant_input": "INCI: Aqua, Glycerin"}).json()
+    assert "plain_description" in {i["field"] for i in out["items"]}
+
+
+def test_a_disclaimer_that_stock_is_not_held_is_allowed(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    cid = store_client.post(f"{API}/stores/{sid}/categories", headers=T, json={"slug": "paint", "name": "Paint"}).json()["id"]
+    for text in ("Stock is not held during chat.", "Your items are never reserved.",
+                 "We do not reserve stock for you."):
+        r = store_client.post(_url(sid, "apply"), headers=HA, json={
+            "rubric": "sales_agent", "idempotency_key": _key(), "changes": {"welcome_message": text}})
+        assert r.status_code == 200, (text, r.text)
+        r = store_client.post(_url(sid, "apply"), headers=HA, json={
+            "rubric": "categories", "target_id": cid, "idempotency_key": _key(), "changes": {"ai_buying_guide": text}})
+        assert r.status_code == 200, (text, r.text)
+    gaps = {g["code"] for g in store_client.get(_url(sid, "audit"), headers=HA).json()["gaps"]}
+    assert not {"promises_hold", "guide_promises_hold"} & gaps
+    for text in ("We reserve stock for you.", "Your items are reserved while you chat."):
+        r = store_client.post(_url(sid, "apply"), headers=HA, json={
+            "rubric": "sales_agent", "idempotency_key": _key(), "changes": {"welcome_message": text}})
+        assert r.status_code == 422, text
+
+
 def test_reviews_come_before_the_gap_cap(store_client, monkeypatch):
     sid = _store(store_client)
     _w1_state(sid)

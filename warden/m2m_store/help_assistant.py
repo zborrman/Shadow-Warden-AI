@@ -106,6 +106,11 @@ _CLAIM = re.compile(
     r"\b(?:ingredients?|inci|contains?|containing|made (?:with|from|of|by)|formulated with|composition|"
     r"materials?|allergens?|brand(?:ed)?|manufactured by|produced by)\b\s*(?:is|are|:|-|\u2014)?\s*"
     r"([^.\n;!?]{1,300})", re.I)
+# The same claim with the name first: "Glycerin is an ingredient", "Acme is the brand".
+_CLAIM_AFTER = re.compile(
+    r"\b([A-Za-z0-9][^.\n;!?]{0,120}?)\s+(?:is|are|was|were)\s+"
+    r"(?:(?:an?|the|our|its|one of the|key|main|primary|active|only)\s+)*"
+    r"(?:ingredients?|components?|brand|maker|manufacturer|materials?|allergens?)\b", re.I)
 _FILLER = re.compile(r"^(?:the|a|an|our|its|only|pure|real)\s+", re.I)
 
 # A promise the store cannot keep: the chat never holds stock (W1 removed the hold). Both orders:
@@ -116,6 +121,18 @@ _STOCK_HOLD = re.compile(
     r"|\b(?:stock|units?|items?|products?|orders?|goods|it|them)\b[^.]{0,30}"
     r"\b(?:is|are|will be|get|gets|stays?|remains?|being)\s+(?:\w+\s+)?"
     r"(?:reserved|held|set aside|put aside|locked|kept)\b", re.I)
+_NEGATION = re.compile(r"\b(?:not|never|no|cannot|can't|won't|don't|doesn't|isn't|aren't|without)\b|n't\b", re.I)
+
+
+def _promises_hold(text: str) -> bool:
+    """A stock-hold promise, not a disclaimer: "stock is not held during chat" is true and allowed."""
+    for match in _STOCK_HOLD.finditer(text or ""):
+        before = text[max(0, match.start() - 12):match.start()]
+        if not _NEGATION.search(match.group(0)) and not _NEGATION.search(before):
+            return True
+    return False
+
+
 _PAY_LINK = re.compile(r"\b(?:checkout|check out|pay(?:ment)?\s*(?:link|page|now)|buy now)\b", re.I)
 
 
@@ -208,12 +225,17 @@ def _zone_covers(store_id: str, currency: str) -> bool:
         if zone["currency"] != currency:
             continue
         country = "*" if "*" in zone["countries"] else zone["countries"][0]
-        try:
-            sf.pick_zone(store_id, "ZZ" if country == "*" else country, currency, 0)
+        if _zone_picks(store_id, "ZZ" if country == "*" else country, currency):
             return True
-        except sf.StoreNotFoundError:
-            continue
     return False
+
+
+def _zone_picks(store_id: str, country: str, currency: str) -> bool:
+    try:
+        sf.pick_zone(store_id, country, currency, 0)
+    except sf.StoreNotFoundError:
+        return False
+    return True
 
 
 def audit(store_id: str, tenant_id: str) -> dict[str, Any]:
@@ -238,7 +260,7 @@ def audit(store_id: str, tenant_id: str) -> dict[str, Any]:
         check("categories", cct.resolve_archetype(cats, c["id"])["source"] != "default",
               _gap("categories", "no_archetype", f"Category “{c['name']}” uses the general card layout.",
                    target_id=c["id"], draft="categories"))
-        if c["ai_buying_guide"] and _STOCK_HOLD.search(c["ai_buying_guide"]):
+        if c["ai_buying_guide"] and _promises_hold(c["ai_buying_guide"]):
             check("categories", False, _gap("categories", "guide_promises_hold",
                   f"The buying guide of “{c['name']}” promises to hold stock: the chat never does.",
                   target_id=c["id"], draft="categories"))
@@ -271,7 +293,7 @@ def audit(store_id: str, tenant_id: str) -> dict[str, Any]:
     check("sales_agent", not (mode == "QUOTE_ONLY" and _PAY_LINK.search(texts)),
           _gap("sales_agent", "promises_checkout", "The greeting offers a checkout link, but this store takes "
                "quotes only.", draft="sales_agent"))
-    check("sales_agent", not _STOCK_HOLD.search(texts),
+    check("sales_agent", not _promises_hold(texts),
           _gap("sales_agent", "promises_hold", "The greeting promises to hold stock: the chat never does.",
                draft="sales_agent"))
     check("sales_agent", bool(agent.starter_prompts),
@@ -416,9 +438,10 @@ def _claims_backed(value: Any, pool: str) -> bool:
     for key, text in _strings(value):
         if key and HARD_KEY.search(key) and not _parts_backed(text, pool):
             return False
-        for match in _CLAIM.finditer(text):
-            if not _parts_backed(match.group(1), pool):
-                return False
+        for claim in (_CLAIM, _CLAIM_AFTER):
+            for match in claim.finditer(text):
+                if not _parts_backed(match.group(1), pool):
+                    return False
     return True
 
 
@@ -537,7 +560,7 @@ def _template(rubric: str, store_id: str, current: dict[str, Any]) -> dict[str, 
         mode = native_checkout.checkout_mode(store_id)
         if mode == "QUOTE_ONLY" and _PAY_LINK.search(current.get("welcome_message", "")):
             return {"welcome_message": sales_workbench.QUOTE_GREETING}
-        if _STOCK_HOLD.search(current.get("welcome_message", "")):
+        if _promises_hold(current.get("welcome_message", "")):
             return {"welcome_message": sales_workbench._default_greeting(store_id)}
     return {}
 
@@ -617,7 +640,7 @@ def validate(rubric: str, store_id: str, tenant_id: str, target_id: str, current
             body = categories.CategoryEdit(**dict(changes.items()))
             prepared = categories.prepare_edit(body)
             guide = prepared.get("ai_buying_guide", "")
-            if guide and _STOCK_HOLD.search(guide):
+            if guide and _promises_hold(guide):
                 errors.append("The buying guide may not promise to hold stock: the chat never does.")
             cats = categories.rows(store_id)
             parent = next((c["parent_id"] for c in cats if c["id"] == target_id), "")
@@ -635,7 +658,7 @@ def validate(rubric: str, store_id: str, tenant_id: str, target_id: str, current
             mode = native_checkout.checkout_mode(store_id)
             if mode == "QUOTE_ONLY" and _PAY_LINK.search(texts):
                 errors.append("This store takes quotes only: the greeting may not offer a checkout or payment link.")
-            if _STOCK_HOLD.search(texts):
+            if _promises_hold(texts):
                 errors.append("The chat never holds stock: remove the promise to reserve or hold items.")
             warnings += _ungrounded_prompts(store_id, tenant_id, cfg.starter_prompts)
             prepared = cfg.model_dump()
