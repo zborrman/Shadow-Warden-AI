@@ -4,6 +4,14 @@
 - **Keep responses under 100 words.** Code and tool calls don't count — only prose.
 - No summaries after completing tasks. No filler phrases.
 
+## Checks & Tests
+- Verify a change once. Run the full test suite only at the end of the work.
+- Do not re-run tests that already passed unless the user asks.
+- Exception: hard-to-diagnose bugs and risky code changes — check as many times as needed there.
+
+## Commands
+- Run long-running commands in parallel.
+
 ## Language Rule
 - **All project content is English-only.** Every page, UI string, comment, label, and copy on the site (`site/`), dashboard (`dashboard/`), and portal (`portal/`) must be written in English. Never write Russian, Hebrew, or any other language in project files.
 - **One owner-approved exception (2026-11-03):** the M2M Commerce Store *storefront*
