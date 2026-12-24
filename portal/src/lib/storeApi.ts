@@ -486,6 +486,39 @@ export interface HelpApplyIn {
 }
 export interface HelpApplyResult { replayed: boolean; applied_fields?: string[]; warnings?: string[]; score_after?: number }
 
+// Help Assistant step 2a (PR-HA2a): rows drafted from a pasted table, and read-only guidance.
+export type HelpTableRubric = 'products_bulk_table' | 'shipping_zones_table'
+export interface HelpRowBase {
+  row: number; errors: string[]; warnings: string[]; missing_facts: string[]; ok: boolean; selected_default: boolean
+}
+export interface HelpProductRow extends HelpRowBase {
+  action: 'CREATE' | 'UPDATE'; product_id: string; expected_revision: string; base_stock: number | null; reserved: number
+  title: string; sku: string; gtin: string; price: string; currency: string; stock_qty: number | null; category_slug: string
+  apply_stock_qty: boolean; review_states?: string[]; prepared: Record<string, unknown>
+  current: { title: string; sku: string; gtin: string; price_minor: number | null; currency: string; stock_qty: number; category_id: string } | null
+}
+export interface HelpZoneRow extends HelpRowBase {
+  action: 'CREATE' | 'REPLACE' | 'REMOVE'; zone_id: string; name: string; countries: string[]; currency: string
+  rate?: string; free_over?: string; duty_pct?: string; min_days?: number; max_days?: number
+  prepared: Record<string, unknown> | null; current: ShippingZone | null
+}
+export interface HelpZoneQuote {
+  country: string; currency: string; zone: string | null; shipping_minor?: number; duty_bps?: number; min_days?: number; max_days?: number
+}
+export interface HelpTablePlan {
+  rubric: HelpTableRubric; mode: string; fallback_reason: string; rows: (HelpProductRow | HelpZoneRow)[]
+  expected_revision?: string; truncated?: boolean
+  simulation?: { default_currency: string; minor_digits: Record<string, number>; quotes: HelpZoneQuote[]
+    findings: { code: string; level: 'warning' | 'error'; message: string }[]; note: string }
+}
+export interface HelpTableApplyIn {
+  rubric: HelpTableRubric; idempotency_key: string; expected_revision?: string
+  product_rows?: Record<string, unknown>[]; zone_rows?: Record<string, unknown>[]
+}
+export interface HelpTableApplyResult { replayed: boolean; created?: number; updated?: number; retired?: number; warnings?: string[] }
+export type HelpContextRubric = 'payments_checkout' | 'shipping_3pl' | 'connected_sites' | 'ai_feeds'
+export type HelpContext = Record<string, unknown> & { rubric: HelpContextRubric; read_only: boolean }
+
 export const storeApi = {
   listStores:   () => get<Store[]>('/stores'),
   createStore:  (body: Pick<Store, 'slug' | 'name' | 'description' | 'default_currency' | 'currencies' | 'locales'>) =>
@@ -584,6 +617,12 @@ export const storeApi = {
   helpPlan: (storeId: string, body: HelpPlanIn) => send<HelpPlan>('post', `/stores/${storeId}/help-assistant/plan`, body),
   helpApply: (storeId: string, body: HelpApplyIn) =>
     send<HelpApplyResult>('post', `/stores/${storeId}/help-assistant/apply`, body),
+  helpTablePlan: (storeId: string, body: { rubric: HelpTableRubric; merchant_input: string; answers: Record<string, string> }) =>
+    send<HelpTablePlan>('post', `/stores/${storeId}/help-assistant/tables/plan`, body),
+  helpTableApply: (storeId: string, body: HelpTableApplyIn) =>
+    send<HelpTableApplyResult>('post', `/stores/${storeId}/help-assistant/tables/apply`, body),
+  helpContext: (storeId: string, rubric: HelpContextRubric, url = '') =>
+    get<HelpContext>(`/stores/${storeId}/help-assistant/context/${rubric}${url ? `?url=${encodeURIComponent(url)}` : ''}`),
   salesAgentConfig: (storeId: string) => get<SalesAgentConfig>(`/stores/${storeId}/sales-agent/config`),
   saveSalesAgentConfig: (storeId: string, body: SalesAgentConfig) =>
     send<SalesAgentConfig>('put', `/stores/${storeId}/sales-agent/config`, body),

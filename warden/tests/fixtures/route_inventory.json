@@ -862,8 +862,11 @@
   ],
   "warden.m2m_store.api_help_assistant": [
     "GET /m2m-store/stores/{store_id}/help-assistant/audit",
+    "GET /m2m-store/stores/{store_id}/help-assistant/context/{rubric}",
     "POST /m2m-store/stores/{store_id}/help-assistant/apply",
-    "POST /m2m-store/stores/{store_id}/help-assistant/plan"
+    "POST /m2m-store/stores/{store_id}/help-assistant/plan",
+    "POST /m2m-store/stores/{store_id}/help-assistant/tables/apply",
+    "POST /m2m-store/stores/{store_id}/help-assistant/tables/plan"
   ],
   "warden.main": [
     "GET /.well-known/acp.json",

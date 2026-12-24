@@ -3,6 +3,9 @@
   GET  /m2m-store/stores/{store_id}/help-assistant/audit   60 a minute per (tenant, store)
   POST /m2m-store/stores/{store_id}/help-assistant/plan    10 a minute
   POST /m2m-store/stores/{store_id}/help-assistant/apply   20 a minute
+  POST /m2m-store/stores/{store_id}/help-assistant/tables/plan    10 a minute (HA2a)
+  POST /m2m-store/stores/{store_id}/help-assistant/tables/apply   20 a minute (HA2a)
+  GET  /m2m-store/stores/{store_id}/help-assistant/context/{rubric}  60 a minute (HA2a, read-only)
 
 Owner or admin of the store only, signed in to the portal: an API key never reaches these routes
 (``require_portal_session``), like the Sales Agent settings. Applying Sales Agent texts records the
@@ -20,12 +23,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Query, Request
 
 from warden.auth import account_security
 from warden.auth_guard import AuthResult
 
 from . import help_assistant as ha
+from . import help_assistant_bulk as hab
+from . import help_assistant_context as hac
 from .api import _agent_owner, _owner_quota, _store_errors, require_portal_session, router
 
 AUDIT_LIMITS = ((60, 60),)
@@ -95,3 +100,31 @@ async def help_assistant_apply(store_id: str, body: ha.ApplyIn, request: Request
         await asyncio.to_thread(account_security.record_event, auth.tenant_id, user.user_id,
                                 "store.sales_agent_config_updated", client)
     return out
+
+
+@router.post("/stores/{store_id}/help-assistant/tables/plan", response_model=dict)
+async def help_assistant_table_plan(store_id: str, body: hab.TablePlanIn,
+                                    user: Any = Depends(require_portal_session)):
+    """Rows drafted from a pasted table (products or shipping zones), each checked. Nothing is saved."""
+    auth = _owner(user)
+    await _owner_quota("help_assistant_plan", auth, store_id, PLAN_LIMITS)
+    return await _run("plan", body.rubric, auth, store_id, hab.plan, store_id, auth.tenant_id, body)
+
+
+@router.post("/stores/{store_id}/help-assistant/tables/apply", response_model=dict)
+async def help_assistant_table_apply(store_id: str, body: hab.TableApplyIn,
+                                     user: Any = Depends(require_portal_session)):
+    """The selected rows, written in one transaction; a product or zone changed since the draft is a 409."""
+    auth = _owner(user)
+    await _owner_quota("help_assistant_apply", auth, store_id, APPLY_LIMITS)
+    return await _run("apply", body.rubric, auth, store_id, hab.apply, store_id, auth.tenant_id, body)
+
+
+@router.get("/stores/{store_id}/help-assistant/context/{rubric}", response_model=dict)
+async def help_assistant_context(store_id: str, rubric: hac.ContextRubric,
+                                 url: str = Query(default="", max_length=500),
+                                 user: Any = Depends(require_portal_session)):
+    """Read-only guidance for Payments, Shipping & 3PL, Connected sites or AI feeds. Writes nothing."""
+    auth = _owner(user)
+    await _owner_quota("help_assistant_audit", auth, store_id, AUDIT_LIMITS)
+    return await _run("context", rubric, auth, store_id, hac.context, store_id, auth.tenant_id, rubric, url)

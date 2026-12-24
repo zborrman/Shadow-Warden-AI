@@ -612,17 +612,22 @@ def create_zone(store_id: str, tenant_id: str, body: ShippingZoneIn) -> dict[str
     store = get_store(store_id, tenant_id)
     if body.currency not in store["currencies"]:
         raise StoreInvalidError(f"store does not sell in {body.currency}")
-    zone_id = str(uuid.uuid4())
     with _db_lock, _conn() as con:
-        con.execute(
-            "INSERT INTO m2m_shipping_zones(id, store_id, tenant_id, name, countries_json,"
-            " currency, rate_minor, free_over_minor, duty_estimate_bps, min_days, max_days,"
-            " created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (zone_id, store_id, tenant_id, body.name, json.dumps(body.countries), body.currency,
-             body.rate_minor, body.free_over_minor, body.duty_estimate_bps, body.min_days,
-             body.max_days, _now_iso()),
-        )
-        row = con.execute("SELECT * FROM m2m_shipping_zones WHERE id=?", (zone_id,)).fetchone()
+        return write_zone(con, store_id, tenant_id, body)
+
+
+def write_zone(con: sqlite3.Connection, store_id: str, tenant_id: str, body: ShippingZoneIn) -> dict[str, Any]:
+    """Insert one zone on the caller's connection (the caller checked the store and its currency)."""
+    zone_id = str(uuid.uuid4())
+    con.execute(
+        "INSERT INTO m2m_shipping_zones(id, store_id, tenant_id, name, countries_json,"
+        " currency, rate_minor, free_over_minor, duty_estimate_bps, min_days, max_days,"
+        " created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (zone_id, store_id, tenant_id, body.name, json.dumps(body.countries), body.currency,
+         body.rate_minor, body.free_over_minor, body.duty_estimate_bps, body.min_days,
+         body.max_days, _now_iso()),
+    )
+    row = con.execute("SELECT * FROM m2m_shipping_zones WHERE id=?", (zone_id,)).fetchone()
     return _zone_row(row)
 
 
@@ -656,9 +661,15 @@ def pick_zone(store_id: str, country: str, currency: str, subtotal_minor: int,
     duty figure is the seller's own rate applied to the subtotal and is labelled an estimate; it is
     paid on import and never added to a total.
     """
+    return select_zone(list_zones(store_id), country, currency, subtotal_minor, zone_id)
+
+
+def select_zone(all_zones: list[dict[str, Any]], country: str, currency: str, subtotal_minor: int,
+                zone_id: str | None = None) -> dict[str, Any]:
+    """:func:`pick_zone`'s rule over a given list of zones, so a set not yet saved can be tried."""
     country = country.strip().upper()
     currency = currency.strip().upper()
-    zones = [z for z in list_zones(store_id) if z["currency"] == currency]
+    zones = [z for z in all_zones if z["currency"] == currency]
     exact = [z for z in zones if country in z["countries"]]
     candidates = exact or [z for z in zones if "*" in z["countries"]]
     if zone_id:

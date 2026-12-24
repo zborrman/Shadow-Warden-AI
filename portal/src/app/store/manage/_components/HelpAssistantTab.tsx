@@ -17,6 +17,8 @@ import {
   errorMessage, storeApi, type Category, type HelpDraftRubric, type HelpGap, type HelpPlan,
   type HelpProvenance, type HelpRubric, type Store,
 } from '@/lib/storeApi'
+import { HelpTablesPanel } from './BulkTablePreviewGrid'
+import { HelpGuidancePanel } from './HelpGuidancePanel'
 import type { TabId } from './StoreEditor'
 
 const BOX = 'rounded-xl border border-white/10 bg-dark-800 p-4'
@@ -356,6 +358,9 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
           </div>
         )}
       </section>
+
+      <HelpTablesPanel store={store} storageKey={storageKey} />
+      <HelpGuidancePanel store={store} onOpenTab={onOpenTab} />
     </div>
   )
 }
