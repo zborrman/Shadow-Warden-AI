@@ -386,16 +386,17 @@ def test_a_claim_that_names_the_part_first_is_dropped(store_client, monkeypatch)
     sid = _store(store_client)
     pid = _product(store_client, sid, profile=False)
     for prose in ("Glycerin is an ingredient.", "Aqua and Glycerin are the main ingredients.",
-                  "InventedCo is the brand."):
+                  "InventedCo is the brand.", "Glycerin is one of our ingredients."):
         monkeypatch.setattr(ha, "_llm", lambda *a, _p=prose, **k: {"plain_description": _p})
         out = store_client.post(_url(sid, "plan"), headers=HA, json={
             "rubric": "product_profile", "target_id": pid, "merchant_input": "finish: matte"}).json()
         assert "plain_description" not in {i["field"] for i in out["items"]}, prose
         assert "plain_description" in {m["key"] for m in out["missing_required_facts"]}, prose
-    monkeypatch.setattr(ha, "_llm", lambda *a, **k: {"plain_description": "Glycerin is an ingredient."})
-    out = store_client.post(_url(sid, "plan"), headers=HA, json={
-        "rubric": "product_profile", "target_id": pid, "merchant_input": "INCI: Aqua, Glycerin"}).json()
-    assert "plain_description" in {i["field"] for i in out["items"]}
+    for prose in ("Glycerin is an ingredient.", "For example, Glycerin is one of our ingredients."):
+        monkeypatch.setattr(ha, "_llm", lambda *a, _p=prose, **k: {"plain_description": _p})
+        out = store_client.post(_url(sid, "plan"), headers=HA, json={
+            "rubric": "product_profile", "target_id": pid, "merchant_input": "INCI: Aqua, Glycerin"}).json()
+        assert "plain_description" in {i["field"] for i in out["items"]}, prose
 
 
 def test_a_disclaimer_that_stock_is_not_held_is_allowed(store_client, monkeypatch):
@@ -412,7 +413,7 @@ def test_a_disclaimer_that_stock_is_not_held_is_allowed(store_client, monkeypatc
         assert r.status_code == 200, (text, r.text)
     gaps = {g["code"] for g in store_client.get(_url(sid, "audit"), headers=HA).json()["gaps"]}
     assert not {"promises_hold", "guide_promises_hold"} & gaps
-    for text in ("We reserve stock for you.", "Your items are reserved while you chat."):
+    for text in ("We reserve stock for you.", "Your items are reserved while you chat.", "No fees. We reserve stock for you."):
         r = store_client.post(_url(sid, "apply"), headers=HA, json={
             "rubric": "sales_agent", "idempotency_key": _key(), "changes": {"welcome_message": text}})
         assert r.status_code == 422, text

@@ -101,16 +101,22 @@ HARD_ATTRIBUTE = re.compile(r"inci|ingredient|volume|\bml\b|capacity|return[_ ]?
 # Keys whose value names what a product is made of or who makes it: every named part must be the
 # seller's or the record's own, at any depth (technical_attributes.brand, materials, allergens...).
 HARD_KEY = re.compile(r"brand|manufacturer|maker|ingredient|inci|composition|material|allergen|active", re.I)
-# A claim of composition or brand inside prose; group 1 is what the claim names.
-_CLAIM = re.compile(
-    r"\b(?:ingredients?|inci|contains?|containing|made (?:with|from|of|by)|formulated with|composition|"
-    r"materials?|allergens?|brand(?:ed)?|manufactured by|produced by)\b\s*(?:is|are|:|-|\u2014)?\s*"
-    r"([^.\n;!?]{1,300})", re.I)
-# The same claim with the name first: "Glycerin is an ingredient", "Acme is the brand".
-_CLAIM_AFTER = re.compile(
-    r"\b([A-Za-z0-9][^.\n;!?]{0,120}?)\s+(?:is|are|was|were)\s+"
-    r"(?:(?:an?|the|our|its|one of the|key|main|primary|active|only)\s+)*"
-    r"(?:ingredients?|components?|brand|maker|manufacturer|materials?|allergens?)\b", re.I)
+# A sentence that states what a product is made of or who makes it, in any word order ("Ingredients:
+# Aqua", "Glycerin is one of our ingredients", "made by Acme"). Every word in it that carries a fact
+# must be the seller's or the record's own; the words below carry none.
+_CLAIM_WORD = re.compile(
+    r"\b(?:ingredients?|inci|contains?|containing|made (?:with|from|of|by)|formulated|composition|"
+    r"materials?|allergens?|brand(?:ed)?|manufactur\w*|produced by|maker|components?)\b", re.I)
+_PLAIN_WORDS = frozenset((
+    "a", "an", "the", "and", "or", "of", "in", "on", "at", "to", "for", "from", "with", "by", "as",
+    "is", "are", "was", "were", "be", "been", "this", "that", "these", "those", "it", "its", "our",
+    "your", "their", "we", "you", "they", "one", "some", "all", "each", "any", "also", "only",
+    "main", "key", "primary", "active", "example", "eg", "such", "like", "contain", "contains",
+    "containing", "contained", "made", "formulated", "formula", "ingredient", "ingredients",
+    "inci", "composition", "material", "materials", "allergen", "allergens", "brand", "branded",
+    "maker", "manufacturer", "manufactured", "produced", "component", "components", "product",
+    "products", "item", "items",
+))
 _FILLER = re.compile(r"^(?:the|a|an|our|its|only|pure|real)\s+", re.I)
 
 # A promise the store cannot keep: the chat never holds stock (W1 removed the hold). Both orders:
@@ -127,7 +133,8 @@ _NEGATION = re.compile(r"\b(?:not|never|no|cannot|can't|won't|don't|doesn't|isn'
 def _promises_hold(text: str) -> bool:
     """A stock-hold promise, not a disclaimer: "stock is not held during chat" is true and allowed."""
     for match in _STOCK_HOLD.finditer(text or ""):
-        before = text[max(0, match.start() - 12):match.start()]
+        # Only the clause the hold verb is in: "No fees. We reserve stock" still promises a hold.
+        before = re.split(r"[.!?;,:]", text[max(0, match.start() - 12):match.start()])[-1]
         if not _NEGATION.search(match.group(0)) and not _NEGATION.search(before):
             return True
     return False
@@ -421,6 +428,18 @@ def _parts_backed(text: str, pool: str) -> bool:
     return all(_norm(c) in flat for c in _components(text))
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", str(text).lower())
+
+
+def _claim_sentences_backed(text: str, pool: str) -> bool:
+    known = set(_words(pool))
+    for sentence in re.split(r"[.!?;\n]+", str(text)):
+        if _CLAIM_WORD.search(sentence) and any(w not in known and w not in _PLAIN_WORDS for w in _words(sentence)):
+            return False
+    return True
+
+
 def _strings(value: Any, key: str = "") -> list[tuple[str, str]]:
     """Every (key, text) inside a value, at any depth: dict keys carry down to their strings."""
     if isinstance(value, str):
@@ -438,10 +457,8 @@ def _claims_backed(value: Any, pool: str) -> bool:
     for key, text in _strings(value):
         if key and HARD_KEY.search(key) and not _parts_backed(text, pool):
             return False
-        for claim in (_CLAIM, _CLAIM_AFTER):
-            for match in claim.finditer(text):
-                if not _parts_backed(match.group(1), pool):
-                    return False
+        if not _claim_sentences_backed(text, pool):
+            return False
     return True
 
 
