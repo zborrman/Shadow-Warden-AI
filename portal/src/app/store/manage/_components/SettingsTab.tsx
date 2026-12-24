@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { Loader2, Save, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui'
+import { api } from '@/lib/api'
 import { CopyField, Panel, PanelActions, Row, Switch } from '@/components/ui/settings'
 import { LOCALES, errorMessage, storeApi, type AgentMode, type Store, type StoreSettings, type StoreSettingsUpdate } from '@/lib/storeApi'
 import { ChipSet } from './fields'
@@ -67,6 +68,12 @@ function SettingsForm({ store, settings }: { store: Store; settings: StoreSettin
   const [budget, setBudget] = useState(String(saved.daily_llm_budget_usd))
   const [ttl, setTtl] = useState(String(saved.stock_reservation_ttl_seconds))
   const set = <K extends keyof StoreSettingsUpdate>(k: K, v: StoreSettingsUpdate[K]) => setF(p => ({ ...p, [k]: v }))
+  // Online payment is set up on Payments & Checkout; this row only reports it.
+  const pay = useQuery({
+    queryKey: ['m2m-payment-config', store.id],
+    queryFn: () => api.get<{ checkout_mode: string; provider: string | null; sandbox_mode: boolean }>(
+      `/stores/${store.id}/payment-config`).then(r => r.data),
+  })
   const nullable = (v: string) => (v.trim() ? v : null)
 
   const budgetNum = Number(budget)
@@ -75,7 +82,12 @@ function SettingsForm({ store, settings }: { store: Store; settings: StoreSettin
   const ttlNum = Number(ttl)
   const ttlOk = /^\d{1,3}$/.test(ttl.trim()) && ttlNum >= 15 && ttlNum <= 300
   const countryOk = /^([A-Za-z]{2})?$/.test(country)
+  // The server's own rule (documents.engine._HTTPS_RE): https:// and a host; a bare "https://" is refused.
+  const urlOk = (v: string | null) => !v || /^https:\/\/[A-Za-z0-9.-]+(?:[/?#][^\s<>"'\\]*)?$/.test(v.trim())
+  const retOk = urlOk(f.custom_return_policy_url)
+  const shipOk = urlOk(f.custom_shipping_policy_url)
   const valid = f.store_name.trim().length >= 2 && budgetOk && ttlOk && countryOk && f.storefront_languages.length > 0
+    && retOk && shipOk
   const body: StoreSettingsUpdate = {
     ...f, store_name: f.store_name.trim(), store_description: f.store_description.trim(),
     applicant_domicile_country: country.toUpperCase(), daily_llm_budget_usd: budgetOk ? budgetNum : 0,
@@ -160,6 +172,9 @@ function SettingsForm({ store, settings }: { store: Store; settings: StoreSettin
         <Row label={t('EU responsible person')} help={t('Name and address, for the EU safety notice (GPSR).')} htmlFor="eu-rep">
           <input id="eu-rep" className="input" maxLength={300} value={f.eu_responsible_person ?? ''}
                  onChange={e => set('eu_responsible_person', nullable(e.target.value))} />
+          {!f.eu_responsible_person && (
+            <p className="mt-1 text-xs text-amber-300">{t('Empty: needed when you sell to buyers in the EU.')}</p>
+          )}
         </Row>
       </Panel>
 
@@ -177,21 +192,30 @@ function SettingsForm({ store, settings }: { store: Store; settings: StoreSettin
                  onChange={e => setBudget(e.target.value)} />
         </Row>
         <Row label={t('Stock reservation (seconds)')} htmlFor="ttl"
-             help={ttlOk ? t('How long a product is held for one buyer once native checkout exists. There is no native checkout today, so this has no effect yet.') : t('Enter a whole number from 15 to 300.')}>
+             help={ttlOk ? t('Stored only. Online checkout does not hold stock while a buyer pays; a sale of stock already gone is flagged as oversold on the order.') : t('Enter a whole number from 15 to 300.')}>
           <input id="ttl" inputMode="numeric" className="input w-32" value={ttl} aria-invalid={!ttlOk || undefined}
                  onChange={e => setTtl(e.target.value)}
                  onBlur={() => { if (!ttlOk) setTtl(String(Math.min(300, Math.max(15, Math.round(ttlNum) || 45)))) }} />
         </Row>
-        <Row label={t('Native checkout')} help={t('Not available. Store orders are requests to you; no payment is taken on the platform.')}>
-          <p className="text-sm text-slate-300">{t('Off')}</p>
+        <Row label={t('Online checkout')} help={t('Set up on Payments & Checkout. Buyers pay on your own Stripe or PayPlus page.')}>
+          <p className="text-sm text-slate-300" role="status">
+            {pay.isPending ? t('Loading…')
+              : pay.isError ? t('Could not be read; see Payments & Checkout.')
+              : !pay.data || pay.data.checkout_mode === 'QUOTE_ONLY' || !pay.data.provider ? t('Off: buyers send you order requests')
+              : `${t('On')}: ${pay.data.provider === 'stripe' ? 'Stripe' : 'PayPlus'}${pay.data.sandbox_mode ? ` (${t('test mode')})` : ''}`}
+          </p>
         </Row>
         <Row label={t('Own return policy link')} help={t('An https page of yours. A published return policy from the Documents tab takes its place.')} htmlFor="ret-url">
-          <input id="ret-url" type="url" className="input" maxLength={1024} placeholder="https://" value={f.custom_return_policy_url ?? ''}
+          <input id="ret-url" type="url" className="input" maxLength={1024} placeholder="https://your-shop.example/returns"
+                 value={f.custom_return_policy_url ?? ''} aria-invalid={!retOk || undefined} aria-describedby={retOk ? undefined : 'ret-url-err'}
                  onChange={e => set('custom_return_policy_url', nullable(e.target.value))} />
+          {!retOk && <p id="ret-url-err" className="mt-1 text-xs text-red-300">{t('Enter a full https:// address with a domain, or leave it empty.')}</p>}
         </Row>
         <Row label={t('Own shipping policy link')} help={t('An https page of yours. A published shipping policy from the Documents tab takes its place.')} htmlFor="ship-url">
-          <input id="ship-url" type="url" className="input" maxLength={1024} placeholder="https://" value={f.custom_shipping_policy_url ?? ''}
+          <input id="ship-url" type="url" className="input" maxLength={1024} placeholder="https://your-shop.example/shipping"
+                 value={f.custom_shipping_policy_url ?? ''} aria-invalid={!shipOk || undefined} aria-describedby={shipOk ? undefined : 'ship-url-err'}
                  onChange={e => set('custom_shipping_policy_url', nullable(e.target.value))} />
+          {!shipOk && <p id="ship-url-err" className="mt-1 text-xs text-red-300">{t('Enter a full https:// address with a domain, or leave it empty.')}</p>}
         </Row>
         <Row label={t('Effective return policy URL')} help={t('What the AI feeds and your readiness score use, as last saved.')}>
           {settings.effective_return_policy_url
@@ -201,7 +225,7 @@ function SettingsForm({ store, settings }: { store: Store; settings: StoreSettin
         <Row label={t('Effective shipping policy URL')} help={t('As last saved.')}>
           {settings.effective_shipping_policy_url
             ? <CopyField value={settings.effective_shipping_policy_url} label={t('Effective shipping policy URL')} />
-            : <p className="text-sm text-slate-500">{t('None yet')}</p>}
+            : <p className="text-sm text-amber-300">{t('None yet: buyers see no shipping policy. Publish one in Documents or add your own link above.')}</p>}
         </Row>
         <PanelActions>
           <Button type="submit" disabled={!dirty || !valid || save.isPending}>
