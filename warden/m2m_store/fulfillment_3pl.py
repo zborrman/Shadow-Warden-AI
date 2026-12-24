@@ -40,7 +40,7 @@ from warden.db.ddl_registry import register
 from . import providers_3pl as providers
 from . import slack_connect, telemetry
 from . import storefront as sf
-from .inventory import _conn, _db_lock, add_stock_in
+from .inventory import _conn, _db_lock, add_stock_in, immediate_tx
 
 log = logging.getLogger("warden.m2m_store.3pl")
 
@@ -1537,7 +1537,8 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str, restock: bo
         except FulfillmentError as exc:
             outcome_known = exc.status < 500 and exc.code not in UNCERTAIN_SEND_CODES
             raise
-        outcome_known = True
+        # The intent ends only once the local cancel below has committed: if that write fails, the
+        # shipment stays live and a CANCELED event the warehouse sends later must still find it.
         with _db_lock, _conn() as con:
             _still_mine(con, s)
             # Read again inside the transaction: a SHIPPED webhook can commit during the provider call
@@ -1572,6 +1573,7 @@ def cancel_shipment(shipment_id: str, store_id: str, tenant_id: str, restock: bo
                                    (s["checkout_session_id"],)).fetchone()
             check_stock = bool(restored) and str(restored[0]).endswith(UNRECORDED)
             restocked = bool(restored) and not check_stock
+        outcome_known = True
     finally:
         if outcome_known:
             with _db_lock, _conn() as con:
@@ -1652,39 +1654,45 @@ def _reroute(s: Any, wh: dict[str, Any] | None, store_id: str, warehouse_id: str
     # reported for it meanwhile, go on the row first: a shipped one refuses the requeue below.
     _cancel_recording(s, wh)
     refunded_meanwhile = False
-    with _db_lock, _conn() as con:
+    with immediate_tx() as con:
         _still_mine(con, s)
-        refunded_meanwhile = _finish_refunded_cancel(con, s)  # a refund during the provider call
+        # A refund that committed during the provider call closes the shipment here, in the same
+        # write transaction that would otherwise requeue it (BEGIN IMMEDIATE, so a refund in another
+        # worker cannot land between the check and the requeue and leave a refunded order queued).
+        refunded_meanwhile = _finish_refunded_cancel(con, s)
+        if not refunded_meanwhile:
+            _requeue(con, s, store_id, warehouse_id)
     if refunded_meanwhile:
         with _db_lock, _conn() as con:
             _refused_if_refunded(con, s["checkout_session_id"])
-    with _db_lock, _conn() as con:
-        _still_mine(con, s)
-        # The old warehouse may have reported a cancel (and the units gone back on sale) or a
-        # shipment while we called it: requeueing then would ship units the store sells again.
-        now_row = con.execute("SELECT state, shipped_at FROM fulfillment_shipments WHERE id=?",
-                              (s["id"],)).fetchone()
-        restored = con.execute("SELECT 1 FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
-                               (s["checkout_session_id"],)).fetchone()
-        if now_row["state"] != s["state"] or now_row["shipped_at"] or restored:
-            raise FulfillmentError(409, "changed_meanwhile",
-                                   "The warehouse changed this order while it was being sent again "
-                                   f"(now {now_row['state']}). Reload it before trying again.")
-        _close_reservation(con, s, shipped=False)
-        nw, regime, lines, reason = _plan(con, store_id, json.loads(s["items_json"]),
-                                          s["destination_country"], only=warehouse_id)
-        attempt = s["attempt"] + 1
-        if nw:
-            _reserve(con, nw, _cart(lines))
-        con.execute(
-            "UPDATE fulfillment_shipments SET warehouse_id=?, provider=?, idempotency_uuid=?, attempt=?,"
-            " external_order_id='', duty_regime=?, service_level=?, state=?, hold_or_exception_reason=?,"
-            " items_json=?, reservation_open=?, provider_state_at='', create_uncertain=0, carrier='',"
-            " tracking_number='', tracking_url='', shipped_at=NULL, delivered_at=NULL, updated_at=? WHERE id=?",
-            (nw["id"] if nw else "", nw["provider"] if nw else "",
-             order_uuid(store_id, s["checkout_session_id"], attempt), attempt, regime,
-             nw["default_service_level"] if nw else "", "QUEUED" if nw else "UNROUTED", reason or None,
-             json.dumps(lines), 1 if nw else 0, _now(), s["id"]))
+
+
+def _requeue(con: Any, s: Any, store_id: str, warehouse_id: str) -> None:
+    # The old warehouse may have reported a cancel (and the units gone back on sale) or a
+    # shipment while we called it: requeueing then would ship units the store sells again.
+    now_row = con.execute("SELECT state, shipped_at FROM fulfillment_shipments WHERE id=?",
+                          (s["id"],)).fetchone()
+    restored = con.execute("SELECT 1 FROM fulfillment_stock_restorations WHERE checkout_session_id=?",
+                           (s["checkout_session_id"],)).fetchone()
+    if now_row["state"] != s["state"] or now_row["shipped_at"] or restored:
+        raise FulfillmentError(409, "changed_meanwhile",
+                               "The warehouse changed this order while it was being sent again "
+                               f"(now {now_row['state']}). Reload it before trying again.")
+    _close_reservation(con, s, shipped=False)
+    nw, regime, lines, reason = _plan(con, store_id, json.loads(s["items_json"]),
+                                      s["destination_country"], only=warehouse_id)
+    attempt = s["attempt"] + 1
+    if nw:
+        _reserve(con, nw, _cart(lines))
+    con.execute(
+        "UPDATE fulfillment_shipments SET warehouse_id=?, provider=?, idempotency_uuid=?, attempt=?,"
+        " external_order_id='', duty_regime=?, service_level=?, state=?, hold_or_exception_reason=?,"
+        " items_json=?, reservation_open=?, provider_state_at='', create_uncertain=0, carrier='',"
+        " tracking_number='', tracking_url='', shipped_at=NULL, delivered_at=NULL, updated_at=? WHERE id=?",
+        (nw["id"] if nw else "", nw["provider"] if nw else "",
+         order_uuid(store_id, s["checkout_session_id"], attempt), attempt, regime,
+         nw["default_service_level"] if nw else "", "QUEUED" if nw else "UNROUTED", reason or None,
+         json.dumps(lines), 1 if nw else 0, _now(), s["id"]))
 
 
 # ── Provider webhooks ─────────────────────────────────────────────────────────

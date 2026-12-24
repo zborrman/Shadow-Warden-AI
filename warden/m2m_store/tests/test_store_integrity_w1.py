@@ -1671,6 +1671,28 @@ def test_an_unknown_cancel_outcome_keeps_the_units_off_sale(psp, portal, store_c
     assert _stock(pid) == before - 2
 
 
+def test_a_no_restock_cancel_whose_local_write_fails_keeps_the_units_off_sale(
+        psp, portal, store_client, shipbob, alerts, monkeypatch):
+    sid, pid, _ = _setup(portal, store_client)
+    before = _stock(pid)
+    _pay(store_client, _order(store_client, pid))
+    ship = _shipments(store_client, sid)[0]
+    real = f3._still_mine
+    calls = {"n": 0}
+
+    def fails_after_the_warehouse_took_it(con, s):
+        calls["n"] += 1
+        raise RuntimeError("local write failed")
+
+    monkeypatch.setattr(f3, "_still_mine", fails_after_the_warehouse_took_it)
+    with pytest.raises(RuntimeError):
+        store_client.post(f"{API}/stores/{sid}/shipments/{ship['id']}/cancel")
+    monkeypatch.setattr(f3, "_still_mine", real)
+    assert calls["n"] == 1
+    _apply("CANCELED")  # the warehouse did cancel it
+    assert _stock(pid) == before - 2
+
+
 def test_a_refund_after_a_completed_return_says_the_units_are_back(psp, portal, store_client, shipbob, alerts):
     sid, pid, _ = _setup(portal, store_client)
     before = _stock(pid)

@@ -1008,7 +1008,7 @@ mypy warden/ --ignore-missing-imports --no-strict-optional
 - [ ] `SLACK_WEBHOOK_URL` — real-time attack notifications
 - [ ] `PAGERDUTY_ROUTING_KEY` — on-call escalation for BLOCK events
 - [ ] `SPLUNK_HEC_URL` / `ELASTIC_URL` — SIEM integration
-- [ ] Set `ENV=production` — disables debug endpoints
+- [ ] Set `WARDEN_ENV=production` — production checks (degraded-boot refusal, data dir off `/tmp`)
 
 ### Air-gapped deployment
 

@@ -256,7 +256,8 @@ export function PaymentsTab({ store }: { store: Store }) {
         <h2 id="refunded-orders" className="text-sm font-medium text-white">Refunded Orders</h2>
         {!refunded.data?.length ? (
           <p className="mt-2 text-xs text-slate-400">
-            {refunded.isError ? errorMessage(refunded.error) : 'No refunded orders.'}
+            {refunded.isError ? errorMessage(refunded.error)
+              : refunded.isPending ? 'Loading refunded orders…' : 'No refunded orders.'}
           </p>
         ) : (
           <div className="mt-2 overflow-x-auto">

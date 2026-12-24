@@ -970,11 +970,11 @@ async def lifespan(app: FastAPI):
     )
 
     # ── Production-mode security warnings ────────────────────────────────────
-    _env = os.getenv("ENV", "development").lower()
-    if _env != "production":
+    # The same signal the degraded-boot guard and the /tmp data-dir check read (settings.is_prod).
+    if not settings.is_prod:
         log.warning(
-            "SECURITY: ENV=%s — set ENV=production in .env before public deployment",
-            _env,
+            "SECURITY: WARDEN_ENV=%s — set WARDEN_ENV=production in .env before public deployment",
+            settings.warden_env,
         )
     if not os.getenv("WARDEN_API_KEY") and not os.getenv("WARDEN_API_KEYS_PATH"):
         log.warning(
