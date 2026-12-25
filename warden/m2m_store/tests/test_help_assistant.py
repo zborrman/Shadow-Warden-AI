@@ -413,6 +413,13 @@ def test_product_wording_says_only_what_the_seller_wrote(store_client, monkeypat
         field = next(iter(draft))
         assert field not in {i["field"] for i in out["items"]}, draft
         assert field in {m["key"] for m in out["missing_required_facts"]}, draft
+    monkeypatch.setattr(ha, "_llm", lambda *a, **k: {"technical_attributes": {
+        "description": "Infused with Glycerin.", "finish": "matte"}})
+    out = store_client.post(_url(sid, "plan"), headers=HA, json={
+        "rubric": "product_profile", "target_id": pid, "merchant_input": "Finish: matte"}).json()
+    attrs = next((i["proposed"] for i in out["items"] if i["field"] == "technical_attributes"), {})
+    assert "description" not in attrs and attrs.get("finish") == "matte"
+    assert "technical_attributes.description" in {m["key"] for m in out["missing_required_facts"]}
     monkeypatch.setattr(ha, "_llm", lambda *a, **k: {"plain_description": "Made with Aqua and Glycerin. Matte finish."})
     out = store_client.post(_url(sid, "plan"), headers=HA, json={
         "rubric": "product_profile", "target_id": pid, "merchant_input": seller}).json()

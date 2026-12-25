@@ -495,7 +495,9 @@ def _guard(rubric: str, proposed: dict[str, Any], current: dict[str, Any], body:
             for k, v in value.items():
                 stored = (current.get(field) or {}).get(k)
                 if (HARD_ATTRIBUTE.search(k) and not _backed(v, corpus, stored)) \
-                        or not _backed_numbers(v, corpus, stored) or not _claims_backed({k: v}, pool):
+                        or not _backed_numbers(v, corpus, stored) or not _claims_backed({k: v}, pool) \
+                        or (rubric == "product_profile" and v != stored
+                            and not _sentences_backed(f"{k} {v}", pool)):
                     missing.append({"key": f"technical_attributes.{k}",
                                     "question": f"What is the exact {k}? Copy it from the label."})
                     continue
