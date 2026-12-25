@@ -37,6 +37,7 @@ from warden.auth_guard import AuthResult, require_api_key, set_default_rate_limi
 from warden.cache import _get_client as get_redis_client
 from warden.cache import check_redis_health
 from warden.config import settings
+from warden.frozen_rails_guard import ARMED_AT_BOOT
 from warden.gateway_state import gateway_state
 from warden.offline import is_offline
 from warden.runtime import runtime
@@ -74,7 +75,7 @@ async def health():
     if failed_routers:
         overall = "degraded"
 
-    return {
+    body = {
         "status":           overall,
         "service":          "warden-gateway",
         "failed_routers":   failed_routers,
@@ -94,6 +95,9 @@ async def health():
         "circuit_breaker":  cb_state,
         "offline_mode":     is_offline(),
     }
+    if ARMED_AT_BOOT:  # dev/test only: in production an armed frozen rail stops the boot
+        body["frozen_rails_armed"] = list(ARMED_AT_BOOT)
+    return body
 
 
 @router.get("/api/stats", summary="Aggregated filter stats for dashboard",
