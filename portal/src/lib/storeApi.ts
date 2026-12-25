@@ -455,14 +455,18 @@ export interface HelpGap {
   code: string
   message: string
   target_id: string
-  draft_rubric: HelpDraftRubric | ''
+  draft_rubric: HelpDraftRubric | HelpTableRubric | ''
   link: string
   count: number
+  /** A label that starts the draft box (never a value), e.g. "GTIN: ". */
+  prefill?: string
+  /** Starter lines built from the store's own data that the seller may click in. */
+  suggestions?: string[]
 }
 export interface HelpAudit {
   store_id: string
   checkout_mode: string
-  rubrics: { rubric: HelpRubric; completion_pct: number; config_gaps: number; operational_reviews: number }[]
+  rubrics: { rubric: HelpRubric; completion_pct: number | null; note?: string; config_gaps: number; operational_reviews: number }[]
   gaps: HelpGap[]
   gaps_total: number
   actionable_gaps: number
@@ -475,11 +479,14 @@ export interface HelpPlan {
   mode: 'LLM' | 'DETERMINISTIC_FALLBACK'
   fallback_reason: string
   items: HelpPlanItem[]
+  /** Fields the seller's text names that already hold that value. */
+  already_matching_fields?: string[]
+  nothing_reason?: '' | 'needs_facts' | 'already_saved' | 'no_facts_found'
   missing_required_facts: { key: string; question: string }[]
   dry_run_summary: { ok: boolean; errors: string[]; warnings: string[]; score_before?: number; score_after?: number; tier_after?: string }
   expected_revision: string
 }
-export interface HelpPlanIn { rubric: HelpDraftRubric; target_id: string; merchant_input: string; answers: Record<string, string> }
+export interface HelpPlanIn { rubric: HelpDraftRubric; target_id: string; merchant_input: string; answers: Record<string, string>; gap_code?: string }
 export interface HelpApplyIn {
   rubric: HelpDraftRubric; target_id: string; idempotency_key: string; expected_revision: string
   changes: Record<string, unknown>
@@ -617,7 +624,7 @@ export const storeApi = {
   helpPlan: (storeId: string, body: HelpPlanIn) => send<HelpPlan>('post', `/stores/${storeId}/help-assistant/plan`, body),
   helpApply: (storeId: string, body: HelpApplyIn) =>
     send<HelpApplyResult>('post', `/stores/${storeId}/help-assistant/apply`, body),
-  helpTablePlan: (storeId: string, body: { rubric: HelpTableRubric; merchant_input: string; answers: Record<string, string> }) =>
+  helpTablePlan: (storeId: string, body: { rubric: HelpTableRubric; merchant_input: string; answers: Record<string, string>; target_id?: string }) =>
     send<HelpTablePlan>('post', `/stores/${storeId}/help-assistant/tables/plan`, body),
   helpTableApply: (storeId: string, body: HelpTableApplyIn) =>
     send<HelpTableApplyResult>('post', `/stores/${storeId}/help-assistant/tables/apply`, body),

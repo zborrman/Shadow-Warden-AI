@@ -40,6 +40,8 @@ const REVIEW: Record<string, string> = {
 
 interface TableDraft {
   rubric: HelpTableRubric
+  /** The product a checklist item named: a one-row paste updates it even when it has no SKU. */
+  target?: string
   input: string
   replaceExisting: boolean
   plan: HelpTablePlan | null
@@ -63,11 +65,24 @@ function pick<T extends object>(row: T, keys: readonly string[]): Record<string,
   return Object.fromEntries(keys.filter(k => r[k] !== undefined && r[k] !== null).map(k => [k, r[k]]))
 }
 
-export function HelpTablesPanel({ store, storageKey }: { store: Store; storageKey: string }) {
+/** A checklist item that opens this panel: which table, which product, and how to start the box. */
+export interface TablePreset { rubric: HelpTableRubric; target: string; input: string; label: string; chips: string[]; nonce: number }
+
+export function HelpTablesPanel({ store, storageKey, preset }: { store: Store; storageKey: string; preset?: TablePreset | null }) {
   const qc = useQueryClient()
   const key = storageKey ? `${storageKey}:table` : ''
   const [d, setD] = useState<TableDraft>(EMPTY)
   const [loaded, setLoaded] = useState(false)
+  const [forItem, setForItem] = useState('')
+  const [chips, setChips] = useState<string[]>([])
+
+  useEffect(() => {  // a "Fix with Assistant" click starts a fresh draft for that item
+    if (!preset) return
+    setD({ ...EMPTY, rubric: preset.rubric, target: preset.target, input: preset.input })
+    setForItem(preset.label)
+    setChips(preset.chips)
+    document.getElementById('help-tables')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [preset])
 
   useEffect(() => {
     if (!key || loaded) return
@@ -84,7 +99,7 @@ export function HelpTablesPanel({ store, storageKey }: { store: Store; storageKe
   // A read answers the kind of table it was asked for; one that arrives after a switch is dropped.
   const plan = useMutation({
     mutationFn: (rubric: HelpTableRubric) => storeApi.helpTablePlan(store.id, {
-      rubric, merchant_input: d.input,
+      rubric, merchant_input: d.input, ...(rubric === 'products_bulk_table' && d.target ? { target_id: d.target } : {}),
       answers: rubric === 'shipping_zones_table' && d.replaceExisting ? { replace_existing: 'yes' } : {},
     }),
     onSuccess: (p, rubric) => setD(x => x.rubric !== rubric ? x : ({
@@ -138,13 +153,23 @@ export function HelpTablesPanel({ store, storageKey }: { store: Store; storageKe
         <Table2 className="h-4 w-4 text-brand-300" aria-hidden /> Paste a table
       </h3>
       <p className="mt-1 text-xs text-slate-400">
-        Copy rows from a spreadsheet or a supplier list. A first line naming the columns is read without AI.
-        Prices, codes and quantities must appear in what you paste.
+        Copy rows from a spreadsheet or a supplier list, or type one product&apos;s facts as lines such as
+        “GTIN: 4006381333931”. A first line naming the columns is read without AI. Prices, codes and
+        quantities must appear in what you paste.
       </p>
+      {forItem && (
+        <p className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-xs text-slate-300">
+          <span>For: <strong className="text-slate-100">{forItem}</strong></span>
+          <button type="button" className="text-slate-400 underline underline-offset-2 hover:text-slate-200"
+                  onClick={() => { setForItem(''); setChips([]); setD(x => ({ ...x, target: '', plan: null })) }}>
+            Draft for any product instead
+          </button>
+        </p>
+      )}
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <label className="text-xs text-slate-400">What the table holds
           <select className={`${FIELD} mt-1`} value={d.rubric}
-                  onChange={e => setD({ ...EMPTY, rubric: e.target.value as HelpTableRubric })}>
+                  onChange={e => { setForItem(''); setChips([]); setD({ ...EMPTY, rubric: e.target.value as HelpTableRubric }) }}>
             {(Object.keys(LABEL) as HelpTableRubric[]).map(r => <option key={r} value={r}>{LABEL[r]}</option>)}
           </select>
         </label>
@@ -160,6 +185,16 @@ export function HelpTablesPanel({ store, storageKey }: { store: Store; storageKe
         <textarea className={`${FIELD} mt-1 min-h-32 font-mono`} maxLength={20000} value={d.input}
                   placeholder={PLACEHOLDER[d.rubric]} onChange={e => setD(x => ({ ...x, input: e.target.value }))} />
       </label>
+      {chips.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Values from your store">
+          {chips.map(c => (
+            <button key={c} type="button" onClick={() => setD(x => ({ ...x, input: c, plan: null }))}
+                    className="rounded-full border border-white/15 px-2.5 py-1 font-mono text-xs text-slate-300 hover:border-brand-400/50 hover:text-slate-100">
+              {c}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button onClick={() => plan.mutate(d.rubric)} disabled={plan.isPending || !d.input.trim()}>
           {plan.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden /> : null}

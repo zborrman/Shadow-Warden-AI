@@ -16,9 +16,9 @@ import { useMe } from '@/hooks/useMe'
 import { readStored, removeStored, writeStored } from '@/lib/sessionDraft'
 import {
   errorMessage, storeApi, type Category, type HelpDraftRubric, type HelpGap, type HelpPlan,
-  type HelpProvenance, type HelpRubric, type Store,
+  type HelpProvenance, type HelpRubric, type HelpTableRubric, type Store,
 } from '@/lib/storeApi'
-import { HelpTablesPanel } from './BulkTablePreviewGrid'
+import { HelpTablesPanel, type TablePreset } from './BulkTablePreviewGrid'
 import { HelpGuidancePanel } from './HelpGuidancePanel'
 import type { TabId } from './StoreEditor'
 
@@ -40,16 +40,30 @@ const PROVENANCE: Record<HelpProvenance, [string, string]> = {
   TEMPLATE_STRUCTURE: ['Drafted wording', 'border-amber-400/30 bg-amber-400/10 text-amber-300'],
 }
 // Where a gap's link opens in the store editor.
+const LINK_LABEL: Record<string, string> = {
+  payments: 'Payments & Checkout', warehouses: 'Shipping & 3PL', shipping: 'Shipping & 3PL', categories: 'Categories',
+  products: 'Products', 'connected-sites': 'Connected sites', 'ai-feeds': 'AI Feeds', settings: 'Settings',
+}
 const LINK_TAB: Record<string, TabId> = {
   payments: 'payments', warehouses: 'shipping', shipping: 'shipping', categories: 'categories',
   products: 'products', 'connected-sites': 'sites', 'ai-feeds': 'feeds', settings: 'settings',
 }
 const PLACEHOLDER: Record<HelpDraftRubric, string> = {
-  categories: 'Buying guide: Water-based paint for indoor walls.\nArchetype: INDUSTRIAL_CHEMICALS_PAINT',
-  product_profile: 'Brand: Acme\nGTIN: 4006381333931\nFinish: matte\nVolume: 750 ml',
-  sales_agent: 'Greeting: Ask about a paint, compare two, or request a quote.\nDisplay name: Paint helper',
-  documents_settings: 'Support email: help@yourshop.com\nLegal name: Your Company Ltd',
+  categories: 'How buyers should choose: water-based paint for indoor walls, low odour.\nArchetype: INDUSTRIAL_CHEMICALS_PAINT',
+  product_profile: 'Water-based wall paint for indoor rooms.\n- Brand: Acme\n- Finish: matte\n- Volume: 750 ml',
+  sales_agent: 'Ask about a paint, compare two, or request a quote.\nWhich paint suits a garage floor?\nDo you ship abroad?',
+  documents_settings: 'Write to help@yourshop.com\nLegal name: Your Company Ltd\nhttps://yourshop.com/returns',
 }
+const TABLES: HelpTableRubric[] = ['products_bulk_table', 'shipping_zones_table']
+const isTable = (r: string): r is HelpTableRubric => (TABLES as string[]).includes(r)
+// Field names as a seller reads them, for "already saved" and the question list.
+const FIELD_LABEL: Record<string, string> = {
+  welcome_message: 'Greeting', agent_display_name: 'Display name', starter_prompts: 'Starter questions',
+  ai_buying_guide: 'Buying guide', card_archetype: 'Card layout', support_email: 'Support email',
+  legal_business_name: 'Legal name', plain_description: 'Description', technical_attributes: 'Attributes',
+  brand_name: 'Brand', custom_return_policy_url: 'Return policy link', custom_shipping_policy_url: 'Shipping policy link',
+}
+const fieldLabel = (f: string) => FIELD_LABEL[f] ?? f.replace(/_/g, ' ')
 
 interface Draft {
   rubric: HelpDraftRubric
@@ -59,6 +73,10 @@ interface Draft {
   plan: HelpPlan | null
   picked: string[]
   key: string
+  /** The checklist item being fixed, if any: its code shapes the questions, its lines become chips. */
+  gap?: string
+  chips?: string[]
+  forItem?: string
 }
 const EMPTY: Draft = { rubric: 'product_profile', target: '', input: '', answers: {}, plan: null, picked: [], key: '' }
 
@@ -87,6 +105,7 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
   const storageKey = me.data ? `help-assistant:${me.data.tenant_id}:${store.id}` : ''
   const [draft, setDraft] = useState<Draft>(EMPTY)
   const [loaded, setLoaded] = useState(false)
+  const [tablePreset, setTablePreset] = useState<TablePreset | null>(null)
 
   useEffect(() => {  // restore the draft of this tenant and store, once the tenant is known
     if (!storageKey || loaded) return
@@ -114,6 +133,7 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
   const plan = useMutation({
     mutationFn: (sel: { rubric: HelpDraftRubric; target: string }) => storeApi.helpPlan(store.id, {
       rubric: sel.rubric, target_id: sel.target, merchant_input: draft.input, answers: draft.answers,
+      ...(draft.gap ? { gap_code: draft.gap } : {}),
     }),
     onSuccess: (p, sel) => setDraft(d => (d.rubric !== sel.rubric || (needsTargetFor(d.rubric) ? d.target : '') !== sel.target)
       ? d
@@ -140,10 +160,20 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
   })
 
   const fix = (g: HelpGap) => {
-    if (!g.draft_rubric) return
-    setDraft({ ...EMPTY, rubric: g.draft_rubric, target: g.target_id })
+    const r = g.draft_rubric
+    if (!r) return
+    const label = `${RUBRIC_LABEL[g.rubric]} · ${g.message}`
+    if (isTable(r)) {
+      setTablePreset({ rubric: r, target: r === 'products_bulk_table' ? g.target_id : '', input: g.prefill ?? '',
+                       label, chips: g.suggestions ?? [], nonce: Date.now() })
+      return
+    }
+    setDraft({ ...EMPTY, rubric: r, target: g.target_id, input: g.prefill ?? '', gap: g.code,
+               chips: g.suggestions ?? [], forItem: label })
     document.getElementById('help-workspace')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
+  const addLine = (line: string) =>
+    setDraft(d => ({ ...d, input: d.input.trim() ? `${d.input.replace(/\s+$/, '')}\n${line}` : line }))
   // A different set of fields is a different request: it gets its own idempotency key.
   const togglePick = (field: string) =>
     setDraft(d => ({ ...d, key: newKey(),
@@ -174,13 +204,15 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
               <div key={r.rubric} className="rounded-lg border border-white/10 bg-dark-900 p-3">
                 <div className="flex items-baseline justify-between gap-2">
                   <p className="text-sm text-slate-200">{RUBRIC_LABEL[r.rubric]}</p>
-                  <p className="font-mono text-xs text-slate-300">{r.completion_pct}%</p>
+                  <p className="font-mono text-xs text-slate-300">{r.completion_pct === null ? '—' : `${r.completion_pct}%`}</p>
                 </div>
                 <div className="mt-2 h-1.5 rounded-full bg-white/10" role="presentation">
-                  <div className="h-1.5 rounded-full bg-brand-400" style={{ width: `${r.completion_pct}%` }} />
+                  {r.completion_pct !== null && (
+                    <div className="h-1.5 rounded-full bg-brand-400" style={{ width: `${r.completion_pct}%` }} />
+                  )}
                 </div>
                 <p className="mt-2 text-xs text-slate-400">
-                  {r.config_gaps === 0 ? 'Nothing to fill in' : `${r.config_gaps} to fill in`}
+                  {r.note ? r.note : r.config_gaps === 0 ? 'Nothing to fill in' : `${r.config_gaps} to fill in`}
                 </p>
                 {r.operational_reviews > 0 && (
                   <p className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-400/30 bg-amber-400/10 px-1.5 py-0.5 text-xs text-amber-300">
@@ -219,13 +251,18 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
             {config.map((g, n) => (
               <li key={`${g.code}-${g.target_id}-${n}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm text-slate-300">
                 <span><span className="text-slate-500">{RUBRIC_LABEL[g.rubric]} · </span>{g.message}</span>
-                {g.draft_rubric ? (
-                  <Button size="sm" variant="outline" onClick={() => fix(g)}>
-                    Fix with Assistant <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden />
-                  </Button>
-                ) : LINK_TAB[g.link] ? (
-                  <Button size="sm" variant="ghost" onClick={() => onOpenTab(LINK_TAB[g.link])}>Open</Button>
-                ) : null}
+                <span className="flex items-center gap-1">
+                  {g.draft_rubric && (
+                    <Button size="sm" variant="outline" onClick={() => fix(g)}>
+                      Fix with Assistant <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden />
+                    </Button>
+                  )}
+                  {LINK_TAB[g.link] && (
+                    <Button size="sm" variant="ghost" onClick={() => onOpenTab(LINK_TAB[g.link])}>
+                      {g.draft_rubric ? `Open ${LINK_LABEL[g.link]}` : 'Open'}
+                    </Button>
+                  )}
+                </span>
               </li>
             ))}
           </ul>
@@ -256,16 +293,38 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
             </label>
           )}
         </div>
-        <label className="mt-3 block text-xs text-slate-400">Your facts (one per line, “Name: value”)
-          <textarea className={`${FIELD} mt-1 min-h-28 font-mono`} maxLength={4000} value={draft.input}
+        {draft.forItem && (
+          <p className="mt-3 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-xs text-slate-300">
+            For: <strong className="text-slate-100">{draft.forItem}</strong>
+          </p>
+        )}
+        <label className="mt-3 block text-xs text-slate-400">Your facts
+          <span className="mt-0.5 block text-slate-500">
+            Write the way you would to a colleague: sentences, a bullet list, text from the label, or lines such
+            as “Brand: Acme”. Only what you write here, or what your store already holds, is used.
+          </span>
+          <textarea className={`${FIELD} mt-1 min-h-28`} maxLength={4000} value={draft.input}
                     placeholder={PLACEHOLDER[draft.rubric]}
                     onChange={e => setDraft(d => ({ ...d, input: e.target.value }))} />
         </label>
+        {(draft.chips?.length ?? 0) > 0 && (
+          <div className="mt-2">
+            <p className="text-xs text-slate-500">Starters from your ready products. Click to add one, then edit it.</p>
+            <div className="mt-1 flex flex-wrap gap-1.5">
+              {draft.chips!.map(c => (
+                <button key={c} type="button" onClick={() => addLine(c)}
+                        className="rounded-full border border-white/15 px-2.5 py-1 text-xs text-slate-300 hover:border-brand-400/50 hover:text-slate-100">
+                  + {c}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {p && p.missing_required_facts.length > 0 && (
           <fieldset className="mt-3 rounded-lg border border-amber-400/30 bg-amber-400/5 p-3">
-            <legend className="px-1 text-xs font-medium text-amber-300">Missing facts</legend>
-            <p className="text-xs text-slate-400">The draft left these out because your text does not state them.</p>
+            <legend className="px-1 text-xs font-medium text-amber-300">A few facts are still needed</legend>
+            <p className="text-xs text-slate-400">Answer what you can and draft again. Nothing is guessed for you.</p>
             <div className="mt-2 space-y-2">
               {p.missing_required_facts.map(m => (
                 <label key={m.key} className="block text-xs text-slate-300">{m.question}
@@ -289,8 +348,18 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
 
         {p && (
           <div className="mt-4 space-y-3">
+            {(p.already_matching_fields?.length ?? 0) > 0 && (
+              <p className="flex items-start gap-1.5 text-xs text-slate-400">
+                <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />
+                {p.already_matching_fields!.map(fieldLabel).join(' and ')} already match{p.already_matching_fields!.length === 1 ? 'es' : ''} your saved settings.
+              </p>
+            )}
             {p.items.length === 0 ? (
-              <p className="text-sm text-slate-400">Nothing to change from these facts.</p>
+              <p className="text-sm text-slate-400">
+                {p.nothing_reason === 'needs_facts' ? 'Answer the questions above, then draft again.'
+                  : p.nothing_reason === 'already_saved' ? 'Everything you wrote is already saved: there is nothing to change.'
+                    : 'No fact for this record was found in your text. Add a sentence or a line such as “Brand: Acme”.'}
+              </p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
@@ -346,7 +415,7 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
         )}
       </section>
 
-      <HelpTablesPanel store={store} storageKey={storageKey} />
+      <HelpTablesPanel store={store} storageKey={storageKey} preset={tablePreset} />
       <HelpGuidancePanel store={store} onOpenTab={onOpenTab} />
     </div>
   )

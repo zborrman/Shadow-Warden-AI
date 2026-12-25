@@ -31,15 +31,7 @@ NOTES = {
     "disputed_check_shipment": ("Disputed after shipping", "The buyer opened a dispute after the order "
                                 "shipped. Answer it with your payment provider; the shipment is not changed."),
 }
-UNREAD = [
-    "A payment event signed with a webhook key you have since replaced, for an order opened with the new key.",
-    "A PayPlus refund callback that names no order of this store (for example a changed more_info field) or "
-    "has no readable amount.",
-    "A Stripe dispute without a payment_intent: it cannot belong to a Checkout payment of this store.",
-]
-PAYPLUS_GATE = ("PayPlus live onboarding is on hold: its refund and chargeback callbacks have not yet been checked "
-                "against the PayPlus sandbox. Until they are, an unmatched PayPlus refund is counted as unread "
-                "and nothing changes on the order.")
+# One wording for the unread counter and the PayPlus sandbox notice: the Payments screen's own.
 
 SITE_FIXES = {
     ("id", "missing"): "Some rows have no product id. Give every item a unique id in the feed.",
@@ -67,8 +59,9 @@ def _payments(store: dict[str, Any], tenant_id: str) -> dict[str, Any]:
                for r in rows if r["note"] in NOTES]
     cfg = native_checkout.get_config(store["id"], tenant_id)
     return {"checkout_mode": cfg["checkout_mode"], "provider": cfg["provider"], "markers": markers,
-            "unread_explained": UNREAD, "payplus_gate": PAYPLUS_GATE,
-            "payplus_gate_blocking": cfg["provider"] == "payplus",
+            "unread_explained": list(native_checkout.UNREAD_EXPLAINED), "payplus_gate": native_checkout.PAYPLUS_GATE,
+            # Advisory, as on the Payments screen: the notice never turns live payments off.
+            "payplus_gate_active": cfg["provider"] == "payplus" and not native_checkout.PAYPLUS_SANDBOX_VERIFIED,
             "read_only": True}
 
 

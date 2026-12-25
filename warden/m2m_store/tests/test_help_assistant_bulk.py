@@ -284,7 +284,7 @@ def test_payments_and_3pl_guidance_is_read_only_and_names_the_payplus_gate(store
         before = _rows_outside_telemetry(con)
     pay = store_client.get(_url(sid, "context/payments_checkout"), headers=HA).json()
     assert pay["read_only"] and "sandbox" in pay["payplus_gate"]
-    assert [m["note"] for m in pay["markers"]] == ["refunded_check_stock"] and len(pay["unread_explained"]) == 3
+    assert [m["note"] for m in pay["markers"]] == ["refunded_check_stock"] and pay["unread_explained"] == list(native_checkout.UNREAD_EXPLAINED)
     ship = store_client.get(_url(sid, "context/shipping_3pl"), headers=HA).json()
     assert any(i["code"] == "no_restock_cancel" for i in ship["reviews"])
     with _db_lock, _conn() as con:

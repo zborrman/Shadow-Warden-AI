@@ -62,8 +62,8 @@ export function HelpGuidancePanel({ store, onOpenTab }: { store: Store; onOpenTa
           <p className="text-xs text-red-300">{errorMessage(q.error)}</p>
         ) : d && view === 'payments_checkout' ? (
           <>
-            {d.payplus_gate_blocking ? (
-              <p className="flex gap-2 rounded-lg border border-red-400/30 bg-red-400/10 p-2 text-xs text-red-200" role="alert">
+            {d.payplus_gate_active ? (
+              <p className="flex gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 p-2 text-xs text-amber-200" role="note">
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />{text(d.payplus_gate)}
               </p>
             ) : (

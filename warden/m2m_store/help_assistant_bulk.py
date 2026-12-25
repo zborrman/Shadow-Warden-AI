@@ -38,6 +38,7 @@ from .fulfillment_3pl import UNRECORDED
 from .help_assistant import (
     HelpAssistantConflictError,
     HelpAssistantError,
+    _split_line,
     remember,
     replayed,
     request_hash,
@@ -83,6 +84,9 @@ class TablePlanIn(BaseModel):
     rubric: TableRubric
     merchant_input: str = Field(..., min_length=1, max_length=MAX_TABLE)
     answers: dict[str, str] = Field(default_factory=dict, max_length=20)
+    # products_bulk_table: the product a checklist item names. A row whose SKU matches no product of
+    # the store updates this one, so a product without a SKU can be given its barcode or category.
+    target_id: str = Field(default="", max_length=64)
 
 
 class ProductRowIn(BaseModel):
@@ -163,6 +167,20 @@ def read_table(text: str, headers: dict[str, str]) -> list[dict[str, str]] | Non
         if any(v for v in row.values()):
             rows.append(row)
     return rows
+
+
+def _labelled_row(text: str, headers: dict[str, str]) -> dict[str, str] | None:
+    """One record written as ``GTIN: 4006381333931`` lines (``:``, ``=`` or a tab): a one-row table."""
+    row: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        split = _split_line(line)
+        field = headers.get(_key(split[0])) if split else None
+        if not split or not field:
+            return None
+        row[field] = split[1]
+    return row or None
 
 
 def _numbers(text: str) -> set[str]:
@@ -252,6 +270,9 @@ def _source_rows(body: TablePlanIn, tenant_id: str, headers: dict[str, str]
     rows = read_table(body.merchant_input, headers)
     if rows is not None:
         return rows, "DETERMINISTIC_PARSE", ""
+    single = _labelled_row(body.merchant_input, headers)
+    if single is not None:
+        return [single], "DETERMINISTIC_PARSE", ""
     from . import assist
     try:
         return _llm_rows(body.rubric, tenant_id, body.merchant_input), "LLM", ""
@@ -329,12 +350,15 @@ _REVIEW_TEXT = {
 }
 
 
-def _product_rows(source: list[dict[str, str]], text: str, store: dict[str, Any], tenant_id: str
-                  ) -> list[dict[str, Any]]:
+def _product_rows(source: list[dict[str, str]], text: str, store: dict[str, Any], tenant_id: str,
+                  target_id: str = "") -> list[dict[str, Any]]:
     """Typed, checked row proposals for the draft."""
     with _db_lock, _conn() as con:
         live = _store_products(con, store["id"], tenant_id)
     mine = {_norm_sku(p.sku): (p, raw) for p, raw in live if p.store_id == store["id"] and p.sku}
+    target = next(((p, raw) for p, raw in live if p.id == target_id and p.store_id == store["id"]), None)
+    if target_id and target is None:
+        raise sf.StoreNotFoundError("product")
     reviews = product_reviews(store["id"], tenant_id)
     rows = []
     for n, src in enumerate(source, 1):
@@ -350,6 +374,8 @@ def _product_rows(source: list[dict[str, str]], text: str, store: dict[str, Any]
                 value = ""
             cells[field] = value
         found = mine.get(_norm_sku(cells["sku"])) if cells["sku"] else None
+        if found is None and target is not None and len(source) == 1:
+            found = target  # the product the checklist item names, matched by id, not by SKU
         row: dict[str, Any] = {
             "row": n, "action": "UPDATE" if found else "CREATE", "product_id": found[0].id if found else "",
             "expected_revision": product_revision(found[1]) if found else "",
@@ -724,7 +750,8 @@ def plan(store_id: str, tenant_id: str, body: TablePlanIn) -> dict[str, Any]:
     store = sf.get_store(store_id, tenant_id)
     if body.rubric == "products_bulk_table":
         source, mode, reason = _source_rows(body, tenant_id, PRODUCT_HEADERS)
-        rows = check_product_rows(store, tenant_id, _product_rows(source, body.merchant_input, store, tenant_id))
+        rows = check_product_rows(store, tenant_id, _product_rows(source, body.merchant_input, store, tenant_id,
+                                                                  body.target_id))
         for r in rows:
             r["selected_default"] = r["ok"]
             r.pop("errors_pre", None)
