@@ -172,6 +172,10 @@ services:
       - SANCTIONS_SCREENING_ENABLED=${SANCTIONS_SCREENING_ENABLED:-false}
       - KYA_VERIFIED_ONLY=${KYA_VERIFIED_ONLY:-false}
       - X402_GATE_ENABLED=${X402_GATE_ENABLED:-false}
+      # PR-FUSE: warden/frozen_rails_guard.py refuses to boot with a sleeping money rail armed.
+      # Listed so a flip in .env reaches the container and stops the boot loudly, not silently.
+      - ENFORCE_FROZEN_RAILS=${ENFORCE_FROZEN_RAILS:-true}
+      - USDC_SIMULATE=${USDC_SIMULATE:-true}
       # D-3. Mirrors each /filter decision into the warden_core.filter_events
       # hypertable so reporting can query SQL instead of re-parsing the whole
       # NDJSON journal. Off by default, fail-open, journal stays authoritative.
@@ -441,6 +445,9 @@ services:
       - LEDGER_DUAL_WRITE=${LEDGER_DUAL_WRITE:-false}
       - AUTHORIZE_PAYMENT_ENFORCED=${AUTHORIZE_PAYMENT_ENFORCED:-false}
       - OVERAGE_CHARGE_ENFORCED=${OVERAGE_CHARGE_ENFORCED:-false}
+      - ENFORCE_FROZEN_RAILS=${ENFORCE_FROZEN_RAILS:-true}
+      - USDC_SIMULATE=${USDC_SIMULATE:-true}
+      - X402_GATE_ENABLED=${X402_GATE_ENABLED:-false}
       - KYB_ENFORCEMENT_ENABLED=${KYB_ENFORCEMENT_ENABLED:-false}
       - SANCTIONS_SCREENING_ENABLED=${SANCTIONS_SCREENING_ENABLED:-false}
       - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379/0

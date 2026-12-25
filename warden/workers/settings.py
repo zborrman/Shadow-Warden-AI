@@ -189,6 +189,9 @@ def _instrument(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 async def startup(ctx: dict) -> None:
+    # The money crons run here: an armed frozen rail stops this worker too (PR-FUSE).
+    from warden.frozen_rails_guard import enforce_frozen_rails
+    enforce_frozen_rails()
     logging.getLogger("warden.workers").setLevel(logging.INFO)
     logging.getLogger("arq").setLevel(logging.INFO)
     logging.getLogger("warden.workers.reaper").setLevel(logging.INFO)

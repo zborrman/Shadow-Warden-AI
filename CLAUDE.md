@@ -233,6 +233,16 @@ The freeze still applies to everything else, and the narrowing of
 `docs/surface-decision-2026-11-14.md` (gateway-only surfaces → `lab`) continues
 alongside, one cohort per PR.
 
+**Frozen money rails (owner, 2026-12-25, PR-FUSE).** While work goes to the store (`m2m_store`) and
+the Help Assistant, the sleeping money rails stay off: x402 gate, live USDC, on-chain escrow
+settlement, marketplace payment enforcement, SaaS overage charges and prices, live L402 (LND) and the
+live WAT contract. `warden/frozen_rails_guard.py` refuses to start the gateway and the ARQ worker
+when one is armed, in `WARDEN_ENV=production`/`staging` or with `ENFORCE_FROZEN_RAILS=true` (compose
+default); elsewhere it warns and `/health` lists `frozen_rails_armed`. A rail is unfrozen only by the
+PR that lands its audit remediation, which removes its check from the guard; never by turning the
+fuse off. Not covered: the store's hosted checkout (Stripe/PayPlus), 3PL, order requests, and
+`LEDGER_DUAL_WRITE` (a read-only reconciliation mirror that moves no money; on in production).
+
 ## Seller Protection Invariants (SP-01…SP-07)
 
 The product exists to keep a seller's account safe; the platform must never be

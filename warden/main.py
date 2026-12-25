@@ -466,6 +466,11 @@ async def lifespan(app: FastAPI):
     except ImportError as _cfg_err:
         log.warning("config validation skipped: %r", _cfg_err)
 
+    # ── PR-FUSE: sleeping money rails stay off in production ────────────────
+    # Raises FrozenRailArmedError (the boot stops) where enforced; warns elsewhere.
+    from warden.frozen_rails_guard import enforce_frozen_rails
+    enforce_frozen_rails()
+
     # ── P-3a: PQC self-check — a paid feature must not be silently absent ───
     # PQC (ML-DSA-65 / ML-KEM-768) is an Enterprise-tier feature. It was
     # non-functional in every deployed image from v4.7 until 2026-07-27: the
