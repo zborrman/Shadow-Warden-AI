@@ -40,7 +40,7 @@ export function OverviewTab({ data, onAction, onClear, onJump }: {
             {tiles.map(t => (
               <div key={t.label} className={`${card} p-4`}>
                 <dt className="text-xs uppercase tracking-wide text-slate-400">{t.label}</dt>
-                <dd className="mt-1 text-xl font-semibold text-white">{t.value}</dd>
+                <dd className="mt-1.5 font-mono text-xl font-semibold tabular-nums tracking-tight text-white">{t.value}</dd>
                 <dd className="mt-1 text-xs text-slate-400">{t.note}</dd>
               </div>
             ))}
@@ -51,8 +51,8 @@ export function OverviewTab({ data, onAction, onClear, onJump }: {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {ACTIONS.map(a => (
           <button key={a} type="button" onClick={() => (a === 'CLEAR_DEAD_STOCK' ? onClear() : onAction(a))}
-                  className={`${card} p-4 text-left hover:border-brand-500/60`}>
-            <span className="block text-2xl font-semibold text-white">{tile(a).count}</span>
+                  className={`${card} p-4 text-left transition-[border-color,background-color] duration-150 hover:border-[rgba(var(--acc-blue-rgb),0.45)] hover:bg-[rgba(var(--acc-blue-rgb),0.04)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(var(--acc-blue-rgb),0.5)]`}>
+            <span className="block font-mono text-2xl font-semibold tabular-nums tracking-tight text-white">{tile(a).count}</span>
             <span className="block text-sm text-slate-300">{ACTION_LABEL[a]}</span>
             {tile(a).extra && <span className="mt-1 block text-xs text-slate-400">{tile(a).extra}</span>}
           </button>

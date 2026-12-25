@@ -5,8 +5,14 @@ import { useQuery } from '@tanstack/react-query'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { errorMessage, storeApi, type AgentSalesHour, type Store } from '@/lib/storeApi'
 
-// One hue: each chart holds one series, so colour carries no identity. Readable in both themes.
-const BAR = '#3987e5'
+// One hue: each chart holds one series, so colour carries no identity. Chart chrome reads the theme
+// tokens, so axis labels and the tooltip follow light and dark instead of a fixed grey and white.
+const BAR = 'var(--acc-blue)'
+const TICK = { fontSize: 10, fill: 'var(--ink-4)', fontFamily: 'var(--font-mono)' }
+const TOOLTIP = {
+  background: 'var(--sw-surf-1)', color: 'var(--ink-1)', border: '1px solid var(--sw-border-strong)',
+  borderRadius: 8, fontSize: 12, boxShadow: 'var(--sw-shadow-md)',
+}
 
 const CHARTS: { key: keyof Omit<AgentSalesHour, 'hour_start_unix'>; label: string }[] = [
   { key: 'search', label: 'Agent searches' },
@@ -55,7 +61,7 @@ export function LiveTab({ store }: { store: Store }) {
         {tiles.map(c => (
           <div key={c.label} className="rounded-xl border border-white/10 bg-dark-800 p-4">
             <dt className="text-xs uppercase tracking-wide text-slate-400">{c.label}</dt>
-            <dd className="mt-1 text-2xl font-semibold text-white">{c.value ?? '–'}</dd>
+            <dd className="mt-1.5 font-mono text-2xl font-semibold tabular-nums tracking-tight text-white">{c.value ?? '–'}</dd>
           </div>
         ))}
       </dl>
@@ -65,14 +71,14 @@ export function LiveTab({ store }: { store: Store }) {
           <figure key={c.key} className="rounded-xl border border-white/10 bg-dark-800 p-4">
             <figcaption className="flex items-baseline justify-between gap-3 text-sm text-slate-300">
               <span>{c.label}</span>
-              <span className="text-lg font-semibold text-white">{s ? hours.reduce((n, h) => n + h[c.key], 0) : '–'}</span>
+              <span className="font-mono text-lg font-semibold tabular-nums text-white">{s ? hours.reduce((n, h) => n + h[c.key], 0) : '–'}</span>
             </figcaption>
             <div className="mt-2 h-28" aria-hidden>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={hours} margin={{ top: 4, right: 0, bottom: 0, left: 0 }} barCategoryGap={2}>
-                  <XAxis dataKey="hour_start_unix" tickFormatter={hourLabel} tick={{ fontSize: 10, fill: '#8b93a1' }} tickLine={false} axisLine={false} interval={5} />
-                  <YAxis allowDecimals={false} width={28} tick={{ fontSize: 10, fill: '#8b93a1' }} tickLine={false} axisLine={false} />
-                  <Tooltip labelFormatter={hourLabel} cursor={{ fill: 'rgba(127,127,127,0.15)' }} contentStyle={{ background: '#fff', color: '#111', fontSize: 12, borderRadius: 8 }} />
+                  <XAxis dataKey="hour_start_unix" tickFormatter={hourLabel} tick={TICK} tickLine={false} axisLine={false} interval={5} />
+                  <YAxis allowDecimals={false} width={28} tick={TICK} tickLine={false} axisLine={false} />
+                  <Tooltip labelFormatter={hourLabel} cursor={{ fill: 'rgba(var(--ink-rgb),0.06)' }} contentStyle={TOOLTIP} labelStyle={{ color: 'var(--ink-3)' }} itemStyle={{ color: 'var(--ink-1)' }} />
                   <Bar dataKey={c.key} name={c.label} fill={BAR} radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
