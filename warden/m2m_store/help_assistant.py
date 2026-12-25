@@ -29,6 +29,7 @@ import re
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -193,9 +194,13 @@ def export_store(store_id: str, tenant_id: str) -> dict[str, Any]:
 # ── Audit ────────────────────────────────────────────────────────────────────
 
 def _gap(rubric: str, code: str, message: str, *, kind: str = "CONFIG_GAP", target_id: str = "",
-         draft: str = "", link: str = "", count: int = 1) -> dict[str, Any]:
+         draft: str = "", link: str = "", count: int = 1, prefill: str = "",
+         suggestions: list[str] | None = None) -> dict[str, Any]:
+    """One checklist item. ``prefill`` starts the draft box (a label to complete, never a value);
+    ``suggestions`` are starter lines the seller may click in, each built from the store's own data."""
     return {"kind": kind, "rubric": rubric, "code": code, "message": message, "target_id": target_id,
-            "draft_rubric": draft, "link": link, "count": count}
+            "draft_rubric": draft, "link": link, "count": count, "prefill": prefill,
+            "suggestions": suggestions or []}
 
 
 def _operational(store_id: str, tenant_id: str) -> list[dict[str, Any]]:
@@ -287,7 +292,25 @@ def audit(store_id: str, tenant_id: str) -> dict[str, Any]:
               _gap("products", "profile_not_ready", f"“{p.name}” is not ready for shopping agents.",
                    target_id=p.id, draft="product_profile"))
         check("products", bool(p.gtin), _gap("products", "no_gtin", f"“{p.name}” has no barcode number.",
-                                             target_id=p.id, link="products"))
+                                             target_id=p.id, draft="products_bulk_table", link="products",
+                                             prefill="GTIN: "))
+        check("products", bool(p.sku), _gap("products", "no_sku", f"“{p.name}” has no SKU.",
+                                            target_id=p.id, draft="products_bulk_table", link="products",
+                                            prefill="SKU: "))
+    if cats:
+        _, members_of = categories.resolve(store, products)
+        empty = [c for c in cats if not members_of.get(c["id"])]
+        placed = {pid for ids in members_of.values() for pid in ids}
+        for p in products:
+            if p.id in placed:
+                continue
+            hint = (" Categories with no products yet: " + ", ".join(f"“{c['name']}”" for c in empty[:5]) + "."
+                    if empty else "")
+            check("categories", False, _gap(
+                "categories", "uncategorized_product", f"“{p.name}” is in no category.{hint}",
+                target_id=p.id, draft="products_bulk_table", link="products",
+                prefill="Category: " + (empty[0]["slug"] if len(empty) == 1 else ""),
+                suggestions=[f"Category: {c['slug']}" for c in (empty or cats)[:6]]))
 
     for site in csites.list_sites(sid, tenant_id):
         check("connected_sites", site["status"] == "ACTIVE" and not site.get("stale"),
@@ -299,6 +322,15 @@ def audit(store_id: str, tenant_id: str) -> dict[str, Any]:
                                                   link="settings"))
     check("ai_feeds", ai_feeds.is_enabled(sid), _gap("ai_feeds", "feeds_off", "Public AI feeds are off.",
                                                      link="ai-feeds"))
+    # Switched on is not the same as published: a feed with no eligible item shows buyers nothing.
+    from .ai_feed_diagnostics import _probe  # late: that module imports the feeds renderer
+    _, counts = ai_feeds._eligible(_probe(store, tenant_id))
+    in_feeds = counts["eligible_native"] + counts["eligible_external"]
+    check("ai_feeds", in_feeds > 0, _gap(
+        "ai_feeds", "nothing_published", "0 products are ready to publish to the AI feeds"
+        + (f" ({counts['excluded_not_ready']} not ready yet)." if counts["excluded_not_ready"] else "."),
+        link="ai-feeds", draft="product_profile" if products else "",
+        target_id=next((p.id for p in products if saved.get(p.id, {}).get("tier") != "READY"), "")))
 
     mode = native_checkout.checkout_mode(sid)
     agent = sales_workbench.saved_config(sid)
@@ -310,7 +342,8 @@ def audit(store_id: str, tenant_id: str) -> dict[str, Any]:
           _gap("sales_agent", "promises_hold", "The greeting promises to hold stock: the chat never does.",
                draft="sales_agent"))
     check("sales_agent", bool(agent.starter_prompts),
-          _gap("sales_agent", "no_starter_prompts", "No starter questions for buyers.", draft="sales_agent"))
+          _gap("sales_agent", "no_starter_prompts", "No starter questions for buyers.", draft="sales_agent",
+               suggestions=starter_suggestions(sid, tenant_id)))
 
     paying = mode in native_checkout.PAYING_MODES
     check("payments_checkout", paying, _gap("payments_checkout", "quote_only",
@@ -318,9 +351,11 @@ def audit(store_id: str, tenant_id: str) -> dict[str, Any]:
     if paying:
         check("payments_checkout", _zone_covers(sid, store["default_currency"]),
               _gap("payments_checkout", "no_zone_in_currency", f"Online payment is on, but no shipping zone "
-                   f"quotes in {store['default_currency']}: checkout cannot price delivery.", link="shipping"))
+                   f"quotes in {store['default_currency']}: checkout cannot price delivery.", link="shipping",
+                   draft="shipping_zones_table"))
     check("shipping_3pl", bool(sf.list_zones(sid)), _gap("shipping_3pl", "no_shipping_zone",
-                                                          "No shipping zone yet.", link="shipping"))
+                                                          "No shipping zone yet.", link="shipping",
+                                                          draft="shipping_zones_table"))
 
     settings = doc_reg.get_settings(sid, tenant_id)
     published = doc_reg._published_types(sid)
@@ -339,12 +374,38 @@ def audit(store_id: str, tenant_id: str) -> dict[str, Any]:
     for r in RUBRICS:
         done = checks[r]
         mine = [g for g in gaps if g["rubric"] == r]
-        cards.append({"rubric": r, "completion_pct": round(100 * sum(done) / len(done)) if done else 100,
+        # A rubric with nothing to check has no percentage: no external site is optional, not "100%".
+        note = "Optional · No external site connected" if r == "connected_sites" and not done else ""
+        cards.append({"rubric": r, "completion_pct": round(100 * sum(done) / len(done)) if done else None,
+                      "note": note,
                       "config_gaps": sum(g["kind"] == "CONFIG_GAP" for g in mine),
                       "operational_reviews": sum(g["count"] for g in mine if g["kind"] == "OPERATIONAL_REVIEW")})
-    actionable = sum(g["kind"] == "CONFIG_GAP" and bool(g["draft_rubric"]) for g in gaps)
-    return {"store_id": sid, "checkout_mode": mode, "rubrics": cards, "gaps": gaps[:MAX_GAPS],
-            "gaps_total": len(gaps), "actionable_gaps": actionable}
+    # The sidebar badge counts exactly the rows the screen lists: every item to fill in and every review.
+    # The badge counts the rows the screen lists; gaps_total says how many there are in all
+    # ("Showing 60 of N").
+    shown = gaps[:MAX_GAPS]
+    return {"store_id": sid, "checkout_mode": mode, "rubrics": cards, "gaps": shown,
+            "gaps_total": len(gaps), "actionable_gaps": len(shown)}
+
+
+def starter_suggestions(store_id: str, tenant_id: str, limit: int = 4) -> list[str]:
+    """Starter questions built only from what READY products already list (names, attributes, uses):
+    every word that is not generic comes from the store, so ``_ungrounded_prompts`` accepts it."""
+    saved = agentic.summaries(store_id, tenant_id)
+    out: list[str] = []
+    for p in categories.live_products(store_id, tenant_id):
+        if not p.active or saved.get(p.id, {}).get("tier") != "READY":
+            continue
+        prof = agentic.get_profile(p.id, tenant_id)["profile"]
+        attrs = [k for k, v in prof["technical_attributes"].items() if str(v).strip()]
+        if attrs:
+            out.append(f"What is the {attrs[0]} of {p.name}?")
+        if prof["use_cases"]:
+            out.append(f"Is {p.name} right for {prof['use_cases'][0]}?")
+        out.append(f"Compare {p.name} with similar products")
+        if len(out) >= limit:
+            break
+    return [q[:160] for q in dict.fromkeys(out)][:limit]
 
 
 # ── Plan ─────────────────────────────────────────────────────────────────────
@@ -356,6 +417,7 @@ class PlanIn(BaseModel):
     target_id: str = Field(default="", max_length=64)
     merchant_input: str = Field(default="", max_length=MAX_INPUT)
     answers: dict[str, str] = Field(default_factory=dict, max_length=20)
+    gap_code: str = Field(default="", max_length=40, pattern=r"^[a-z_]*$")  # the checklist item being fixed
 
 
 class ApplyIn(BaseModel):
@@ -558,13 +620,70 @@ _ALIASES = {
 }
 
 
+_BULLET = re.compile(r"^\s*(?:[-*•·▪]|\d+[.)])\s+")
+_SEPARATOR = re.compile(r"\s*(?::|=|\t|\s[–—-]\s)\s*")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_URL = re.compile(r"https://\S+")
+
+
+def _split_line(line: str) -> tuple[str, str] | None:
+    """``Brand: Acme``, ``Brand = Acme``, ``- Brand – Acme`` or a tab: (key, value); None for prose."""
+    text = _BULLET.sub("", line).strip()
+    m = _SEPARATOR.search(text)
+    if not m or m.start() == 0 or m.start() > 40 or "://" in text[:m.end() + 2] and m.group().strip() == ":":
+        return None
+    key, val = text[:m.start()].strip(), text[m.end():].strip()
+    return (key, val) if key and val and len(key.split()) <= 5 else None
+
+
+def _prose_facts(rubric: str, prose: list[str]) -> dict[str, Any]:
+    """Lines that are not ``key: value``: the seller's own sentences, placed where they belong."""
+    text = " ".join(prose).strip()
+    if not text:
+        return {}
+    if rubric == "sales_agent":
+        questions = [ln for ln in prose if ln.rstrip().endswith("?")]
+        rest = " ".join(ln for ln in prose if ln not in questions).strip()
+        return ({"starter_prompts": questions[:4]} if questions else {}) | ({"welcome_message": rest} if rest else {})
+    if rubric == "documents_settings":
+        out: dict[str, Any] = {}
+        if m := _EMAIL.search(text):
+            out["support_email"] = m.group()
+        for url in _URL.findall(text):
+            low = url.lower()
+            if "return" in low or "refund" in low:
+                out["custom_return_policy_url"] = url.rstrip(".,)")
+            elif "ship" in low or "deliver" in low:
+                out["custom_shipping_policy_url"] = url.rstrip(".,)")
+        return out
+    if rubric == "categories":
+        return {"ai_buying_guide": text[:600]}
+    return {"plain_description": text[:1000]}  # product_profile
+
+
 def _parse_facts(rubric: str, body: PlanIn) -> dict[str, Any]:
-    """``Key: Value`` lines and the answers, mapped onto the record's fields (no model)."""
+    """The seller's text mapped onto the record's fields, with no model: ``key: value`` lines (also
+    ``=``, a dash or a tab, bulleted or not), plain sentences, questions and the answers."""
     fields = FIELDS[rubric]
     out: dict[str, Any] = {}
     attrs: dict[str, str] = {}
-    lines = [ln for ln in body.merchant_input.splitlines() if ":" in ln]
-    pairs = [(k, v) for k, v in (ln.split(":", 1) for ln in lines)] + list(body.answers.items())
+    pairs: list[tuple[str, str]] = []
+    prose: list[str] = []
+    for line in body.merchant_input.splitlines():
+        if not line.strip():
+            continue
+        split = _split_line(line)
+        if split and (split[0].strip().lower().replace(" ", "_") in fields or split[0].strip().lower() in _ALIASES
+                      or rubric == "product_profile" or split[0].lower().startswith("starter")):
+            pairs.append(split)
+        else:
+            prose.append(_BULLET.sub("", line).strip())
+    out |= _prose_facts(rubric, prose)
+    starters = [v for k, v in pairs if k.strip().lower().startswith("starter")]
+    pairs = [(k, v) for k, v in pairs if not k.strip().lower().startswith("starter")]
+    if starters and rubric == "sales_agent":
+        out["starter_prompts"] = _questions([*out.get("starter_prompts", []), *starters])
+    pairs += list(body.answers.items())
     for raw_key, raw_val in pairs:
         key, val = raw_key.strip().lower(), raw_val.strip()
         if not key or not val:
@@ -583,9 +702,66 @@ def _parse_facts(rubric: str, body: PlanIn) -> dict[str, Any]:
         out["technical_attributes"] = attrs
     if rubric == "categories" and "disclosures" in out:
         out["disclosures"] = [d.strip().upper() for d in str(out["disclosures"]).split(",") if d.strip()]
-    if rubric == "sales_agent" and "starter_prompts" in out:
-        out["starter_prompts"] = [x.strip() for x in str(out["starter_prompts"]).split("|") if x.strip()][:4]
+    if rubric == "sales_agent" and out.get("starter_prompts"):
+        out["starter_prompts"] = _questions(out["starter_prompts"])
     return out
+
+
+def _questions(value: Any) -> list[str]:
+    """Starter questions from a list or a string, one per line or ``|``; at most four."""
+    parts = value if isinstance(value, list) else [value]
+    return [q.strip() for part in parts for q in str(part).replace("\n", "|").split("|") if q.strip()][:4]
+
+
+def _gap_questions(rubric: str, gap: str, store_id: str, target_id: str, current: dict[str, Any],
+                   proposed: dict[str, Any]) -> list[dict[str, str]]:
+    """What the selected checklist item still needs, asked in the seller's terms."""
+    asks: list[dict[str, str]] = []
+    if rubric == "sales_agent" and not current.get("starter_prompts") and not proposed.get("starter_prompts"):
+        asks.append({"key": "starter_prompts", "question": "What do buyers usually ask before they order? "
+                     "Write up to four questions, separated by |."})
+    if rubric == "categories" and gap == "no_archetype" and not proposed.get("card_archetype"):
+        names = ", ".join(cct.ARCHETYPES)
+        asks.append({"key": "card_archetype", "question": f"Which product card fits this category? One of: {names}."})
+    if rubric == "categories" and gap == "no_buying_guide" and not current.get("ai_buying_guide") \
+            and not proposed.get("ai_buying_guide"):
+        asks.append({"key": "ai_buying_guide", "question": "In a sentence or two, how should a buyer choose "
+                     "between products in this category?"})
+    if rubric == "documents_settings":
+        for field, q in (("support_email", "Which email should buyers write to?"),
+                         ("legal_business_name", "What is the business's registered legal name?")):
+            if gap == f"no_{field}" and not current.get(field) and not proposed.get(field):
+                asks.append({"key": field, "question": q})
+    return asks
+
+
+def _already(parsed: dict[str, Any], current: dict[str, Any]) -> list[str]:
+    """Fields the seller's text names whose value is already saved, so nothing new was drafted."""
+    out = []
+    for k, v in parsed.items():
+        cur = current.get(k)
+        if k == "technical_attributes" and isinstance(v, dict) and isinstance(cur, dict):
+            if v and all(cur.get(a) == b for a, b in v.items()):
+                out.append(k)
+        elif v == cur or (isinstance(v, str) and isinstance(cur, str) and _same_text(k, v, cur)):
+            out.append(k)
+    return out
+
+
+_CASE_SENSITIVE = frozenset({"identifier_value", "slug", "sku", "gtin", "mpn"})
+
+
+def _same_text(field: str, a: str, b: str) -> bool:
+    """Field-specific equality: URLs compare scheme and host without case but path and query exactly,
+    identifiers exactly; other text ignores case."""
+    a, b = a.strip(), b.strip()
+    if re.match(r"https?://", a, re.I) or re.match(r"https?://", b, re.I):
+        pa, pb = urlsplit(a), urlsplit(b)
+        return ((pa.scheme.lower(), pa.netloc.lower(), pa.path, pa.query, pa.fragment)
+                == (pb.scheme.lower(), pb.netloc.lower(), pb.path, pb.query, pb.fragment))
+    if field in _CASE_SENSITIVE:
+        return a == b
+    return a.casefold() == b.casefold()
 
 
 def _template(rubric: str, store_id: str, current: dict[str, Any]) -> dict[str, Any]:
@@ -792,8 +968,11 @@ def plan(store_id: str, tenant_id: str, body: PlanIn) -> dict[str, Any]:
     proposed = _template(body.rubric, store_id, current) | proposed | parsed
     if body.rubric == "product_profile" and attrs:
         proposed["technical_attributes"] = (current.get("technical_attributes") or {}) | attrs
-    proposed = {k: v for k, v in proposed.items() if v != current.get(k)}
+    already = _already(parsed, current)
+    proposed = {k: v for k, v in proposed.items() if v != current.get(k) and k not in already}
     proposed, missing = _guard(body.rubric, proposed, current, body)
+    missing += [q for q in _gap_questions(body.rubric, body.gap_code, store_id, body.target_id, current, proposed)
+                if q["key"] not in {m["key"] for m in missing} and q["key"] not in body.answers]
     proposed = {k: v for k, v in proposed.items() if _screened(v)}  # drafted text passes the catalog screen
     store_text = json.dumps(sf.get_store(store_id, tenant_id), ensure_ascii=False, default=str)
     items = []
@@ -806,8 +985,16 @@ def plan(store_id: str, tenant_id: str, body: PlanIn) -> dict[str, Any]:
         {"ok": True, "errors": [], "warnings": []}
     dry.pop("prepared", None)
     dry.pop("evaluation", None)
+    if items:
+        nothing = ""
+    elif missing:
+        nothing = "needs_facts"
+    elif already:
+        nothing = "already_saved"
+    else:
+        nothing = "no_facts_found"
     return {"rubric": body.rubric, "target_id": body.target_id, "mode": mode, "fallback_reason": reason,
-            "items": items,
+            "items": items, "already_matching_fields": already, "nothing_reason": nothing,
             "missing_required_facts": missing, "dry_run_summary": dry, "expected_revision": revision}
 
 

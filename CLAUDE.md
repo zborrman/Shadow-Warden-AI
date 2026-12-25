@@ -196,6 +196,20 @@ draft. Order, payment, refund, dispute and stock state is shown read-only with a
 screen; the Assistant never changes it, and never the store currency or the payment
 configuration. No new provider, integration or frontend.
 
+**HA2 amendment to the Store Help Assistant exemption (owner, 2026-12-24).** Two table drafts and
+read-only guidance, in `warden/m2m_store/help_assistant_bulk.py` and `help_assistant_context.py`
+(routes on the same `/m2m-store` router, portal session only). A pasted table may create products
+and update products of the same store matched by SKU: an update writes only the fields its row
+names, one by one, never the whole record. The stock of an existing product changes only when the
+seller ticks that row's "Update stock", written as a delta inside `BEGIN IMMEDIATE` from the stock
+the draft saw (409 if it moved) and refused below zero or below the units held by open
+reservations. A new product needs a USD price. Shipping zones may be created, replaced (the old zone
+soft-deleted and the new one inserted in one transaction) or removed; every removal is its own row
+of the preview, and the resulting set is tried with `storefront.select_zone`, the rule checkout
+uses. A figure, code, currency or country in a row must appear in the seller's pasted text.
+Payments, refunds, disputes and 3PL shipments stay strictly read-only, and a quarantined connected
+site stays quarantined. Nothing else is exempted by it.
+
 **Sales Agent 2.0 exemption (owner, 2026-12-17).** Work on the existing public sales agent inside
 `warden/m2m_store/` (`sales_workbench.py`, `sales_telemetry.py`), the existing `/m2m-store` router
 and the Sales Agent screen; no new router prefix, frontend, provider or integration. Settings are
