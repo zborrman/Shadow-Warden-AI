@@ -36,6 +36,13 @@ Run `node scripts/wada.mjs` to check any of these.
 - **Many contain a colour that reads as a status colour.** 130 combinations on light and
   176 on dark have a colour within ΔE 10 of our good, warning or critical token. Next to
   status UI, those colours read as state.
+- **No combination works as marks in both themes.** None of the 348 has every colour at
+  3:1 on both the light and the dark surfaces, without a status look-alike. Excluding
+  colours near the brand too leaves 3 combinations on light and 6 on dark, and nearly all of
+  them carry a red that our audience reads as a verdict (DESIGN.md, Verdict Reservation
+  Rule). In practice, Wada colours on these surfaces are fills with ink labels,
+  illustration, or a per-theme pair. They are not a palette for markers that is shared
+  across both themes. A chart with one measure takes the brand hue, not Wada.
 - **The book's anchor colour is Black** (`#111314`, in 23 combinations), followed by Raw
   Sienna, Pale Lemon Yellow, Sulpher Yellow, Ivory Buff and Turquoise Green. The blues
   nearest our brand are Blue `#006eb8` (12 combinations), Deep Lyons Blue `#1c4286`
