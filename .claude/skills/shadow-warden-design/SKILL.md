@@ -10,7 +10,7 @@ file. The source of truth is in three places:
 
 | What | File |
 |---|---|
-| Shell tokens: surfaces, ink, accents, shadows. **Light is the default; `html.dark` is opt-in.** | `site/src/styles/global.css` and its byte copy, `portal/src/styles/tokens.css` (`test_portal_shell_parity.py` fails on drift) |
+| Shell tokens: surfaces, ink, accents, shadows. **Light is the default; `html.dark` is opt-in.** | `site/src/styles/global.css`, mirrored in `portal/src/styles/tokens.css`. Not a byte copy: `test_portal_shell_parity.py` compares the custom-property declarations of `:root` and `html.dark` (not `--color-*`) and fails on drift |
 | Radii, spacing, fonts, type scale | `site/src/styles/tokens.css` |
 | Sidebar and top bar shell | `site/src/styles/shell.css` = `portal/src/styles/shell.css` (byte copy) |
 | Portal light map for components written dark-first | `portal/src/app/globals.css` (`[data-theme="light"] …`) |
@@ -67,10 +67,13 @@ micro 10px; h1 24px, h2 20px, h3 16px; display `clamp(2rem,4.5vw,3.5rem)`.
 - **Status colours mean status.** Green, amber and red are for good, warning and critical
   only, always with an icon and a label. Do not colour series 4 or a category red.
 - **Primary action:** solid `#2563eb` with `text-[#fff]` (5.2:1), hover `#1d4ed8`, and
-  `active:scale-[0.97]` as the press. No gradient buttons, no glow shadows, no hover zoom.
-- **Motion:** animate named properties (`transform`, `opacity`, `background-color`,
-  `border-color`), never `all`. Easing: `cubic-bezier(0.23,1,0.32,1)`. Respect
-  `prefers-reduced-motion`.
+  `active:scale-[0.97]` as the press, in both themes (`components/ui/Button.tsx`). It is
+  fixed on purpose and not `--acc-blue`: in the dark theme `--acc-blue` is a light blue
+  (`#80b4fd`) that white text cannot sit on. No gradient buttons, no glow shadows, no hover zoom.
+- **Motion:** animate `transform` and `opacity` by default; they stay off the layout and
+  paint path. A colour transition (`background-color`, `border-color`) is allowed for a
+  hover or state change when it is short; any other property needs a stated reason. Never
+  `all`. Easing: `cubic-bezier(0.23,1,0.32,1)`. Respect `prefers-reduced-motion`.
 - **Check both themes.** Every UI change is looked at in light and in dark, and checked
   for contrast in each.
 - **One portal shell.** Every signed-in screen sits in `components/layout/AppShell.tsx`
