@@ -264,6 +264,28 @@ def put_settings(store_id: str, tenant_id: str, body: eng.UnifiedStoreSettingsUp
     return get_settings(store_id, tenant_id)
 
 
+CONTACT_FIELDS = ("legal_business_name", "support_email", "eu_responsible_person",
+                  "custom_return_policy_url", "custom_shipping_policy_url")
+
+
+def write_contact_fields(con: Any, store_id: str, tenant_id: str, fields: dict[str, str]) -> None:
+    """Write some of :data:`CONTACT_FIELDS` on the caller's connection, leaving every other setting as it is.
+
+    The values are already checked (``engine.clean_text``, the email pattern, ``clean_https_url``).
+    """
+    names = [n for n in CONTACT_FIELDS if n in fields]
+    if not names:
+        return
+    cols = ", ".join(names)
+    marks = ", ".join("?" for _ in names)
+    sets = ", ".join(f"{n}=excluded.{n}" for n in names)  # names come from CONTACT_FIELDS
+    con.execute(
+        f"INSERT INTO m2m_store_settings(store_id, tenant_id, {cols}, updated_at) VALUES (?,?,{marks},?)"
+        f" ON CONFLICT(store_id) DO UPDATE SET {sets}, updated_at=excluded.updated_at"
+        " WHERE m2m_store_settings.tenant_id=excluded.tenant_id",
+        (store_id, tenant_id, *(fields[n] or "" for n in names), _now()))
+
+
 def store_contact(store_id: str, tenant_id: str) -> tuple[str, str]:
     """(merchant name, support email) for the template form, from what the seller already saved."""
     store = sf.get_store(store_id, tenant_id)

@@ -177,6 +177,20 @@ scopes and a Cmd+K panel are **not** covered. No new router prefix, frontend, pr
 Built: stage 1 (#933); stage 2 is `POST /portal/executive/pulse/explain` (`executive_explain.py`, an
 allowlist of fields, a reply with a figure that is not in them is discarded, card on Ask the Assistant). Stage 1 also has a setup checklist (`launch_readiness.py`): a store with fewer than 5 paid or seller-confirmed orders in 30 days sees what it has not set up, from its own rows; it never says a store is ready or compliant.
 
+**Store Help Assistant exemption (owner, 2026-12-24, PR-HA1).** One seller-facing screen, "Help
+Assistant", in the existing portal store editor, and `warden/m2m_store/help_assistant.py` +
+`api_help_assistant.py` (a sub-router included into the existing `/m2m-store` router: no new
+prefix). It audits the store's own rows (no model), drafts changes to four kinds of record
+(category content, a product's agentic profile, the Sales Agent display texts, the store's
+contact and policy-link settings) and applies only what the seller ticks and clicks. The model
+is Haiku through the `assist.py` client, budget and cost tracker, with `tools=[]`; without a key
+the draft is a deterministic template, never a 500. A hard fact (identifier, brand, ingredient,
+volume, return days, email, legal name) the seller's own text does not back is dropped and asked
+for. Stored: hourly counts and an idempotency hash of each apply - never a prompt, pasted text or
+draft. Order, payment, refund, dispute and stock state is shown read-only with a link to its own
+screen; the Assistant never changes it, and never the store currency or the payment
+configuration. No new provider, integration or frontend.
+
 **Sales Agent 2.0 exemption (owner, 2026-12-17).** Work on the existing public sales agent inside
 `warden/m2m_store/` (`sales_workbench.py`, `sales_telemetry.py`), the existing `/m2m-store` router
 and the Sales Agent screen; no new router prefix, frontend, provider or integration. Settings are

@@ -860,6 +860,11 @@
     "PUT /m2m-store/stores/{store_id}/sales-agent/config",
     "PUT /m2m-store/stores/{store_id}/settings"
   ],
+  "warden.m2m_store.api_help_assistant": [
+    "GET /m2m-store/stores/{store_id}/help-assistant/audit",
+    "POST /m2m-store/stores/{store_id}/help-assistant/apply",
+    "POST /m2m-store/stores/{store_id}/help-assistant/plan"
+  ],
   "warden.main": [
     "GET /.well-known/acp.json",
     "GET /ext/health",

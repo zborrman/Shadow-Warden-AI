@@ -190,7 +190,7 @@ def evaluate(product_name: str, product_description: str, profile: ProfileIn,
             "breakdown": breakdown, "missing_requirements": missing, "flags": flags}
 
 
-def _check(profile: ProfileIn) -> None:
+def check(profile: ProfileIn) -> None:
     for text in profile.texts():
         try:
             validate_content_string(text or "", "text")
@@ -226,18 +226,24 @@ def _photos(product_id: str) -> int:
 
 def put_profile(product_id: str, tenant_id: str, profile: ProfileIn) -> dict[str, Any]:
     product = sf._owned_product(product_id, tenant_id)
-    _check(profile)
+    check(profile)
     result = evaluate(product.name, product.description,
                       with_store_return_policy(profile, product.store_id), _photos(product_id))
     with _db_lock, _conn() as con:
-        con.execute(
-            "INSERT INTO m2m_product_agentic(product_id, tenant_id, store_id, data_json, score, tier,"
-            " updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(product_id) DO UPDATE SET"
-            " data_json=excluded.data_json, score=excluded.score, tier=excluded.tier,"
-            " updated_at=excluded.updated_at",
-            (product_id, tenant_id, product.store_id, profile.model_dump_json(),
-             result["readiness_score"], result["tier"], _now()))
+        write_profile(con, product_id, tenant_id, product.store_id, profile, result)
     return result
+
+
+def write_profile(con: Any, product_id: str, tenant_id: str, store_id: str, profile: ProfileIn,
+                  result: dict[str, Any]) -> None:
+    """Store a checked profile and its evaluation on the caller's connection."""
+    con.execute(
+        "INSERT INTO m2m_product_agentic(product_id, tenant_id, store_id, data_json, score, tier,"
+        " updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(product_id) DO UPDATE SET"
+        " data_json=excluded.data_json, score=excluded.score, tier=excluded.tier,"
+        " updated_at=excluded.updated_at",
+        (product_id, tenant_id, store_id, profile.model_dump_json(),
+         result["readiness_score"], result["tier"], _now()))
 
 
 def get_profile(product_id: str, tenant_id: str) -> dict[str, Any]:

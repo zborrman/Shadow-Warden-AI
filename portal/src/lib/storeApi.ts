@@ -444,6 +444,48 @@ export type BrandCase = {
   created_at: string; updated_at: string
 }
 
+// Store Help Assistant (PR-HA1). The audit is read from the store's own rows; a plan is a
+// draft that is never saved; apply writes only the fields the seller ticked.
+export type HelpRubric = 'categories' | 'products' | 'connected_sites' | 'ai_feeds' | 'sales_agent'
+  | 'payments_checkout' | 'shipping_3pl' | 'documents_settings'
+export type HelpDraftRubric = 'categories' | 'product_profile' | 'sales_agent' | 'documents_settings'
+export interface HelpGap {
+  kind: 'CONFIG_GAP' | 'OPERATIONAL_REVIEW'
+  rubric: HelpRubric
+  code: string
+  message: string
+  target_id: string
+  draft_rubric: HelpDraftRubric | ''
+  link: string
+  count: number
+}
+export interface HelpAudit {
+  store_id: string
+  checkout_mode: string
+  rubrics: { rubric: HelpRubric; completion_pct: number; config_gaps: number; operational_reviews: number }[]
+  gaps: HelpGap[]
+  gaps_total: number
+  actionable_gaps: number
+}
+export type HelpProvenance = 'MERCHANT_PROVIDED' | 'STORE_DERIVED' | 'TEMPLATE_STRUCTURE'
+export interface HelpPlanItem { field: string; current: unknown; proposed: unknown; provenance: HelpProvenance; selected_default: boolean }
+export interface HelpPlan {
+  rubric: HelpDraftRubric
+  target_id: string
+  mode: 'LLM' | 'DETERMINISTIC_FALLBACK'
+  fallback_reason: string
+  items: HelpPlanItem[]
+  missing_required_facts: { key: string; question: string }[]
+  dry_run_summary: { ok: boolean; errors: string[]; warnings: string[]; score_before?: number; score_after?: number; tier_after?: string }
+  expected_revision: string
+}
+export interface HelpPlanIn { rubric: HelpDraftRubric; target_id: string; merchant_input: string; answers: Record<string, string> }
+export interface HelpApplyIn {
+  rubric: HelpDraftRubric; target_id: string; idempotency_key: string; expected_revision: string
+  changes: Record<string, unknown>
+}
+export interface HelpApplyResult { replayed: boolean; applied_fields?: string[]; warnings?: string[]; score_after?: number }
+
 export const storeApi = {
   listStores:   () => get<Store[]>('/stores'),
   createStore:  (body: Pick<Store, 'slug' | 'name' | 'description' | 'default_currency' | 'currencies' | 'locales'>) =>
@@ -538,6 +580,10 @@ export const storeApi = {
   agentSalesSummary: (storeId: string) => get<AgentSalesSummary>(`/stores/${storeId}/agent-sales/summary`),
   agentWorkbench: (storeId: string, window: AgentWindow) =>
     get<AgentSalesSummary & { workbench: AgentWorkbench }>(`/stores/${storeId}/agent-sales/summary?window=${window}`),
+  helpAudit: (storeId: string) => get<HelpAudit>(`/stores/${storeId}/help-assistant/audit`),
+  helpPlan: (storeId: string, body: HelpPlanIn) => send<HelpPlan>('post', `/stores/${storeId}/help-assistant/plan`, body),
+  helpApply: (storeId: string, body: HelpApplyIn) =>
+    send<HelpApplyResult>('post', `/stores/${storeId}/help-assistant/apply`, body),
   salesAgentConfig: (storeId: string) => get<SalesAgentConfig>(`/stores/${storeId}/sales-agent/config`),
   saveSalesAgentConfig: (storeId: string, body: SalesAgentConfig) =>
     send<SalesAgentConfig>('put', `/stores/${storeId}/sales-agent/config`, body),

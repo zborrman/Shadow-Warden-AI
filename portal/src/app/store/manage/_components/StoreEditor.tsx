@@ -1,8 +1,9 @@
 'use client'
 import { useUi } from '@/lib/ui-i18n'
-import { useCallback, useState } from 'react'
-import { Activity, CreditCard, ArrowLeft, Bot, FileText, FolderTree, Globe, Inbox, Package, Radio, Settings2, TrendingUp, Truck, Users } from 'lucide-react'
-import type { Store } from '@/lib/storeApi'
+import { useCallback, useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Activity, CreditCard, ArrowLeft, Bot, LifeBuoy, FileText, FolderTree, Globe, Inbox, Package, Radio, Settings2, TrendingUp, Truck, Users } from 'lucide-react'
+import { storeApi, type Store } from '@/lib/storeApi'
 import { SectionNav } from '@/components/ui/settings'
 import { ProductsTab } from './ProductsTab'
 import { CategoriesTab } from './CategoriesTab'
@@ -16,11 +17,14 @@ import { SalesAgentTab } from './SalesAgentTab'
 import { LiveTab } from './LiveTab'
 import { ConnectedSitesTab } from './ConnectedSitesTab'
 import { PaymentsTab } from './PaymentsTab'
+import { HelpAssistantTab } from './HelpAssistantTab'
 import { ShopProductivityView } from '@/components/productivity/ShopProductivityView'
 
-export type TabId = 'productivity' | 'products' | 'sites' | 'feeds' | 'agent' | 'live' | 'categories' | 'orders' | 'customers' | 'payments' | 'shipping' | 'documents' | 'settings'
+export type TabId = 'help' | 'productivity' | 'products' | 'sites' | 'feeds' | 'agent' | 'live' | 'categories' | 'orders' | 'customers' | 'payments' | 'shipping' | 'documents' | 'settings'
 
-const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.ElementType }[] }[] = [
+type NavGroup = { group: string; items: { id: TabId; label: string; icon: React.ElementType; badge?: number }[] }
+
+const GROUPS: NavGroup[] = [
   { group: 'Catalog', items: [
     { id: 'products',   label: 'Products',   icon: Package },
     { id: 'categories', label: 'Categories', icon: FolderTree },
@@ -36,6 +40,7 @@ const GROUPS: { group: string; items: { id: TabId; label: string; icon: React.El
     { id: 'payments', label: 'Payments & Checkout', icon: CreditCard },
   ] },
   { group: 'Store', items: [
+    { id: 'help', label: 'Help Assistant', icon: LifeBuoy },
     { id: 'shipping', label: 'Shipping & 3PL', icon: Truck },
     { id: 'documents', label: 'Documents', icon: FileText },
     { id: 'settings', label: 'Settings', icon: Settings2 },
@@ -51,6 +56,11 @@ export function StoreEditor({ store, onBack, initialTab = 'products', initialPro
   const clearOpen = useCallback(() => { setOpenProduct(''); setOpenProfile('') }, [])
   const { t } = useUi()
   const title = GROUPS.flatMap(g => g.items).find(i => i.id === tab)?.label
+  // The Help Assistant badge counts the gaps it can draft a fix for (read from the store's own rows).
+  const audit = useQuery({ queryKey: ['help-audit', store.id], queryFn: () => storeApi.helpAudit(store.id),
+                           staleTime: 60_000, retry: false })
+  const groups = useMemo<NavGroup[]>(() => GROUPS.map(g => ({ ...g, items: g.items.map(i =>
+    i.id === 'help' ? { ...i, badge: audit.data?.actionable_gaps ?? 0 } : i) })), [audit.data])
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6">
@@ -70,7 +80,7 @@ export function StoreEditor({ store, onBack, initialTab = 'products', initialPro
       </div>
 
       <div className="flex flex-col gap-6 md:flex-row">
-        <SectionNav label="Store sections" groups={GROUPS} current={tab} onSelect={setTab} />
+        <SectionNav label="Store sections" groups={groups} current={tab} onSelect={setTab} />
         <div className="min-w-0 flex-1 space-y-4">
           <h2 className="text-lg font-semibold text-slate-100">{title && t(title)}</h2>
           {tab === 'products'   && <ProductsTab store={store} openProductId={openProduct} openProfileId={openProfile} onOpened={clearOpen} />}
@@ -86,6 +96,7 @@ export function StoreEditor({ store, onBack, initialTab = 'products', initialPro
           {tab === 'shipping'   && <ShippingTab store={store} />}
           {tab === 'documents'  && <DocumentsTab store={store} />}
           {tab === 'settings'   && <SettingsTab store={store} onDeleted={onBack} />}
+          {tab === 'help'       && <HelpAssistantTab store={store} onOpenTab={setTab} />}
         </div>
       </div>
     </div>

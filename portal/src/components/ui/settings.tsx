@@ -77,7 +77,7 @@ export function CopyField({ value, label }: { value: string; label: string }) {
 /** Left-hand section list, grouped under uppercase headings (stacks on top on small screens). */
 export function SectionNav<T extends string>({ label, groups, current, onSelect }: {
   label: string
-  groups: { group: string; items: { id: T; label: string; icon: React.ElementType }[] }[]
+  groups: { group: string; items: { id: T; label: string; icon: React.ElementType; badge?: number }[] }[]
   current: T
   onSelect: (id: T) => void
 }) {
@@ -89,13 +89,18 @@ export function SectionNav<T extends string>({ label, groups, current, onSelect 
           <div key={g.group} className="md:mb-4">
             <p className="mb-1 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{t(g.group)}</p>
             <ul className="flex gap-0.5 md:block md:space-y-0.5">
-              {g.items.map(({ id, label: text, icon: Icon }) => (
+              {g.items.map(({ id, label: text, icon: Icon, badge }) => (
                 <li key={id}>
                   <button type="button" onClick={() => onSelect(id)} aria-current={current === id ? 'page' : undefined}
                           className={clsx('flex w-full items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-sm transition-colors',
                             current === id ? 'bg-brand-400/10 font-medium text-slate-100'
                                            : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200')}>
                     <Icon className="h-4 w-4" aria-hidden /> {t(text)}
+                    {badge ? (
+                      <span className="ml-auto rounded-full bg-brand-400/15 px-1.5 text-[11px] font-medium tabular-nums text-brand-300">
+                        {badge}<span className="sr-only"> to fill in</span>
+                      </span>
+                    ) : null}
                   </button>
                 </li>
               ))}

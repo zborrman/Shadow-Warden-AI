@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import importlib
 import logging
 import time
 from collections.abc import Iterator
@@ -2379,3 +2380,12 @@ async def fulfillment_webhook(request: Request, slug: str, warehouse_id: str):
         chunks.append(chunk)
     await asyncio.to_thread(_checkout_limit, {"slug": "_all"}, "3pl_webhook", get_client_ip(request), 600)
     return await _3pl(fulfillment_3pl.handle_webhook, slug, warehouse_id, b"".join(chunks), request.headers)
+
+
+def _register_route_modules() -> None:
+    """Route modules that register on ``router`` with this module's owner dependency, so they are
+    imported after both exist (an import at the top would be circular)."""
+    importlib.import_module("warden.m2m_store.api_help_assistant")  # registers its routes
+
+
+_register_route_modules()
