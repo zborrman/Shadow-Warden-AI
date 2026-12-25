@@ -141,7 +141,8 @@ export function buildPalettes(colours = loadColours()) {
     });
     return {
       id, size: members.length, members,
-      cvdMinDeltaE: +cvdMin.toFixed(1), normalMinDeltaE: +normalMin.toFixed(1),
+      // Exact values: thresholds compare these; only output rounds them.
+      cvdMinDeltaE: cvdMin, normalMinDeltaE: normalMin,
       light: per('light'), dark: per('dark'),
     };
   });
@@ -160,10 +161,10 @@ function args(argv) {
   return out;
 }
 
-function loadPalettes() {
-  const p = path.join(dataDir, 'palettes.json');
-  return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : buildPalettes();
-}
+// show and search always recompute from the current THEMES, so a cache written
+// before a token change can never report stale verdicts (about 0.5 s).
+const loadPalettes = () => buildPalettes();
+const dE1 = (v) => v.toFixed(2);
 
 function line(p, th) {
   const t = p[th];
@@ -173,7 +174,7 @@ function line(p, th) {
     t.brandOrNeutral ? 'brand/neutral' : '',
     t.statusLookalikes.length ? `status-like: ${t.statusLookalikes.join(', ')}` : '',
   ].filter(Boolean).join(' · ');
-  return `#${String(p.id).padStart(3, '0')}  ${p.members.map((m) => `${m.hex} ${m.name}`).join('  |  ')}\n      cvd dE ${p.cvdMinDeltaE}  normal dE ${p.normalMinDeltaE}  ${flags}`;
+  return `#${String(p.id).padStart(3, '0')}  ${p.members.map((m) => `${m.hex} ${m.name}`).join('  |  ')}\n      cvd dE ${dE1(p.cvdMinDeltaE)}  normal dE ${dE1(p.normalMinDeltaE)}  ${flags}`;
 }
 
 function show(p, th) {
@@ -186,8 +187,8 @@ function show(p, th) {
       + (v.nearBrand ? '  near-brand' : '') + (v.looksLikeStatus.length ? `  LOOKS LIKE ${v.looksLikeStatus.join('/')}` : ''));
   }
   const t = p[th];
-  console.log(`  adjacent CVD dE (worst of protan/deutan/tritan): ${p.cvdMinDeltaE} ${p.cvdMinDeltaE >= 8 ? 'pass' : p.cvdMinDeltaE >= 6 ? 'needs secondary encoding' : 'FAIL'}`);
-  console.log(`  normal-vision dE: ${p.normalMinDeltaE} ${p.normalMinDeltaE >= 15 ? 'pass' : 'FAIL'}`);
+  console.log(`  adjacent CVD dE (worst of protan/deutan/tritan): ${dE1(p.cvdMinDeltaE)} ${p.cvdMinDeltaE >= 8 ? 'pass' : p.cvdMinDeltaE >= 6 ? 'needs secondary encoding' : 'FAIL'}`);
+  console.log(`  normal-vision dE: ${dE1(p.normalMinDeltaE)} ${p.normalMinDeltaE >= 15 ? 'pass' : 'FAIL'}`);
   if (t.statusLookalikes.length) console.log(`  reserved: ${t.statusLookalikes.join(', ')} read as a status colour; do not use them next to status UI`);
   console.log('\n  /* CSS: scope to the element that uses it, never :root */');
   p.members.forEach((m, i) => {

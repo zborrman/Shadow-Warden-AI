@@ -132,7 +132,9 @@ the book in about half a second.
 
 When the tokens change, update `THEMES` at the top of the script.
 `node $S build` writes a git-ignored cache, `data/palettes.json`, which other scripts
-can read. The CLI does not need it.
+can read. `show` and `search` never read it: they recompute from the current `THEMES`
+on every run, so a token change shows up at once. Thresholds compare the exact ΔE;
+output shows two decimals.
 
 ## Source and licence
 
