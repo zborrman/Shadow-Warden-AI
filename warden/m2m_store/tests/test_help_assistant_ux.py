@@ -114,3 +114,43 @@ def test_starter_suggestions_come_only_from_ready_products(store_client):
     suggestions = ha.starter_suggestions(sid, "tenant-a")
     assert suggestions and all("Garage Floor Paint" in q for q in suggestions)
     assert ha._ungrounded_prompts(sid, "tenant-a", suggestions) == []
+
+
+# ── Review fixes (PR #980) ────────────────────────────────────────────────────
+
+def test_the_badge_counts_the_rows_listed_when_the_list_is_capped(store_client, monkeypatch):
+    sid = _store(store_client)
+    monkeypatch.setattr(ha, "MAX_GAPS", 1)
+    audit = _audit(store_client, sid)
+    assert audit["gaps_total"] > 1
+    assert audit["actionable_gaps"] == len(audit["gaps"]) == 1
+
+
+def test_pipe_separated_starters_split_on_the_labelled_line():
+    facts = ha._parse_facts("sales_agent", ha.PlanIn(
+        rubric="sales_agent", merchant_input="Starter prompts: What is available? | Do you ship abroad?"))
+    assert facts["starter_prompts"] == ["What is available?", "Do you ship abroad?"]
+
+
+def test_url_paths_and_identifiers_keep_their_case():
+    field = "custom_return_policy_url"
+    assert ha._already({field: "https://shop.example/returns"}, {field: "https://shop.example/Returns"}) == []
+    assert ha._already({field: "https://SHOP.example/Returns"}, {field: "https://shop.example/Returns"}) == [field]
+    assert ha._already({"identifier_value": "abc-1"}, {"identifier_value": "ABC-1"}) == []
+    assert ha._already({"welcome_message": "Hello"}, {"welcome_message": "hello"}) == ["welcome_message"]
+
+
+def test_feed_reason_groups_count_every_excluded_product(monkeypatch):
+    from warden.m2m_store import ai_feed_diagnostics as afd
+    from warden.m2m_store import help_assistant_context as hac
+    first = [{"product_id": f"p{i}", "missing_reasons": ["Add a photo"]} for i in range(50)]
+    later = [{"product_id": "p50", "missing_reasons": ["Set a price"]}]
+    monkeypatch.setattr(afd, "diagnostics", lambda *a, **k: {
+        "excluded": {"total": 51, "pages": 2, "items": first}, "public_live": False, "note": "",
+        "checks": {"openai_acp": [], "google_ucp": [], "summary": {}}})
+    monkeypatch.setattr(afd, "_probe", lambda store, tenant: store)
+    monkeypatch.setattr(afd, "excluded_skus", lambda probe, page, size: {"items": later if page == 2 else []})
+    out = hac._feeds({"id": "s", "active": True}, "t")
+    groups = {g["reason"]: g for g in out["excluded_groups"]}
+    assert groups["Add a photo"]["count"] == 50 and len(groups["Add a photo"]["product_ids"]) == 10
+    assert groups["Set a price"]["count"] == 1 and out["excluded_total"] == 51

@@ -29,6 +29,7 @@ import re
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -380,8 +381,11 @@ def audit(store_id: str, tenant_id: str) -> dict[str, Any]:
                       "config_gaps": sum(g["kind"] == "CONFIG_GAP" for g in mine),
                       "operational_reviews": sum(g["count"] for g in mine if g["kind"] == "OPERATIONAL_REVIEW")})
     # The sidebar badge counts exactly the rows the screen lists: every item to fill in and every review.
-    return {"store_id": sid, "checkout_mode": mode, "rubrics": cards, "gaps": gaps[:MAX_GAPS],
-            "gaps_total": len(gaps), "actionable_gaps": len(gaps)}
+    # The badge counts the rows the screen lists; gaps_total says how many there are in all
+    # ("Showing 60 of N").
+    shown = gaps[:MAX_GAPS]
+    return {"store_id": sid, "checkout_mode": mode, "rubrics": cards, "gaps": shown,
+            "gaps_total": len(gaps), "actionable_gaps": len(shown)}
 
 
 def starter_suggestions(store_id: str, tenant_id: str, limit: int = 4) -> list[str]:
@@ -678,7 +682,7 @@ def _parse_facts(rubric: str, body: PlanIn) -> dict[str, Any]:
     starters = [v for k, v in pairs if k.strip().lower().startswith("starter")]
     pairs = [(k, v) for k, v in pairs if not k.strip().lower().startswith("starter")]
     if starters and rubric == "sales_agent":
-        out["starter_prompts"] = [*out.get("starter_prompts", []), *starters][:4]
+        out["starter_prompts"] = _questions([*out.get("starter_prompts", []), *starters])
     pairs += list(body.answers.items())
     for raw_key, raw_val in pairs:
         key, val = raw_key.strip().lower(), raw_val.strip()
@@ -698,10 +702,15 @@ def _parse_facts(rubric: str, body: PlanIn) -> dict[str, Any]:
         out["technical_attributes"] = attrs
     if rubric == "categories" and "disclosures" in out:
         out["disclosures"] = [d.strip().upper() for d in str(out["disclosures"]).split(",") if d.strip()]
-    if rubric == "sales_agent" and isinstance(out.get("starter_prompts"), str):
-        out["starter_prompts"] = [x.strip() for x in out["starter_prompts"].replace("\n", "|").split("|")
-                                  if x.strip()][:4]
+    if rubric == "sales_agent" and out.get("starter_prompts"):
+        out["starter_prompts"] = _questions(out["starter_prompts"])
     return out
+
+
+def _questions(value: Any) -> list[str]:
+    """Starter questions from a list or a string, one per line or ``|``; at most four."""
+    parts = value if isinstance(value, list) else [value]
+    return [q.strip() for part in parts for q in str(part).replace("\n", "|").split("|") if q.strip()][:4]
 
 
 def _gap_questions(rubric: str, gap: str, store_id: str, target_id: str, current: dict[str, Any],
@@ -734,9 +743,25 @@ def _already(parsed: dict[str, Any], current: dict[str, Any]) -> list[str]:
         if k == "technical_attributes" and isinstance(v, dict) and isinstance(cur, dict):
             if v and all(cur.get(a) == b for a, b in v.items()):
                 out.append(k)
-        elif v == cur or (isinstance(v, str) and isinstance(cur, str) and v.strip().casefold() == cur.strip().casefold()):
+        elif v == cur or (isinstance(v, str) and isinstance(cur, str) and _same_text(k, v, cur)):
             out.append(k)
     return out
+
+
+_CASE_SENSITIVE = frozenset({"identifier_value", "slug", "sku", "gtin", "mpn"})
+
+
+def _same_text(field: str, a: str, b: str) -> bool:
+    """Field-specific equality: URLs compare scheme and host without case but path and query exactly,
+    identifiers exactly; other text ignores case."""
+    a, b = a.strip(), b.strip()
+    if re.match(r"https?://", a, re.I) or re.match(r"https?://", b, re.I):
+        pa, pb = urlsplit(a), urlsplit(b)
+        return ((pa.scheme.lower(), pa.netloc.lower(), pa.path, pa.query, pa.fragment)
+                == (pb.scheme.lower(), pb.netloc.lower(), pb.path, pb.query, pb.fragment))
+    if field in _CASE_SENSITIVE:
+        return a == b
+    return a.casefold() == b.casefold()
 
 
 def _template(rubric: str, store_id: str, current: dict[str, Any]) -> dict[str, Any]:

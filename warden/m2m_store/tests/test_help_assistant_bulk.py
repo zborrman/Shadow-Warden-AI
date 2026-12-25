@@ -1,6 +1,7 @@
 """Store Help Assistant step 2a (PR-HA2a): table rubrics, W1 stock guards and read-only guidance."""
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import uuid
@@ -338,3 +339,108 @@ def test_a_table_key_reused_for_other_rows_is_a_409(store_client, monkeypatch):
     with _db_lock, _conn() as con:
         assert con.execute("SELECT COUNT(*) FROM m2m_products WHERE json_extract(data_json,'$.sku')='K-2'"
                            ).fetchone()[0] == 0
+
+
+# ── Review fixes (PR #980) ────────────────────────────────────────────────────
+
+def _race_before_tx(monkeypatch, write):
+    """Another worker commits ``write`` after the dry run and before the apply's BEGIN IMMEDIATE."""
+    real = hab.immediate_tx
+
+    @contextlib.contextmanager
+    def raced():
+        other = open_persistent_db("m2m_store", _get_db_path())  # a second worker, WAL
+        try:
+            other.commit()
+            other.execute("BEGIN IMMEDIATE")
+            write(other)
+            other.commit()
+        finally:
+            other.close()
+        with real() as con:
+            yield con
+    monkeypatch.setattr(hab, "immediate_tx", raced)
+
+
+def test_a_sku_taken_by_another_worker_after_the_check_is_a_409(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    rival = _product(store_client, sid, stock=1, profile=False)
+    row = _plan(store_client, sid, "products_bulk_table", "sku,title,price\nD-1,Primer,9.00\n")["rows"][0]
+    assert row["action"] == "CREATE" and row["ok"], row
+    _race_before_tx(monkeypatch, lambda con: con.execute(
+        "UPDATE m2m_products SET data_json=json_set(data_json,'$.sku','D-1') WHERE id=?", (rival,)))
+    r = _apply_products(store_client, sid, [_row_in(row)])
+    assert r.status_code == 409, r.text
+    with _db_lock, _conn() as con:
+        assert con.execute("SELECT COUNT(*) FROM m2m_products WHERE json_extract(data_json,'$.sku')='D-1'"
+                           ).fetchone()[0] == 1
+
+
+def test_a_gtin_taken_by_another_worker_after_the_check_is_a_409(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    rival = _product(store_client, sid, stock=1, profile=False)
+    row = _plan(store_client, sid, "products_bulk_table",
+                "sku,title,price,gtin\nG-1,Primer,9.00,4006381333931\n")["rows"][0]
+    assert row["ok"], row
+    _race_before_tx(monkeypatch, lambda con: con.execute(
+        "UPDATE m2m_products SET data_json=json_set(data_json,'$.gtin','4006381333931') WHERE id=?", (rival,)))
+    assert _apply_products(store_client, sid, [_row_in(row)]).status_code == 409
+    with _db_lock, _conn() as con:
+        assert con.execute("SELECT COUNT(*) FROM m2m_products WHERE json_extract(data_json,'$.sku')='G-1'"
+                           ).fetchone()[0] == 0
+
+
+def test_a_negative_number_cell_is_refused_not_turned_positive(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    row = _plan(store_client, sid, "products_bulk_table", "sku,title,price,stock\nN-9,Paint,-4.00,-5\n")["rows"][0]
+    assert not row["ok"]
+    assert "Stock cannot be negative." in row["errors"] and any("negative" in e for e in row["errors"] if "Price" in e)
+    assert row["stock_qty"] is None and "stock" not in row["prepared"]
+    zone = _plan(store_client, sid, "shipping_zones_table", "name,countries,currency,rate\nHome,US,USD,-3\n")["rows"][0]
+    assert not zone["ok"] and zone["prepared"] is None
+
+
+def test_shipping_zone_apply_requires_the_revision(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    out = _plan(store_client, sid, "shipping_zones_table", "name,countries,currency,rate\nHome,US,USD,5.00\n")
+    assert out["expected_revision"] == hab.zone_set_revision([])  # an empty set has a fixed hash too
+    rows = [{k: v for k, v in r.items() if k in hab.ZoneRowIn.model_fields} for r in out["rows"]]
+    missing = store_client.post(_url(sid, "tables/apply"), headers=HA, json={
+        "rubric": "shipping_zones_table", "idempotency_key": _key(), "zone_rows": rows})
+    assert missing.status_code == 422
+    ok = store_client.post(_url(sid, "tables/apply"), headers=HA, json={
+        "rubric": "shipping_zones_table", "idempotency_key": _key(), "expected_revision": out["expected_revision"],
+        "zone_rows": rows})
+    assert ok.status_code == 200, ok.text
+
+
+def test_a_rest_of_world_zone_must_be_in_the_sellers_text(store_client, monkeypatch):
+    sid = _store(store_client)
+    monkeypatch.setattr(hab, "_llm_rows", lambda *a, **k: [
+        {"name": "World", "countries": "*", "currency": "USD", "rate": "15"}])
+    invented = _plan(store_client, sid, "shipping_zones_table", "germany costs 15 dollars")["rows"][0]
+    assert invented["countries"] == [] and any("countries" in m for m in invented["missing_facts"])
+    said = _plan(store_client, sid, "shipping_zones_table", "the rest of the world pays 15 USD")["rows"][0]
+    assert said["countries"] == ["*"] and said["ok"], said
+
+
+def test_a_bracket_in_a_country_cell_is_a_row_error_not_a_crash(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    row = _plan(store_client, sid, "shipping_zones_table", "name;countries;currency;rate\nOdd;(DE;USD;5\n")["rows"][0]
+    assert not row["ok"] and row["errors"], row  # escaped, then refused by the zone model
+
+
+def test_the_preview_shows_the_current_category_and_the_dry_run_says_if_checkout_pays(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    pid = _product(store_client, sid, stock=1, profile=False)
+    _with_sku(pid, "C-1")
+    row = _plan(store_client, sid, "products_bulk_table", "sku,title\nC-1,Renamed\n")["rows"][0]
+    assert row["current"]["category_slug"] == ""
+    sim = _plan(store_client, sid, "shipping_zones_table", "name,countries,currency,rate\nHome,US,USD,5\n")["simulation"]
+    assert sim["paying_checkout"] is False

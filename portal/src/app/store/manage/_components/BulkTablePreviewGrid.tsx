@@ -7,13 +7,14 @@
 // difference from the stock the draft saw: a sale or a hold since then makes the apply stop (409).
 // Removed shipping zones are their own rows, so you see every zone that would go. The draft in
 // progress stays in this browser tab (sessionStorage), never on the server.
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { AlertTriangle, Check, Loader2, Table2 } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { fromMinor } from '@/lib/money'
 import { readStored, removeStored, writeStored } from '@/lib/sessionDraft'
+import { simulateZones, zonesAfter } from '@/lib/zoneSimulation'
 import {
   errorMessage, storeApi, type HelpProductRow, type HelpTablePlan, type HelpTableRubric, type HelpZoneRow,
   type Store,
@@ -42,6 +43,9 @@ interface TableDraft {
   rubric: HelpTableRubric
   /** The product a checklist item named: a one-row paste updates it even when it has no SKU. */
   target?: string
+  /** Its name and value chips, kept with the draft so a reload still shows which product it is for. */
+  targetLabel?: string
+  chips?: string[]
   input: string
   replaceExisting: boolean
   plan: HelpTablePlan | null
@@ -73,14 +77,17 @@ export function HelpTablesPanel({ store, storageKey, preset }: { store: Store; s
   const key = storageKey ? `${storageKey}:table` : ''
   const [d, setD] = useState<TableDraft>(EMPTY)
   const [loaded, setLoaded] = useState(false)
-  const [forItem, setForItem] = useState('')
-  const [chips, setChips] = useState<string[]>([])
+  // Every change of what the draft is for bumps the generation; a read answers only the generation
+  // that asked, so a late answer for product A never fills a draft opened for product B.
+  const gen = useRef(0)
+  const forItem = d.target ? (d.targetLabel || 'the product this item names') : ''
+  const chips = d.target ? (d.chips ?? []) : []
 
   useEffect(() => {  // a "Fix with Assistant" click starts a fresh draft for that item
     if (!preset) return
-    setD({ ...EMPTY, rubric: preset.rubric, target: preset.target, input: preset.input })
-    setForItem(preset.label)
-    setChips(preset.chips)
+    gen.current += 1
+    setD({ ...EMPTY, rubric: preset.rubric, target: preset.target, targetLabel: preset.label, chips: preset.chips,
+           input: preset.input })
     document.getElementById('help-tables')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, [preset])
 
@@ -88,7 +95,11 @@ export function HelpTablesPanel({ store, storageKey, preset }: { store: Store; s
     if (!key || loaded) return
     try {
       const raw = readStored(key)
-      if (raw) setD({ ...EMPTY, ...JSON.parse(raw) })
+      if (raw) {
+        const saved = { ...EMPTY, ...JSON.parse(raw) } as TableDraft
+        // A target with no saved label is never kept hidden: the draft goes back to any product.
+        setD(saved.target && !saved.targetLabel ? { ...saved, target: '', chips: [], plan: null } : saved)
+      }
     } catch { removeStored(key) /* a broken entry starts a fresh draft */ }
     setLoaded(true)
   }, [key, loaded])
@@ -96,13 +107,15 @@ export function HelpTablesPanel({ store, storageKey, preset }: { store: Store; s
     if (key && loaded) writeStored(key, d)
   }, [key, loaded, d])
 
-  // A read answers the kind of table it was asked for; one that arrives after a switch is dropped.
+  // A read answers the (table, product, generation) it was asked for; one that arrives after the
+  // seller switched table or product, or asked again, is dropped.
   const plan = useMutation({
-    mutationFn: (rubric: HelpTableRubric) => storeApi.helpTablePlan(store.id, {
-      rubric, merchant_input: d.input, ...(rubric === 'products_bulk_table' && d.target ? { target_id: d.target } : {}),
-      answers: rubric === 'shipping_zones_table' && d.replaceExisting ? { replace_existing: 'yes' } : {},
+    mutationFn: (v: { rubric: HelpTableRubric; target: string; gen: number }) => storeApi.helpTablePlan(store.id, {
+      rubric: v.rubric, merchant_input: d.input,
+      ...(v.rubric === 'products_bulk_table' && v.target ? { target_id: v.target } : {}),
+      answers: v.rubric === 'shipping_zones_table' && d.replaceExisting ? { replace_existing: 'yes' } : {},
     }),
-    onSuccess: (p, rubric) => setD(x => x.rubric !== rubric ? x : ({
+    onSuccess: (p, v) => setD(x => (v.gen !== gen.current || x.rubric !== v.rubric || (x.target ?? '') !== v.target) ? x : ({
       ...x, plan: p, key: newKey(),
       picked: p.rows.filter(r => r.selected_default && r.ok).map(r => r.row),
       stockRows: p.rubric === 'products_bulk_table'
@@ -143,8 +156,14 @@ export function HelpTablesPanel({ store, storageKey, preset }: { store: Store; s
   const toggle = (list: 'picked' | 'stockRows', row: number) =>
     setD(x => ({ ...x, key: newKey(), [list]: x[list].includes(row) ? x[list].filter(n => n !== row) : [...x[list], row] }))
 
+  const read = () => { gen.current += 1; plan.mutate({ rubric: d.rubric, target: d.target ?? '', gen: gen.current }) }
   const p = d.plan
-  const errorFinding = p?.simulation?.findings.some(f => f.level === 'error') ?? false
+  // The zone dry run for the rows ticked now, not the ones the draft started with.
+  const sim = useMemo(() => {
+    if (!p?.simulation || p.rubric !== 'shipping_zones_table') return p?.simulation
+    return simulateZones(p.simulation, zonesAfter(p.rows as HelpZoneRow[], d.picked))
+  }, [p, d.picked])
+  const errorFinding = sim?.findings.some(f => f.level === 'error') ?? false
   const canApply = !!p && d.picked.length > 0 && !apply.isPending && !errorFinding
 
   return (
@@ -161,7 +180,7 @@ export function HelpTablesPanel({ store, storageKey, preset }: { store: Store; s
         <p className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-xs text-slate-300">
           <span>For: <strong className="text-slate-100">{forItem}</strong></span>
           <button type="button" className="text-slate-400 underline underline-offset-2 hover:text-slate-200"
-                  onClick={() => { setForItem(''); setChips([]); setD(x => ({ ...x, target: '', plan: null })) }}>
+                  onClick={() => { gen.current += 1; setD(x => ({ ...x, target: '', targetLabel: '', chips: [], plan: null })) }}>
             Draft for any product instead
           </button>
         </p>
@@ -169,7 +188,7 @@ export function HelpTablesPanel({ store, storageKey, preset }: { store: Store; s
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <label className="text-xs text-slate-400">What the table holds
           <select className={`${FIELD} mt-1`} value={d.rubric}
-                  onChange={e => { setForItem(''); setChips([]); setD({ ...EMPTY, rubric: e.target.value as HelpTableRubric }) }}>
+                  onChange={e => { gen.current += 1; setD({ ...EMPTY, rubric: e.target.value as HelpTableRubric }) }}>
             {(Object.keys(LABEL) as HelpTableRubric[]).map(r => <option key={r} value={r}>{LABEL[r]}</option>)}
           </select>
         </label>
@@ -196,7 +215,7 @@ export function HelpTablesPanel({ store, storageKey, preset }: { store: Store; s
         </div>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button onClick={() => plan.mutate(d.rubric)} disabled={plan.isPending || !d.input.trim()}>
+        <Button onClick={read} disabled={plan.isPending || !d.input.trim()}>
           {plan.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden /> : null}
           {p ? 'Read again' : 'Read table'}
         </Button>
@@ -204,7 +223,7 @@ export function HelpTablesPanel({ store, storageKey, preset }: { store: Store; s
           {p.mode === 'LLM' ? 'Read with AI; every figure was checked against your text.' : 'Read from the header row (no AI).'}
         </span>}
       </div>
-      {p && <BulkTablePreviewGrid plan={p} picked={d.picked} stockRows={d.stockRows}
+      {p && <BulkTablePreviewGrid plan={p} sim={sim} picked={d.picked} stockRows={d.stockRows}
                                   onToggle={row => toggle('picked', row)} onToggleStock={row => toggle('stockRows', row)} />}
       {p && (
         <Button className="mt-3" onClick={() => apply.mutate(d.key)} disabled={!canApply}>
@@ -227,8 +246,8 @@ function Notes({ row }: { row: HelpProductRow | HelpZoneRow }) {
   )
 }
 
-export function BulkTablePreviewGrid({ plan, picked, stockRows, onToggle, onToggleStock }: {
-  plan: HelpTablePlan; picked: number[]; stockRows: number[]
+export function BulkTablePreviewGrid({ plan, sim, picked, stockRows, onToggle, onToggleStock }: {
+  plan: HelpTablePlan; sim?: HelpTablePlan['simulation']; picked: number[]; stockRows: number[]
   onToggle: (row: number) => void; onToggleStock: (row: number) => void
 }) {
   if (plan.rows.length === 0) return <p className="mt-3 text-sm text-slate-400">No rows were found in the table.</p>
@@ -242,6 +261,7 @@ export function BulkTablePreviewGrid({ plan, picked, stockRows, onToggle, onTogg
               <th className="py-1 pr-2"><span className="sr-only">Apply</span></th>
               <th className="pr-3">Row</th><th className="pr-3">SKU</th><th className="pr-3">Title</th>
               <th className="pr-3">Price</th><th className="pr-3">Stock</th><th className="pr-3">GTIN</th>
+              <th className="pr-3">Category</th>
             </tr>
           </thead>
           <tbody className="align-top text-slate-300">
@@ -290,6 +310,12 @@ export function BulkTablePreviewGrid({ plan, picked, stockRows, onToggle, onTogg
                     ) : (r.stock_qty ?? '—')}
                   </td>
                   <td className="py-2 pr-3 font-mono">{r.gtin || cur?.gtin || '—'}</td>
+                  <td className="py-2 pr-3 font-mono">
+                    {cur && r.category_slug && (cur.category_slug ?? '') !== r.category_slug && (
+                      <span className="block text-slate-500 line-through">{cur.category_slug || 'none'}</span>
+                    )}
+                    {r.category_slug || cur?.category_slug || '—'}
+                  </td>
                 </tr>
               )
             })}
@@ -302,12 +328,11 @@ export function BulkTablePreviewGrid({ plan, picked, stockRows, onToggle, onTogg
     )
   }
   const rows = plan.rows as HelpZoneRow[]
-  const sim = plan.simulation
   return (
     <div className="mt-4 space-y-3">
       {sim && (
         <div className="rounded-lg border border-white/10 bg-dark-900 p-3 text-xs" role="status">
-          <p className="font-medium text-slate-200">How buyers would be quoted ({sim.default_currency} is the store currency)</p>
+          <p className="font-medium text-slate-200">How buyers would be quoted with the rows ticked now ({sim.default_currency} is the store currency)</p>
           <ul className="mt-1 grid gap-x-4 gap-y-0.5 text-slate-400 sm:grid-cols-2">
             {sim.quotes.filter(q => q.currency === sim.default_currency).map(q => (
               <li key={`${q.country}-${q.currency}`}>

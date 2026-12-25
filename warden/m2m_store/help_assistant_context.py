@@ -117,7 +117,12 @@ def _sites(store: dict[str, Any], tenant_id: str, url: str) -> dict[str, Any]:
 def _feeds(store: dict[str, Any], tenant_id: str) -> dict[str, Any]:
     d = ai_feed_diagnostics.diagnostics(store["id"], tenant_id, page=1, page_size=50)
     groups: dict[str, dict[str, Any]] = {}
-    for item in d["excluded"]["items"]:
+    items = list(d["excluded"]["items"])
+    if d["excluded"]["pages"] > 1:  # count every excluded product, not only the first page
+        probe = ai_feed_diagnostics._probe(store, tenant_id)
+        for page in range(2, d["excluded"]["pages"] + 1):
+            items += ai_feed_diagnostics.excluded_skus(probe, page, ai_feed_diagnostics.PAGE_MAX)["items"]
+    for item in items:
         for reason in item["missing_reasons"]:
             g = groups.setdefault(reason, {"reason": reason, "count": 0, "product_ids": [],
                                            "draft_rubric": "product_profile"})

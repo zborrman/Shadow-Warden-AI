@@ -24,11 +24,12 @@ import io
 import json
 import logging
 import re
+import sqlite3
 import uuid
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from . import ai_feeds, native_checkout, plans
 from . import categories as cat
@@ -130,14 +131,35 @@ class TableApplyIn(BaseModel):
     product_rows: list[ProductRowIn] = Field(default_factory=list, max_length=MAX_ROWS)
     zone_rows: list[ZoneRowIn] = Field(default_factory=list, max_length=MAX_ROWS)
 
+    @model_validator(mode="after")
+    def _zones_need_revision(self) -> TableApplyIn:
+        # The zone set is checked as a whole inside the write transaction: without the revision the
+        # draft saw, another worker's change could leave a paying store with no zone.
+        if self.rubric == "shipping_zones_table" and not self.expected_revision:
+            raise ValueError("expected_revision is required for shipping zones: draft the table again")
+        return self
+
 
 # ── Reading a pasted table ────────────────────────────────────────────────────
 
 def neutralize(text: str) -> tuple[str, bool]:
-    """Strip spreadsheet formula characters from the start of a cell; (clean text, changed)."""
+    """Strip spreadsheet formula characters from the start of a text cell; (clean text, changed).
+
+    Only for text: a number cell is parsed as a number instead, so "-5" stays negative and is refused."""
     t = str(text or "").strip()
     out = t.lstrip("".join(_FORMULA)).strip()
     return out, out != t
+
+
+def _cell(field: str, value: Any, numeric: frozenset[str]) -> tuple[str, bool]:
+    """A cell for its column: number cells untouched (validated when parsed), text cells neutralized."""
+    if field in numeric:
+        return str(value or "").strip(), False
+    return neutralize(value)
+
+
+_PRODUCT_NUMBERS = frozenset({"gtin", "price", "stock_qty"})
+_ZONE_NUMBERS = frozenset({"rate", "free_over", "duty_pct", "days"})
 
 
 def _key(text: str) -> str:
@@ -208,6 +230,8 @@ def _grounded(value: Any, text: str) -> bool:
 
 def _money_minor(text: str, currency: str) -> int:
     """Decimal text to minor units with the currency's own exponent (MINOR_DIGITS); never a float."""
+    if str(text or "").strip().startswith("-"):
+        raise ValueError("cannot be negative")
     raw = re.sub(r"[^\d.,-]", "", str(text or ""))
     if raw.count(",") and not raw.count("."):
         raw = raw.replace(",", ".")
@@ -360,13 +384,14 @@ def _product_rows(source: list[dict[str, str]], text: str, store: dict[str, Any]
     if target_id and target is None:
         raise sf.StoreNotFoundError("product")
     reviews = product_reviews(store["id"], tenant_id)
+    slug_of = {c["id"]: c["slug"] for c in cat.rows(store["id"])}
     rows = []
     for n, src in enumerate(source, 1):
         cells: dict[str, str] = {}
         stripped: list[str] = []
         notes: list[str] = []
         for field in ("sku", "title", "gtin", "price", "currency", "stock_qty", "category_slug"):
-            value, changed = neutralize(src.get(field, ""))
+            value, changed = _cell(field, src.get(field, ""), _PRODUCT_NUMBERS)
             if changed:
                 notes.append(f"Formula characters were removed from {field.replace('_', ' ')}.")
             if field in ("sku", "gtin", "price", "currency", "stock_qty") and value and not _grounded(value, text):
@@ -385,12 +410,14 @@ def _product_rows(source: list[dict[str, str]], text: str, store: dict[str, Any]
             "stock_qty": int(cells["stock_qty"]) if cells["stock_qty"].isdigit() else None,
             "current": ({"title": found[0].name, "sku": found[0].sku, "gtin": found[0].gtin,
                          "price_minor": found[0].price_minor, "currency": found[0].currency,
-                         "stock_qty": found[0].stock, "category_id": found[0].category_id} if found else None),
+                         "stock_qty": found[0].stock, "category_id": found[0].category_id,
+                         "category_slug": slug_of.get(found[0].category_id, "")} if found else None),
             "missing_facts": [f"{f.replace('_', ' ')} was not in your table and was left out" for f in stripped],
             "warnings": notes,
         }
         if cells["stock_qty"] and row["stock_qty"] is None:
-            row["errors_pre"] = ["stock must be a whole number"]
+            row["errors_pre"] = ["Stock cannot be negative." if cells["stock_qty"].startswith("-")
+                                 else "Stock must be a whole number."]
         row["apply_stock_qty"] = row["action"] == "CREATE" and row["stock_qty"] is not None
         if found and found[0].id in reviews:
             row["review_states"] = reviews[found[0].id]
@@ -419,7 +446,7 @@ def check_product_rows(store: dict[str, Any], tenant_id: str, rows: list[dict[st
     reviews = product_reviews(store_id, tenant_id)
     seen_sku: set[str] = set()
     creates = 0
-    out = []
+    out: list[dict[str, Any]] = []
     for row in rows:
         errors: list[str] = list(row.get("errors_pre") or [])
         warnings: list[str] = list(row.get("warnings") or [])
@@ -513,15 +540,43 @@ def check_product_rows(store: dict[str, Any], tenant_id: str, rows: list[dict[st
                     prepared["stock_delta"] = int(qty) - int(row["base_stock"])
         if row["action"] == "CREATE" and not errors:
             creates += 1
-        out.append(row | {"errors": errors, "warnings": warnings, "prepared": prepared,
-                          "apply_stock_qty": apply_stock,
-                          "ok": not errors})
+        checked: dict[str, Any] = {**row, "errors": errors, "warnings": warnings, "prepared": prepared,
+                                   "apply_stock_qty": apply_stock, "ok": not errors}
+        out.append(checked)
     plan = plans.get_plan(tenant_id)
     if creates and len(live) + creates > plan.limit("products"):
         for r in out:
             if r["action"] == "CREATE" and r["ok"]:
                 r["warnings"].append(f"Your plan allows {plan.limit('products')} products: not every new row fits.")
     return out
+
+
+def _assert_unique(con: Any, store_id: str, tenant_id: str, rows: list[dict[str, Any]]) -> None:
+    """SKU and GTIN uniqueness read inside the write transaction (BEGIN IMMEDIATE holds the write lock,
+    so no other apply can insert between this read and the write): a duplicate is a 409."""
+    live = _store_products(con, store_id, tenant_id)
+    skus = {_norm_sku(p.sku): p.id for p, _ in live if p.store_id == store_id and p.sku}
+    gtins = {p.gtin: p.id for p, _ in live if p.gtin}
+    gtins |= {r["gtin"]: "variant" for r in con.execute(
+        "SELECT v.gtin FROM m2m_product_variants v JOIN m2m_products p ON p.id=v.parent_product_id"
+        " WHERE v.tenant_id=? AND v.gtin<>'' AND COALESCE(json_extract(p.data_json,'$.deleted_at'),'')=''",
+        (tenant_id,)).fetchall()}
+    for r in rows:
+        own = r.get("product_id") or f"new:{r.get('row', 0)}"
+        p = r["prepared"]
+        sku = p.get("sku", "") if "sku" in p else ""
+        if sku:
+            key = _norm_sku(sku)
+            if skus.get(key, own) != own:
+                raise HelpAssistantConflictError(f"Row {r.get('row', '?')}: another product now has the SKU "
+                                                 f"{sku}. Draft the table again.")
+            skus[key] = own
+        code = p.get("gtin", "") if "gtin" in p else ""
+        if code:
+            if gtins.get(code, own) != own:
+                raise HelpAssistantConflictError(f"Row {r.get('row', '?')}: another product now has the barcode "
+                                                 f"number {code}. Draft the table again.")
+            gtins[code] = own
 
 
 def _write_products(con: Any, store_id: str, tenant_id: str, rows: list[dict[str, Any]]) -> dict[str, int]:
@@ -583,16 +638,33 @@ def zone_set_revision(zones: list[dict[str, Any]]) -> str:
     return hashlib.sha256(json.dumps(sorted(zones, key=lambda z: z["id"]), sort_keys=True).encode()).hexdigest()
 
 
-def _countries(text: str) -> list[str]:
-    parts = re.split(r"[,;/\s]+", str(text or "").strip())
+_WILDCARDS = ("*", "ALL", "WORLD", "WORLDWIDE", "REST", "ROW")
+# Words a seller uses for "every other country": a "*" row must stand on one of them in their text.
+_WILDCARD_TEXT = re.compile(r"\*|\b(?:world|worldwide|rest\s+of\s+(?:the\s+)?world|row|everywhere|elsewhere|"
+                            r"international(?:ly)?|other\s+countries|all\s+countries|all\s+other|any\s+country)\b",
+                            re.I)
+
+
+def _country_tokens(text: str) -> list[tuple[str, str]]:
+    """(token as written, code) for each country in a cell; the wildcard words become ``*``."""
     out = []
-    for c in parts:
-        c = c.strip().upper()
-        if c in ("*", "ALL", "WORLD", "WORLDWIDE", "REST", "ROW"):
-            c = "*"
-        if c:
-            out.append(c)
-    return sorted(set(out))
+    for raw in re.split(r"[,;/\s]+", str(text or "").strip()):
+        tok = raw.strip()
+        if tok:
+            out.append((tok, "*" if tok.upper() in _WILDCARDS else tok.upper()))
+    return out
+
+
+def _countries(text: str) -> list[str]:
+    return sorted({code for _, code in _country_tokens(text)})
+
+
+def _country_grounded(token: str, code: str, text: str) -> bool:
+    """A country is in the seller's text as written (escaped, so "(" cannot break the pattern); the
+    wildcard also counts when the seller wrote "rest of the world" or the like."""
+    if re.search(rf"(?<![A-Za-z]){re.escape(token)}(?![A-Za-z])", text, re.I):
+        return True
+    return code == "*" and bool(_WILDCARD_TEXT.search(text))
 
 
 def _days(text: str) -> tuple[int, int] | None:
@@ -612,13 +684,13 @@ def _zone_rows(source: list[dict[str, str]], text: str, store: dict[str, Any], r
         notes: list[str] = []
         stripped: list[str] = []
         for field in ("name", "countries", "currency", "rate", "free_over", "duty_pct", "days"):
-            value, changed = neutralize(src.get(field, ""))
+            value, changed = _cell(field, src.get(field, ""), _ZONE_NUMBERS)
             if changed:
                 notes.append(f"Formula characters were removed from {field.replace('_', ' ')}.")
             cells[field] = value
-        codes = [c for c in _countries(cells["countries"])
-                 if c == "*" or re.search(rf"(?<![A-Za-z]){c}(?![A-Za-z])", text, re.I)]
-        if len(codes) != len(_countries(cells["countries"])):
+        tokens = _country_tokens(cells["countries"])
+        codes = sorted({code for tok, code in tokens if _country_grounded(tok, code, text)})
+        if len(codes) != len({code for _, code in tokens}):
             stripped.append("countries")
         for field in ("currency", "rate", "free_over", "duty_pct", "days"):
             if cells[field] and not _grounded(cells[field], text):
@@ -664,7 +736,7 @@ def check_zone_rows(store: dict[str, Any], rows: list[dict[str, Any]], zones: li
                     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Per-row checks, then the proposed set tried with the checkout rule. Saves nothing."""
     existing = {z["id"]: z for z in zones}
-    out = []
+    out: list[dict[str, Any]] = []
     retired: set[str] = set()
     proposed: list[dict[str, Any]] = []
     for row in rows:
@@ -689,8 +761,9 @@ def check_zone_rows(store: dict[str, Any], rows: list[dict[str, Any]], zones: li
                     validate_content_string(prepared.name, "zone name", 120)
                 except (ValidationError, ValueError, InvalidOperation, PromptInjectionError) as exc:
                     errors.append(str(exc).splitlines()[0])
-        out.append(row | {"errors": errors, "ok": not errors,
-                          "prepared": prepared.model_dump() if prepared else None})
+        checked: dict[str, Any] = {**row, "errors": errors, "ok": not errors,
+                                   "prepared": prepared.model_dump() if prepared else None}
+        out.append(checked)
     for row in out:
         if row["ok"] and row.get("selected", row.get("selected_default", True)) and row["action"] != "CREATE":
             retired.add(row["zone_id"])
@@ -739,8 +812,9 @@ def simulate(store: dict[str, Any], zones: list[dict[str, Any]]) -> dict[str, An
         findings.append({"code": "checkout_without_zone", "level": "error",
                          "message": f"Online payment is on, but no zone quotes in {default}: checkout cannot price "
                                     "delivery."})
+    # paying_checkout lets the preview run this same rule again when the seller unticks rows.
     return {"default_currency": default, "minor_digits": {c: MINOR_DIGITS.get(c) for c in currencies},
-            "quotes": quotes, "findings": findings,
+            "quotes": quotes, "findings": findings, "paying_checkout": paying,
             "note": "Tried with the same rule checkout uses. Duty is the seller's estimate, paid on import."}
 
 
@@ -810,9 +884,15 @@ def apply(store_id: str, tenant_id: str, body: TableApplyIn) -> dict[str, Any]:
         if seen is not None:  # another worker applied the same key meanwhile
             return seen
         if body.rubric == "products_bulk_table":
-            result: dict[str, Any] = {"rubric": body.rubric, **_write_products(con, store_id, tenant_id, rows)}
+            _assert_unique(con, store_id, tenant_id, rows)
+            try:
+                written = _write_products(con, store_id, tenant_id, rows)
+            except sqlite3.IntegrityError as exc:
+                raise HelpAssistantConflictError("A product changed while the table was written. "
+                                                 "Draft the table again.") from exc
+            result: dict[str, Any] = {"rubric": body.rubric, **written}
         else:
-            if body.expected_revision and zone_set_revision(live_zones(con, store_id)) != body.expected_revision:
+            if zone_set_revision(live_zones(con, store_id)) != body.expected_revision:
                 raise HelpAssistantConflictError("The shipping zones changed since the draft. Draft the table again.")
             now = _now_iso()
             created = retired = 0

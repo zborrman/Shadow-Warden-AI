@@ -502,7 +502,7 @@ export interface HelpProductRow extends HelpRowBase {
   action: 'CREATE' | 'UPDATE'; product_id: string; expected_revision: string; base_stock: number | null; reserved: number
   title: string; sku: string; gtin: string; price: string; currency: string; stock_qty: number | null; category_slug: string
   apply_stock_qty: boolean; review_states?: string[]; prepared: Record<string, unknown>
-  current: { title: string; sku: string; gtin: string; price_minor: number | null; currency: string; stock_qty: number; category_id: string } | null
+  current: { title: string; sku: string; gtin: string; price_minor: number | null; currency: string; stock_qty: number; category_id: string; category_slug?: string } | null
 }
 export interface HelpZoneRow extends HelpRowBase {
   action: 'CREATE' | 'REPLACE' | 'REMOVE'; zone_id: string; name: string; countries: string[]; currency: string
@@ -516,7 +516,7 @@ export interface HelpTablePlan {
   rubric: HelpTableRubric; mode: string; fallback_reason: string; rows: (HelpProductRow | HelpZoneRow)[]
   expected_revision?: string; truncated?: boolean
   simulation?: { default_currency: string; minor_digits: Record<string, number>; quotes: HelpZoneQuote[]
-    findings: { code: string; level: 'warning' | 'error'; message: string }[]; note: string }
+    findings: { code: string; level: 'warning' | 'error'; message: string }[]; note: string; paying_checkout?: boolean }
 }
 export interface HelpTableApplyIn {
   rubric: HelpTableRubric; idempotency_key: string; expected_revision?: string
