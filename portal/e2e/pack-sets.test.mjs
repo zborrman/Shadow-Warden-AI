@@ -170,6 +170,16 @@ test('print follows the panels: the picture and the blank agree on every style',
   }
 })
 
+test('a blank gets a print page only when something is printed', () => {
+  const bare = K.PLAIN, red = { ...bare, outside: '#b91c1c' }, dots = { ...bare, pattern: 'dots' }
+  assert.equal(K.needsPrint(bare, [], 0), false)
+  // A side set apart but left bare is still bare board.
+  assert.equal(K.needsPrint(bare, [{ look: bare }], 0), false)
+  for (const [l, sides, n] of [[bare, [], 1], [red, [], 0], [red, [{ look: bare }], 0], [bare, [{ look: red }], 0], [bare, [{ look: bare }, { look: dots }], 0]]) assert.equal(K.needsPrint(l, sides, n), true)
+  // The inside has its own page.
+  assert.equal(K.needsPrint({ ...bare, inside: '#b91c1c' }, [], 0), false)
+})
+
 test('colour schemes are valid and change every package of a set', () => {
   for (const t of K.THEMES) for (const c of [t.look.outside, t.look.inside, t.look.accent]) assert.ok(c === null || K.isColour(c), t.id)
   const p = S.paint(make(S.SETS[1].pack), K.THEMES.find(t => t.id === 'night').look), [a, b, c] = S.flat(p).map(x => x.look.outside)

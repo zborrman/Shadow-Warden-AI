@@ -5,7 +5,7 @@ import { jsPDF } from 'jspdf'
 import { forDrawing, type Dieline, type Rect } from '@/lib/packaging'
 import { FONTS, fontCss } from '@/lib/packArt'
 import type { Placed, Shape } from '@/lib/packMarks'
-import { inkOn, isPrinted, lookAt, patternShapes, pitchOn, rgb, type Look, type Rgb } from '@/lib/packLook'
+import { inkOn, needsPrint, lookAt, patternShapes, pitchOn, rgb, type Look, type Rgb } from '@/lib/packLook'
 import { PDF_HEAD, PDF_MARGIN, fitsPdf, type Flat, type Pt } from '@/lib/packStyles'
 
 export type PlanPdf = {
@@ -72,7 +72,7 @@ export function blankPdf(title: string, note: string, blanks: { name: string; fl
     doc.setLineDashPattern([], 0)
   }
   const names = new Map<string, string>()
-  for (const { name, flat, marks, look, board, outline, sides } of blanks.filter(b => b.marks.length || isPrinted(b.look) || b.sides.length)) {
+  for (const { name, flat, marks, look, board, outline, sides } of blanks.filter(b => needsPrint(b.look, b.sides, b.marks.length))) {
     const s = size(flat)
     doc.addPage(s, turn(s))
     doc.setTextColor(0).setFont('helvetica', 'bold').setFontSize(10).text(ascii(`${title}: ${name}, print side`), M, M)
