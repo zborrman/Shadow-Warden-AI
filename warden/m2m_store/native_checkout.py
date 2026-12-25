@@ -282,7 +282,56 @@ def _config_view(store: dict[str, Any], row: Any) -> dict[str, Any]:
 
 def get_config(store_id: str, tenant_id: str) -> dict[str, Any]:
     store = sf.get_store(store_id, tenant_id)
-    return _config_view(store, _row(store_id))
+    row = _row(store_id)
+    return _config_view(store, row) | {"diagnostics": diagnostics(store, tenant_id, row),
+                                       "unread_explained": list(UNREAD_EXPLAINED)}
+
+
+# The PayPlus refund and chargeback callbacks have not been run against a real PayPlus account; until
+# the sandbox checks are done (docs/payplus-sandbox-checklist.md) a PayPlus store is told so.
+PAYPLUS_SANDBOX_VERIFIED = False
+PAYPLUS_GATE = ("PayPlus refund and chargeback callbacks have not been checked in the PayPlus sandbox yet. "
+                "This is a warning only: it does not turn live payments off.")
+UNREAD_EXPLAINED = (
+    "A payment event signed with a replaced key for an order that key did not open.",
+    "A PayPlus refund whose more_info fields and page reference name no order of this store.",
+    "A PayPlus callback of a type this store does not read, such as a chargeback.",
+    "A PayPlus refund with no readable amount. It is still applied as a part refund, so the order "
+    "gets the partially_refunded_check_return note.",
+    "A Stripe dispute without a payment intent (not from a Checkout payment).",
+)
+
+
+def diagnostics(store: dict[str, Any], tenant_id: str, row: Any) -> list[dict[str, str]]:
+    """Read-only notes on this store's payment setup, from its own rows; none of them changes anything."""
+    out: list[dict[str, str]] = []
+    if not row or row["checkout_mode"] not in PAYING_MODES:
+        return out
+    if row["provider"] == "payplus":
+        if not PAYPLUS_SANDBOX_VERIFIED:
+            out.append({"code": "payplus_sandbox_gate_active", "level": "warning", "message": PAYPLUS_GATE})
+        # The terminal's currencies are not stored here, so this asks rather than asserts.
+        out.append({"code": "payplus_currency_check", "level": "info", "message":
+                    f"PayPlus payment pages are created in the order's currency (store default "
+                    f"{store['default_currency']}). Check that your PayPlus terminal accepts it."})
+        out.append({"code": "payplus_callback_url", "level": "info", "message":
+                    "Each payment page is sent with this store's callback URL. If PayPlus is set to use a "
+                    "terminal-level callback instead, set it to the PayPlus address shown above."})
+    if row["sandbox_mode"]:
+        out.append({"code": "sandbox_mode", "level": "info",
+                    "message": "Test mode is on: no real card is charged."})
+    # Imported here: the documents package imports this package's modules.
+    from .documents import registry as doc_reg
+    policies = doc_reg.get_settings(store["id"], tenant_id)
+    if not policies.get("effective_shipping_policy_url"):
+        out.append({"code": "missing_shipping_policy_url", "level": "warning", "message":
+                    "Buyers paying online see no shipping policy: publish one in Documents or add your own "
+                    "link in Settings."})
+    if not policies.get("effective_return_policy_url"):
+        out.append({"code": "missing_return_policy_url", "level": "warning", "message":
+                    "Buyers paying online see no return policy: publish one in Documents or add your own "
+                    "link in Settings."})
+    return out
 
 
 def _checked_credentials(body: PaymentConfigIn) -> dict[str, str]:
@@ -476,7 +525,9 @@ def _payplus_session(creds: dict[str, str], sid: str, q: dict[str, Any], back: s
     payload: dict[str, Any] = {
         "payment_page_uid": creds["payment_page_uid"], "charge_method": 1,
         "amount": float(_decimal(q["total"], cur)), "currency_code": cur, "items": items,
-        "more_info": sid, "sendEmailApproval": True, "sendEmailFailure": False,
+        # The order id twice: more_info and more_info_2 are both echoed in every callback (PayPlus docs,
+        # "Transaction Callback Response"), so a callback still names the order if one of them is changed.
+        "more_info": sid, "more_info_2": sid, "sendEmailApproval": True, "sendEmailFailure": False,
         "refURL_success": f"{back}?checkout=return&cs={sid}",
         "refURL_cancel": f"{back}?checkout=cancel", "refURL_failure": f"{back}?checkout=cancel",
         "refURL_callback": callback, "expiry_datetime": str(SESSION_SECONDS // 60),
@@ -658,12 +709,21 @@ def _payplus_event(payload: dict[str, Any]) -> dict[str, Any] | None:
     except (InvalidOperation, ValueError, OverflowError):
         amount = None
     refund = kind.lower() == "refund"
-    return {"state": "REFUNDED" if refund else "PAID",
-            "event_id": str(tx.get("uid") or tx.get("transaction_uid") or ""),
-            "type": "payplus.refund" if refund else "payplus.charge", "payment_ref": "",
-            "session_id": str(tx.get("more_info") or payload.get("more_info") or ""),
+    event_id = str(tx.get("uid") or tx.get("transaction_uid") or "")
+    return {"state": "REFUNDED" if refund else "PAID", "event_id": event_id,
+            "type": "payplus.refund" if refund else "payplus.charge",
+            # The charge's own transaction uid is kept with the order (checkout_aftercare.payment_ref).
+            "payment_ref": "" if refund else event_id,
+            "session_id": _payplus_order_id(tx, payload),
             "ref": str(tx.get("payment_request_uid") or payload.get("payment_request_uid") or ""),
             "amount_minor": amount, "currency": currency}
+
+
+def _payplus_order_id(tx: dict[str, Any], payload: dict[str, Any]) -> str:
+    """Our order id from the echoed more_info fields, or "" when none is one of ours: every order id
+    starts with cs_, and an empty id lets the page-reference fallback find the order."""
+    values = [str(src.get(k) or "") for k in ("more_info", "more_info_2", "more_info_1") for src in (tx, payload)]
+    return next((v for v in values if v.startswith("cs_")), "")
 
 
 def _payplus_unread_type(payload: dict[str, Any]) -> str:
@@ -728,6 +788,15 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
         log.warning("checkout payplus refund for store %s has no readable amount; kept as a part refund",
                     store["slug"])
         telemetry.native_order(store["slug"], provider, "unread")
+    if provider == "payplus" and not event["session_id"] and event["ref"]:
+        # No order id in the more_info fields: the page reference this store recorded names it.
+        event["session_id"] = _session_for_page(store["id"], event["ref"])
+    if provider == "payplus" and not event["session_id"]:
+        # Neither the more_info fields nor the page reference name an order of this store: the
+        # same answer _apply gives an unknown order (a refund is counted, a charge is ignored).
+        if event["state"] in REVERSALS:
+            return _unread(store, provider, f"{event['type']} names no order of this store")
+        return {"received": True, "applied": False}
     if event["state"] in REVERSALS and not event["session_id"] and not event.get("payment_ref"):
         # Every Checkout Session payment has a PaymentIntent, so this cannot be matched to an order.
         return _unread(store, provider, f"{event['type']} names no payment")
@@ -766,6 +835,13 @@ def _webhook_keys(store_id: str, provider: str) -> tuple[str, list[str]]:
             " AND sealed_credentials IS NOT NULL AND expires_at>?",
             (store_id, provider, int(time.time()) - CONFIRM_GRACE_SECONDS)).fetchall()]
     return current, ([current] if current else []) + [k for k in old if k != current]
+
+
+def _session_for_page(store_id: str, page_ref: str) -> str:
+    with _db_lock, _conn() as con:
+        r = con.execute("SELECT id FROM checkout_sessions WHERE store_id=? AND provider='payplus'"
+                        " AND provider_session_id=?", (store_id, page_ref[:200])).fetchone()
+    return r["id"] if r else ""
 
 
 def _session_for_payment(store_id: str, provider: str, payment_ref: str) -> str:

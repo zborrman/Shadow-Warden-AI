@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
-import { Copy } from 'lucide-react'
+import { AlertTriangle, Copy, Info } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { api } from '@/lib/api'
 import { fromMinor } from '@/lib/money'
@@ -23,6 +23,10 @@ interface PaymentConfig {
   has_credentials: boolean
   credentials_hint: string
   webhook_urls: Record<Provider, string>
+  /** Read-only notes on this setup, from the store's own rows (native_checkout.diagnostics). */
+  diagnostics?: { code: string; level: 'info' | 'warning'; message: string }[]
+  /** What counts as an unread payment event (sw_native_checkout_orders{status="unread"}). */
+  unread_explained?: string[]
 }
 
 // What a refund or a dispute did to the order (native_checkout._apply_reversal).
@@ -146,6 +150,23 @@ export function PaymentsTab({ store }: { store: Store }) {
         disputes and taxes are handled in your provider account. We never see card numbers.
       </p>
 
+      {!!saved.diagnostics?.length && (
+        <section aria-label="Checks on your payment setup" className={`${box} space-y-1.5`}>
+          <p className="text-sm font-medium text-white">Checks on your payment setup</p>
+          <ul className="space-y-1.5">
+            {saved.diagnostics.map(d => (
+              <li key={d.code} className={`flex gap-2 text-xs ${d.level === 'warning' ? 'text-amber-300' : 'text-slate-300'}`}>
+                {d.level === 'warning'
+                  ? <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                  : <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden />}
+                <span>{d.message}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-[11px] text-slate-500">Notes only: nothing here changes your settings or your orders.</p>
+        </section>
+      )}
+
       <form className="space-y-4" onSubmit={e => { e.preventDefault(); save.mutate() }}>
         <fieldset className={`${box} space-y-2`}>
           <legend className="sr-only">Checkout mode</legend>
@@ -163,7 +184,7 @@ export function PaymentsTab({ store }: { store: Store }) {
           <label className="block text-xs font-semibold text-slate-400">
             Payment provider
             <select value={provider} onChange={e => { setProvider(e.target.value as Provider); setKeys(KEYS) }}
-                    className="mt-1 h-10 w-full max-w-sm rounded-lg border border-white/10 bg-dark-900 px-3 text-sm text-slate-100">
+                    className="mt-1 block h-10 w-full max-w-sm rounded-lg border border-white/10 bg-dark-900 px-3 text-sm text-slate-100">
               <option value="stripe">Stripe Checkout (Global)</option>
               <option value="payplus">PayPlus Payment Pages (Israel &amp; Global)</option>
             </select>
@@ -188,7 +209,7 @@ export function PaymentsTab({ store }: { store: Store }) {
               <input type="password" autoComplete="off" spellCheck={false} maxLength={name === 'payment_page_uid' ? 80 : 255}
                      value={keys[name]} onChange={e => setKeys(k => ({ ...k, [name]: e.target.value }))}
                      placeholder={stored ? 'Saved' : 'Paste from your provider dashboard'}
-                     className="mt-1 h-10 w-full max-w-md rounded-lg border border-white/10 bg-dark-900 px-3 font-mono text-sm text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400" />
+                     className="mt-1 block h-10 w-full max-w-md rounded-lg border border-white/10 bg-dark-900 px-3 font-mono text-sm text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400" />
               {hint && <span className="mt-1 block font-normal text-slate-400">{hint}</span>}
             </label>
           ))}
@@ -225,8 +246,8 @@ export function PaymentsTab({ store }: { store: Store }) {
       <section className={box} aria-labelledby="paid-orders">
         <h2 id="paid-orders" className="text-sm font-medium text-white">Paid Orders</h2>
         {!orders.data?.length ? (
-          <p className="mt-2 text-xs text-slate-400">
-            {orders.isError ? errorMessage(orders.error) : 'No online payments yet.'}
+          <p className="mt-2 text-xs text-slate-400" role={orders.isPending ? 'status' : undefined}>
+            {orders.isError ? errorMessage(orders.error) : orders.isPending ? 'Loading…' : 'No online payments yet.'}
           </p>
         ) : (
           <div className="mt-2 overflow-x-auto">
@@ -257,7 +278,7 @@ export function PaymentsTab({ store }: { store: Store }) {
         {!refunded.data?.length ? (
           <p className="mt-2 text-xs text-slate-400">
             {refunded.isError ? errorMessage(refunded.error)
-              : refunded.isPending ? 'Loading refunded orders…' : 'No refunded orders.'}
+              : refunded.isPending ? 'Loading…' : 'No refunded orders.'}
           </p>
         ) : (
           <div className="mt-2 overflow-x-auto">
@@ -292,6 +313,28 @@ export function PaymentsTab({ store }: { store: Store }) {
           </div>
         )}
       </section>
+
+      <details className={`${box} text-xs text-slate-300`}>
+        <summary className="cursor-pointer text-sm font-medium text-white">What the order notes mean</summary>
+        <dl className="mt-2 grid gap-x-4 gap-y-1 sm:grid-cols-[max-content_1fr]">
+          {Object.entries(AFTERCARE).map(([note, text]) => (
+            <div key={note} className="contents">
+              <dt className="font-mono text-slate-400">{note}</dt><dd>{text}</dd>
+            </div>
+          ))}
+        </dl>
+        {!!saved.unread_explained?.length && (
+          <>
+            <p className="mt-3 text-slate-300">
+              A payment event is counted as unread when it is one of these. Only a refund with no
+              readable amount still changes the order; the others change nothing:
+            </p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5 text-slate-400">
+              {saved.unread_explained.map(u => <li key={u}>{u}</li>)}
+            </ul>
+          </>
+        )}
+      </details>
     </div>
   )
 }
