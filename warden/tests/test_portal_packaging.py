@@ -91,3 +91,7 @@ def test_a_picture_is_redrawn_and_stays_in_the_tab():
 def test_a_barcode_number_is_never_vouched_for():
     assert "Only the check digit is tested: use a number that GS1 gave you" in UI
     assert "scan a printed sample before you order" in UI
+
+
+def test_a_printed_inside_reaches_the_pdf():
+    assert "if (!look.inside) continue" in PDF and "rgb(look.inside)" in PDF

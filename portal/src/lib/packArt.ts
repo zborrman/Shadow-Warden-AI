@@ -73,6 +73,9 @@ export function sizeFor(a: Art, zones: Zone[], share: number): number {
   return Math.min(ART_MAX, Math.max(ART_MIN, Math.floor(1000 * share * Math.min(z.w / w, z.h / h)) / 10))
 }
 
+/** Is there print that no side of the package can take? */
+export const dropped = (art: Art[], placed: Placed[]) => art.filter(artOk).length > placed.length
+
 export function placeArt(art: Art[], zones: Zone[]): Placed[] {
   if (!zones.length) return []
   // Barcodes go on top, so nothing the seller adds covers their white field.
@@ -97,7 +100,11 @@ export function placeArt(art: Art[], zones: Zone[]): Placed[] {
 export function touch(a: Placed, b: Placed): boolean {
   if (a.part !== b.part) return false
   const [p, q] = [a, b].map(({ at, w, h }) => ([[0, 0], [w, 0], [w, h], [0, h]] as Pt[]).map(at))
-  return [0, 1].every(k => Math.min(...p.map(v => v[k])) < Math.max(...q.map(v => v[k])) - 1e-6 && Math.min(...q.map(v => v[k])) < Math.max(...p.map(v => v[k])) - 1e-6)
+  // Two rectangles are apart when a line along one of their edges runs between them.
+  return [p, q].flatMap(r => [1, 3].map((i): Pt => [r[i][0] - r[0][0], r[i][1] - r[0][1]])).every(([x, y]) => {
+    const n = Math.hypot(x, y) || 1, [s, t] = [p, q].map(r => r.map(v => (v[0] * x + v[1] * y) / n))
+    return Math.min(...s) < Math.max(...t) - 1e-6 && Math.min(...t) < Math.max(...s) - 1e-6
+  })
 }
 
 /** Dots per inch at the size it is printed. */

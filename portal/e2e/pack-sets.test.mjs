@@ -176,7 +176,9 @@ test('colour schemes are valid and change every package of a set', () => {
   assert.ok(a === c && a !== b)
   assert.equal(K.inkOn(K.rgb('#14213d')), '#ffffff')
   assert.equal(K.inkOn(K.rgb('#f5f5f2')), '#1c1917')
-  assert.throws(() => S.solve({ ...p, look: { ...p.look, pattern: 'dots', pitch: null } }), /pattern/)
+  // A half-typed pattern size must not take the set, and with it the field, off the screen.
+  const half = { ...p, look: { ...p.look, pattern: 'dots', pitch: null } }
+  assert.ok(!K.lookOk(half.look) && S.scene(S.solve(half), true, 1).every(f => f.pitch > 0))
   assert.ok(K.patternShapes('dots', { width: 5000, height: 5000 }, K.pitchOn({ ...K.PLAIN, pattern: 'dots', pitch: 2 }, { width: 5000, height: 5000 })).length < 5000)
 })
 
@@ -312,4 +314,69 @@ test('a barcode is printed last, only with a good number, and a mark on it is no
   assert.equal(A.touch(A.placeArt([piece({ zone: back, y: 0 })], zones)[0], A.placeArt([{ ...code, y: 100 }], zones)[0]), false)
   assert.equal(A.artOk({ ...code, value: '4006381333932' }), false)
   assert.deepEqual(A.placeArt([{ ...code, value: '' }], zones), [])
+})
+
+test('a many-sided package is the smallest one, also around long flat contents', () => {
+  const long = [[0, 0], [1100, 0], [1100, 20], [0, 20]]
+  assert.ok(Math.abs(S.around(3, long).r - 324.21) < 0.01)
+  // No other centre on the axis does better.
+  for (const n of [3, 5, 6, 8]) for (const pts of [long, long.map(([x, y]) => [y, x]), long.map(([x, y]) => [x + 40, y - 900])]) {
+    const { c, r } = S.around(n, pts)
+    for (let y = -2500; y <= 2500; y += 5) {
+      const need = Math.max(...Array.from({ length: n }, (_, i) => { const a = -Math.PI / 2 + (2 * Math.PI * i) / n; return Math.max(...pts.map(p => (p[0] - c[0]) * Math.cos(a) + (p[1] - y) * Math.sin(a))) }))
+      assert.ok(need >= r - 1e-6, `${n} sides, centre ${y}`)
+    }
+  }
+})
+
+test('automatic skips an arrangement that is over the size limit', () => {
+  const two = layout => make({ style: 'rsc', gap: 0, between: 0, layout, items: [{ style: 'ste', size: [800, 100, 100] }, { style: 'ste', size: [800, 100, 100] }] })
+  assert.throws(() => S.solve(two('row')), /1500 mm/)
+  assert.notEqual(S.solve(two('auto')).layout, 'row')
+})
+
+test('contents of a package without a lid stay in view when it is closed', () => {
+  const faces = style => { const s = S.solve(make({ style, items: [{ style: 'ste' }] })); return [S.scene(s, false).length, P.foldParts(s.parts).length] }
+  for (const id of ['tray', 'hsc', 'bag', 'display']) { const [all, own] = faces(id); assert.ok(all > own, id) }
+  for (const id of ['rsc', 'gift', 'drawer']) { const [all, own] = faces(id); assert.equal(all, own, id) }
+  // Closed means packed, wherever the lifting slider stands; a tray in a set shows its goods too.
+  const tray = S.solve(make({ style: 'tray', items: [{ style: 'ste' }] }))
+  assert.deepEqual(S.scene(tray, false, 1).map(f => f.pts), S.scene(tray, false, 0).map(f => f.pts))
+  const set = S.solve(make({ style: 'rsc', items: [{ style: 'tray', count: [2, 1, 1], items: [{ style: 'ste' }] }] })), goods = set.groups[0].pack.groups[0].pack.pack.key
+  assert.ok(S.scene(set, true, 0).filter(f => f.id.startsWith(`${goods}/`)).length > 0)
+})
+
+test('barcodes side by side on a slanted wall do not touch', () => {
+  const s = P.PACK_STYLES.find(x => x.id === 'hexlid'), parts = s.build(s.start, 0.5), zones = P.zones(parts, parts.map(P.flatOf))
+  const slanted = zones.find(z => Math.abs(Math.sin(2 * z.angle)) > 0.5)
+  const code = (key, x) => ({ key, kind: 'barcode', code: 'gtin', value: '4006381333931', zone: P.zoneKey(slanted), mm: 25.93, x, y: 50, turn: 0 })
+  const hit = (a, b) => { const p = A.placeArt([code(1, a), code(2, b)], zones); return A.touch(p[0], p[1]) }
+  assert.equal(hit(0, 100), false)
+  assert.ok(hit(0, 50) && hit(40, 60) && hit(50, 50))
+})
+
+test('print that no side can take is reported', () => {
+  const [part] = P.PACK_STYLES.find(s => s.id === 'bag').build({ l: 30, w: 30, h: 30 }, 0.2), zones = P.zones([part], [P.flatOf(part)])
+  assert.equal(zones.length, 0)
+  assert.equal(A.dropped([piece()], A.placeArt([piece()], zones)), true)
+  assert.equal(A.dropped([], []), false)
+})
+
+test('the pillow box is one unbroken sheet around its curve', () => {
+  const s = P.PACK_STYLES.find(x => x.id === 'pillow'), [part] = s.build(s.start, 0.2), f = P.flatOf(part)
+  const skins = P.foldParts([part]).filter(q => q.ink)
+  for (const q of skins) {
+    // Both ink and panel face the same way, so nothing is printed in mirror writing.
+    const { x, y } = q.ink, n = [q.frame.x[1] * q.frame.y[2] - q.frame.x[2] * q.frame.y[1], 0, q.frame.x[0] * q.frame.y[1] - q.frame.x[1] * q.frame.y[0]]
+    assert.ok(x[0] * y[1] - x[1] * y[0] < 0 && (q.panel ? n[2] > 0 : n[2] < 0))
+  }
+  // Walk down the blank: the place on the box never jumps, and at the shared crease it is the far edge.
+  const at = v => { const q = skins.find(k => v >= k.ink.o[1] - 1e-9 && v <= k.ink.o[1] + k.ink.y[1] * Math.hypot(k.pts[2][1] - k.pts[1][1], k.pts[2][2] - k.pts[1][2]) + 1e-9); return P.printOn(q, f)([f.width / 2, v - f.y0]) }
+  const total = Math.max(...skins.map(q => q.ink.o[1] + q.ink.y[1] * Math.hypot(q.pts[2][1] - q.pts[1][1], q.pts[2][2] - q.pts[1][2])))
+  // Print on the top reads from the front: its upper edge points to the back.
+  const zones = P.zones([part], [f]), top = zones.find(z => z.side === 'Top'), [p] = A.placeArt([piece({ zone: P.zoneKey(top) })], zones)
+  assert.ok(at(p.at([150, 0])[1] + f.y0)[1] > at(p.at([150, 100])[1] + f.y0)[1])
+  let last = at(0)
+  for (let i = 1; i <= 400; i++) { const p = at((total * i) / 400); assert.ok(Math.hypot(p[1] - last[1], p[2] - last[2]) < (total / 400) * 1.5, `jump at ${i}`); last = p }
+  assert.ok(Math.abs(at(total / 2)[1] - s.start.w) < 1e-6 && Math.abs(at(total)[1]) < 1e-6)
 })

@@ -92,7 +92,7 @@ function paint(ctx: CanvasRenderingContext2D, W: number, H: number, faces: Scene
   const layer = document.createElement('canvas')
   layer.width = W; layer.height = H
   const pen = layer.getContext('2d', { willReadFrequently: true })
-  if (pen) for (const f of seen) {
+  if (pen) for (const [face, f] of seen.entries()) {
     const { src, plane } = f
     if (!plane || src.inner || !src.prints.length) continue
     const on = printOn(src, src.blank)
@@ -122,7 +122,7 @@ function paint(ctx: CanvasRenderingContext2D, W: number, H: number, faces: Scene
       const j = 4 * (y * w + x), alpha = data[j + 3] / 255
       if (!alpha) continue
       const i = (y0 + y) * W + x0 + x
-      if (Math.abs(plane.z + plane.dx * (x0 + x + 0.5) + plane.dy * (y0 + y + 0.5) - depth[i]) > nudge) continue
+      if (owner[i] !== face) continue
       for (let c = 0; c < 3; c++) img.data[4 * i + c] = img.data[4 * i + c] * (1 - alpha) + data[j + c] * plane.light * alpha
     }
   }

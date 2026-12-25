@@ -58,7 +58,8 @@ Dangerous goods labels are left out on purpose.
 `portal/src/lib/packLook.ts`: outside and inside colour, five patterns and ten ready schemes for any
 package. A pattern is read in the coordinates of the blank, so it runs across creases and is the same in
 the folded preview, on the print side and in the PDF (tested). The PDF holds RGB screen colours: the
-screen tells the seller to agree a Pantone or CMYK colour and a proof with the printer.
+screen tells the seller to agree a Pantone or CMYK colour and a proof with the printer. A printed inside
+has a page of its own, seen from the inside: one colour over the whole sheet.
 
 ### Text, logo and pictures (owner request, 2026-12-25)
 

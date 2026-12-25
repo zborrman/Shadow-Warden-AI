@@ -5,8 +5,8 @@ import { useDeferredValue, useId, useMemo, useRef, useState } from 'react'
 import { Copy, Download, Plus, Trash2 } from 'lucide-react'
 import { Panel } from '@/components/ui/settings'
 import { dielineDxf } from '@/lib/packaging'
-import { artOk } from '@/lib/packArt'
-import { colours, ownSides } from '@/lib/packLook'
+import { artOk, dropped } from '@/lib/packArt'
+import { colours, lookOk, ownSides } from '@/lib/packLook'
 import {
   MAX, MAX_COUNT, MAX_DEPTH, MAX_PACKS, MIN, PackError, SETS, canHold, change, depthOf, faceId, flat, make, materialOf, paint, recolour, rows, scene, solve, styleOf,
   type Layout, type Lies, type Pack, type Solved,
@@ -66,15 +66,15 @@ export function Sets({ units, save, onPack }: {
   const mine = list.find(r => r.s.pack.key === pack.key)
   const flatZones = useMemo(() => (mine ? zones(mine.s.parts, mine.flats) : []), [mine])
   const side = flatZones.some(z => zoneKey(z) === chosen) ? chosen : null
-  const badArt = all.some(p => !p.art.every(artOk))
+  const badArt = all.some(p => !p.art.every(artOk)), badLook = all.some(p => !lookOk(p.look)), noRoom = list.some(r => dropped(r.s.pack.art, r.s.prints))
   // A click takes the package and, when it can be printed, the side.
   const pickFace = (id: string) => { const [k, s] = id.split('/'); setPicked(Number(k)); setChosen(s) }
   const grams = list.reduce((a, r) => a + r.grams * r.each, 0)
-  const tooBig = list.some(r => !r.flats.every(fitsPdf))
+  const tooBig = list.some(r => !r.flats.every(fitsPdf)), blocked = tooBig || badArt || badLook || noRoom
   const sizeText = (r: Solved) => (['l', 'w', 'h'] as const).filter(k => r.style.fields[k]).map(k => len(r.size[k], units)).join(' × ')
 
   async function downloadPdf() {
-    if (!solved || tooBig || badArt) return
+    if (!solved || blocked) return
     const { blankPdf } = await import('@/lib/packagingPdf')
     blankPdf('Nested set', 'Full size: print at 100%. Solid lines are cut, dashed lines are creased. Seen from the inside. First draft for your box maker.',
       list.flatMap(r => r.s.parts.map((p, i) => ({
@@ -231,9 +231,11 @@ export function Sets({ units, save, onPack }: {
                   </div>
                   <p className="text-sm text-slate-200">Packaging of one set: {light(grams, units)}, {dims(solved.outside, units)} outside. Inserts and cushioning are not counted.</p>
                   {badArt && <p className="text-sm text-amber-200" role="status">One package has print with a missing number or a wrong size. Fix it to download the PDF.</p>}
+                  {badLook && <p className="text-sm text-amber-200" role="status">Fix the pattern size of one package to download the PDF.</p>}
+                  {noRoom && <p className="text-sm text-amber-200" role="status">One package is too small for its print. Make it larger or remove the print to download the PDF.</p>}
                   {tooBig && <p className="text-sm text-amber-200" role="status">One blank is larger than a PDF page can be ({len(PDF_MAX, units)}). Use the DXF files.</p>}
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" className="btn-primary disabled:opacity-50" disabled={tooBig || badArt} onClick={downloadPdf}><Download width={16} height={16} aria-hidden /> All templates, full size (PDF)</button>
+                    <button type="button" className="btn-primary disabled:opacity-50" disabled={blocked} onClick={downloadPdf}><Download width={16} height={16} aria-hidden /> All templates, full size (PDF)</button>
                     {solved.style.group !== 'Shipping' && solved.style.id !== 'envelope' && (
                       <button type="button" className="btn-secondary" onClick={() => {
                         const up = (v: number) => Math.ceil(v * 10) / 10

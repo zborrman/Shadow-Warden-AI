@@ -1,7 +1,7 @@
 // Packages inside packages. The seller sizes only the innermost ones: every package around them
 // takes its size from what it holds. Pure geometry in millimetres, built on lib/packStyles.ts.
 import { placeArt, type Art } from './packArt'
-import { PLAIN, lookAt, lookOk, pitchOn, type Look, type Rgb, type Theme } from './packLook'
+import { PLAIN, lookAt, pitchOn, type Look, type Rgb, type Theme } from './packLook'
 import type { Placed } from './packMarks'
 import { MATERIALS, PACK_STYLES, flatOf, foldParts, outsideSize, zones, type Face, type Flat, type Material, type PackStyle, type Part, type Pt, type Size, type V3 } from './packStyles'
 
@@ -64,8 +64,12 @@ export function around(n: number, pts: Pt[]): { c: Pt; r: number } {
   const reach = normals.map(([a, b]) => pts.reduce((m, p) => Math.max(m, (p[0] - x) * a + p[1] * b), -Infinity))
   const r = (y: number) => Math.max(...normals.map(([, b], i) => reach[i] - y * b))
   let lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1]))
-  const span = hi - lo
-  lo -= span; hi += span
+  // The centre can lie far outside flat contents: widen until the radius grows at both ends.
+  let step = Math.max(hi - lo, 1)
+  while (r(lo - step) < r(lo)) { lo -= step; step *= 2 }
+  lo -= step; step = Math.max(hi - lo, 1)
+  while (r(hi + step) < r(hi)) { hi += step; step *= 2 }
+  hi += step
   for (let i = 0; i < 80; i++) { const a = lo + (hi - lo) / 3, b = hi - (hi - lo) / 3; if (r(a) < r(b)) hi = b; else lo = a }
   return { c: [x, (lo + hi) / 2], r: r((lo + hi) / 2) }
 }
@@ -110,7 +114,6 @@ export function solve(pack: Pack, depth = 1): Solved {
   const style = styleOf(pack.style), material = materialOf(pack.material), { t } = pack
   const bad = (text: string) => new PackError(pack.key, text)
   if (!within(t, 0.05, 5)) throw bad('Fix the thickness.')
-  if (!lookOk(pack.look)) throw bad('Fix the size of the pattern.')
   if (!(['l', 'w', 'h'] as const).every(k => within(pack.count[k], 1, MAX_COUNT) && Number.isInteger(pack.count[k]))) throw bad('Fix the number of pieces.')
   if (pack.count.l! * pack.count.w! * pack.count.h! > MAX_PIECES) throw bad(`Use ${MAX_PIECES} pieces or fewer in one group.`)
   let size: Size, groups: Group[] = [], layout: Solved['layout'] = 'row', c: Pt = [0, 0]
@@ -124,7 +127,9 @@ export function solve(pack: Pack, depth = 1): Solved {
       return { how, ...a, ...sizeAround(pack.style, a.groups, a.total, gap) }
     })
     const volume = (s: Size) => (s.l || s.w) * s.w * s.h
-    const best = tries.reduce((a, b) => (volume(b.size) < volume(a.size) - 1e-6 ? b : a))
+    // An arrangement that is too large gives way to one that can be made.
+    const good = tries.filter(a => Math.max(a.size.l, a.size.w, a.size.h) <= MAX && !style.problem?.(a.size))
+    const best = (good.length ? good : tries).reduce((a, b) => (volume(b.size) < volume(a.size) - 1e-6 ? b : a))
     ;({ size, groups, c } = best); layout = best.how
     if (Math.max(size.l, size.w, size.h) > MAX) throw bad(`This package would be over ${MAX} mm inside. Use fewer or smaller pieces.`)
   } else {
@@ -166,11 +171,14 @@ const shifted = (f: SceneFace, how: (p: V3) => V3, by: V3 = [0, 0, 0]): SceneFac
   return { ...f, pts: f.pts.map(go), holes: f.holes.map(h => h.map(go)), frame: f.frame && { o: o!, x: dir(f.frame.x), y: dir(f.frame.y) } }
 }
 
+/** No lid: the contents are in view even when nothing is opened. */
+const OPEN_TOP = new Set(['hsc', 'tray', 'display', 'bag'])
 /** The package with its contents. `pull` lifts the contents out, from 0 (packed) to 1; one piece of every group is opened. */
 export function scene(s: Solved, open: boolean, pull = 0): SceneFace[] {
   const span = Math.max(s.outside.l, s.outside.w, s.outside.h)
   const own = dress(foldParts(s.parts, 1, open), s.parts, s.material.color, s.pack.look, span, s.prints, s.pack.key)
-  if (!open || !s.groups.length) return own
+  if (!s.groups.length || (!open && !OPEN_TOP.has(s.style.id))) return own
+  if (!open) pull = 0
   const out = own.slice(), top = high(points(own), 2)
   // What lies in a drawer moves with it.
   const slide = s.style.group === 'Drawer boxes' ? s.parts[1].open![0] : 0

@@ -56,6 +56,21 @@ export function blankPdf(title: string, note: string, blanks: { name: string; fl
     doc.setLineDashPattern([2, 1.5], 0).setLineWidth(0.2)
     for (const s of flat.crease) doc.line(M + s[0], y + s[1], M + s[2], y + s[3])
   })
+  // Print on the inside covers the whole sheet in one colour, so it needs no artwork, only its page.
+  for (const { name, flat, look, outline } of blanks) {
+    if (!look.inside) continue
+    const s = size(flat), y = M + PDF_HEAD
+    doc.addPage(s, turn(s))
+    doc.setTextColor(0).setFont('helvetica', 'bold').setFontSize(10).text(ascii(`${title}: ${name}, inside`), M, M)
+    doc.setFont('helvetica', 'normal').setFontSize(7).text('Full size, seen from the inside, not mirrored. Agree the colour with the printer and leave the glue areas free of ink.', M, M + 5)
+    for (const l of outline) { l.forEach(([a, b], i) => (i ? doc.lineTo(M + a, y + b) : doc.moveTo(M + a, y + b))); doc.close() }
+    doc.setFillColor(...rgb(look.inside)).fillEvenOdd()
+    doc.setDrawColor(170).setLineDashPattern([], 0).setLineWidth(0.2)
+    for (const c of flat.cut) doc.line(M + c[0], y + c[1], M + c[2], y + c[3])
+    doc.setLineDashPattern([2, 1.5], 0)
+    for (const c of flat.crease) doc.line(M + c[0], y + c[1], M + c[2], y + c[3])
+    doc.setLineDashPattern([], 0)
+  }
   const names = new Map<string, string>()
   for (const { name, flat, marks, look, board, outline, sides } of blanks.filter(b => b.marks.length || isPrinted(b.look) || b.sides.length)) {
     const s = size(flat)

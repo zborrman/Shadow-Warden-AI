@@ -3,7 +3,7 @@
 import { useId, useRef, useState } from 'react'
 import { Barcode, Copy, ImagePlus, Trash2, Type } from 'lucide-react'
 import {
-  ART_COUNT, ART_MAX, ART_MIN, FONTS, LINES_MAX, PICTURE_TYPES, TEXT_MAX, dpi, readPicture, sizeFor, touch,
+  ART_COUNT, ART_MAX, ART_MIN, FONTS, LINES_MAX, PICTURE_TYPES, TEXT_MAX, dpi, dropped, readPicture, sizeFor, touch,
   type Art, type Base, type CodeArt, type Font, type TextArt, type Turn,
 } from '@/lib/packArt'
 import { BAR_MAX, BAR_MIN, CODE_MAX, FULL_MM, barMm, encode, type CodeKind } from '@/lib/packBarcode'
@@ -51,6 +51,8 @@ function CodeFields({ a, onChange, hit }: { a: CodeArt; onChange: (p: Partial<Co
 }
 
 const NONE: never[] = []
+// Never used twice, so a file that is still being read cannot land on another piece.
+let lastKey = 0
 const NAME: Record<Art['kind'], string> = { text: 'Text', image: 'Picture', barcode: 'Barcode' }
 
 export function ArtFields({ art, onChange, zones, placed, units, side, marks = NONE }: {
@@ -67,9 +69,9 @@ export function ArtFields({ art, onChange, zones, placed, units, side, marks = N
   const [busy, setBusy] = useState(false)
   const full = art.length >= ART_COUNT
 
-  const add = (make: (base: Base) => Art) => onChange(list => {
+  const add = (make: (base: Base) => Art, key = ++lastKey) => onChange(list => {
     if (list.length >= ART_COUNT) return list
-    const a = make({ key: Math.max(0, ...list.map(x => x.key)) + 1, zone: side, mm: 20, x: 50, y: [50, 92, 8][list.filter(x => x.zone === side).length % 3], turn: 0 })
+    const a = make({ key, zone: side, mm: 20, x: 50, y: [50, 92, 8][list.filter(x => x.zone === side).length % 3], turn: 0 })
     // A barcode starts at full size, or as large as its side allows down to 80%.
     return [...list, { ...a, mm: a.kind === 'barcode' ? Math.min(FULL_MM, Math.max(FULL_MM * 0.8, sizeFor(a, zones, 0.95))) : sizeFor(a, zones, 0.5) }]
   })
@@ -96,6 +98,7 @@ export function ArtFields({ art, onChange, zones, placed, units, side, marks = N
         <input ref={file} type="file" className="hidden" aria-label="Logo or picture file" accept={PICTURE_TYPES.join(',')} onChange={e => { void read(e.target.files?.[0]); e.target.value = '' }} />
       </div>
       {error && <p className="text-xs text-red-400" role="alert">{error}</p>}
+      {dropped(art, placed) && <p className="text-xs text-red-400" role="status">This package has no side large enough to print on, so nothing here is printed. Make the package larger or remove the print.</p>}
 
       {art.length > 0 && (
         <ul className="space-y-3" aria-label="Text, pictures and barcodes on this package">
@@ -113,7 +116,7 @@ export function ArtFields({ art, onChange, zones, placed, units, side, marks = N
                   </div>
                   <div className="flex shrink-0 gap-2">
                     <button type="button" className="btn-secondary disabled:opacity-50" disabled={full} aria-label={`Copy ${name}`}
-                            onClick={() => onChange(list => [...list, { ...a, key: Math.max(...list.map(x => x.key)) + 1 }])}><Copy width={16} height={16} aria-hidden /></button>
+                            onClick={() => { const key = ++lastKey; onChange(list => (list.length >= ART_COUNT ? list : [...list, { ...a, key }])) }}><Copy width={16} height={16} aria-hidden /></button>
                     <button type="button" className="btn-secondary" aria-label={`Remove ${name}`} onClick={() => onChange(list => list.filter(x => x.key !== a.key))}><Trash2 width={16} height={16} aria-hidden /></button>
                   </div>
                 </div>

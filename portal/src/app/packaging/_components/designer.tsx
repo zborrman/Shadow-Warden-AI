@@ -83,10 +83,11 @@ export function Designer({ units, save, onPack }: {
 
   const fill = `rgb(${material.color.join(',')})`
   const tooBig = !!made && !made.flats.every(fitsPdf), badMark = !marks.every(sizeOk), badLook = !lookOk(look), badArt = !art.every(artOk)
+  const noRoom = !!made && !made.zones.length && art.length + marks.length > 0, blocked = tooBig || badMark || badLook || badArt || noRoom
   const grams = made ? (made.all.area / 1e6) * material.gsm : 0
   const file = (ext: string) => `${style.id}-${[l, w, h].filter((v, i) => style.fields[(['l', 'w', 'h'] as const)[i]] && v).map(v => Math.round(v!)).join('x')}mm.${ext}`
   async function downloadPdf() {
-    if (!made || tooBig || badMark || badLook || badArt) return
+    if (!made || blocked) return
     const { blankPdf } = await import('@/lib/packagingPdf')
     blankPdf(style.name, `Full size: print at 100%. Solid lines are cut, dashed lines are creased. Seen from the inside. ${material.name}. First draft for your box maker.`,
       made.parts.map((p, i) => ({ name: p.name, flat: made.flats[i], marks: prints.filter(m => m.part === i), look, board: material.color, outline: outlines(p), sides: ownSides(look, made.zones, i) }))).save(file('pdf'))
@@ -192,7 +193,7 @@ export function Designer({ units, save, onPack }: {
                     ))}
                   </dl>
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" className="btn-primary disabled:opacity-50" disabled={tooBig || badMark || badLook || badArt} onClick={downloadPdf}><Download width={16} height={16} aria-hidden /> Template, full size (PDF)</button>
+                    <button type="button" className="btn-primary disabled:opacity-50" disabled={blocked} onClick={downloadPdf}><Download width={16} height={16} aria-hidden /> Template, full size (PDF)</button>
                     <button type="button" className="btn-secondary" onClick={() => save(dielineDxf(made.all), 'application/dxf', file('dxf'))}><Download width={16} height={16} aria-hidden /> Blank for the box maker (DXF)</button>
                     {style.group !== 'Shipping' && style.id !== 'envelope' && (
                       <button type="button" className="btn-secondary" onClick={() => {
@@ -203,6 +204,7 @@ export function Designer({ units, save, onPack }: {
                     )}
                   </div>
                   {tooBig && <p className="text-sm text-amber-200" role="status">This blank is larger than a PDF page can be ({len(PDF_MAX, units)}). Use the DXF file.</p>}
+                  {noRoom && <p className="text-sm text-amber-200" role="status">No side is large enough to print on. Make the package larger, or remove the print and the marks, to download the PDF.</p>}
                   {badLook && <p className="text-sm text-amber-200" role="status">Fix the pattern size to download the PDF.</p>}
                   {badArt && <p className="text-sm text-amber-200" role="status">Fix the size or the number of the print shown in red, or add the missing number, to download the PDF.</p>}
                   {badMark && <p className="text-sm text-amber-200" role="status">Fix the height of the marks shown in red to download the PDF.</p>}

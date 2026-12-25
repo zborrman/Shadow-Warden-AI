@@ -42,6 +42,7 @@ export const lookAt = (l: Look, side: string): Look => ({ ...l, ...l.sides?.[sid
 /** The sides of one blank that are printed differently, with the outline to fill. */
 export const ownSides = (l: Look, zones: Zone[], part: number) =>
   zones.filter(z => z.part === part && l.sides?.[`${z.part}:${z.panel}`]).map(z => ({ region: z.region, look: lookAt(l, `${z.part}:${z.panel}`) }))
+/** Is the outside printed? The inside has a page of its own. */
 export const isPrinted = (l: Look) => l.outside !== null || l.pattern !== 'none'
 /** Marks print dark on light colours and white on dark ones. */
 export const inkOn = ([r, g, b]: Rgb): string => (0.299 * r + 0.587 * g + 0.114 * b > 120 ? '#1c1917' : '#ffffff')

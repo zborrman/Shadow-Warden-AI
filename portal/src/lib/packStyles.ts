@@ -251,8 +251,10 @@ function pillow(s: Size, t: number): Part[] {
     // Print follows the curve: each strip knows its place on the blank.
     const skin = (j: number, up: number): Pick<Face, 'frame' | 'ink' | 'panel'> => {
       const a = pt(j, 0, up), b = pt(j + 1, 0, up), n = Math.hypot(b[1] - a[1], b[2] - a[2])
-      return { panel: up > 0 ? 0 : 1, frame: { o: [0, a[1], a[2]], x: [-up, 0, 0], y: [0, (b[1] - a[1]) / n, (b[2] - a[2]) / n] },
-        ink: { o: [d, (up > 0 ? 0 : arcW) + (arcW * j) / N], x: [-up, 0], y: [0, 1] } }
+      // The bottom hangs on the far edge of the top, so there the blank runs back towards the front.
+      const from = up > 0 ? a : b, dir = up / n
+      return { panel: up > 0 ? 0 : 1, frame: { o: [0, from[1], from[2]], x: [-1, 0, 0], y: [0, (b[1] - a[1]) * dir, (b[2] - a[2]) * dir] },
+        ink: { o: [d, up > 0 ? (arcW * j) / N : arcW + (arcW * (N - 1 - j)) / N], x: [-1, 0], y: [0, arcW / N / n] } }
     }
     for (let j = 0; j < N; j++) {
       for (const up of [1, -1]) faces.push({ pts: [pt(j, 0, up), pt(j, 1, up), pt(j + 1, 1, up), pt(j + 1, 0, up)], holes: [], edges: false, ...skin(j, up) })
@@ -592,7 +594,9 @@ export function zones(parts: Part[], flats: Flat[]): Zone[] {
       const stood: Face[] = []
       walk(part.root, part.frame, k => k.fold, f => stood.push(f), () => {})
       part.areas?.forEach((a, panel) => out.push({ part: i, panel, region: [part.regions![panel].map(mirror)],
-        side: part.mesh ? ['Top', 'Bottom'][panel] : sideName(stood[panel].frame!), poly: a.map(mirror), holes: [], angle: 0, score: polyArea(a) * (panel ? 0.9 : 1) }))
+        side: part.mesh ? ['Top', 'Bottom'][panel] : sideName(stood[panel].frame!), poly: a.map(mirror), holes: [],
+        // The top of a pillow box starts at the front, so its print is turned to read from there.
+        angle: part.mesh && !panel ? Math.PI : 0, score: polyArea(a) * (panel ? 0.9 : 1) }))
       return
     }
     const put = ([x, y]: V3 | Pt): Pt => (part.turn ? [y, x] : [x, -y])
