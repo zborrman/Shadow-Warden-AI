@@ -97,6 +97,10 @@ FIELDS: dict[str, tuple[str, ...]] = {
 }
 # Hard facts: a value must be backed by the seller's words or the stored record, never invented.
 HARD_FIELDS = {"brand_name", "identifier_value", "support_email", "legal_business_name"}
+# Product wording a model drafts: every word in it that carries meaning must be the seller's or the
+# record's (the strict rule; the AI feed shows it to agents as the product's own description).
+PROFILE_PROSE = {"plain_description", "use_cases", "not_suitable_for", "faq_pairs", "english_title",
+                 "english_summary"}
 HARD_ATTRIBUTE = re.compile(r"inci|ingredient|volume|\bml\b|capacity|return[_ ]?days", re.I)
 # Keys whose value names what a product is made of or who makes it: every named part must be the
 # seller's or the record's own, at any depth (technical_attributes.brand, materials, allergens...).
@@ -115,7 +119,9 @@ _PLAIN_WORDS = frozenset((
     "containing", "contained", "made", "formulated", "formula", "ingredient", "ingredients",
     "inci", "composition", "material", "materials", "allergen", "allergens", "brand", "branded",
     "maker", "manufacturer", "manufactured", "produced", "component", "components", "product",
-    "products", "item", "items",
+    "products", "item", "items", "what", "which", "who", "how", "when", "where", "why", "does",
+    "do", "did", "can", "could", "will", "would", "should", "may", "has", "have", "had", "not",
+    "no", "yes", "if", "but", "so", "than", "there", "here", "into", "about", "i", "me", "my",
 ))
 _FILLER = re.compile(r"^(?:the|a|an|our|its|only|pure|real)\s+", re.I)
 
@@ -440,6 +446,13 @@ def _claim_sentences_backed(text: str, pool: str) -> bool:
     return True
 
 
+def _sentences_backed(value: Any, pool: str) -> bool:
+    """Strict: every sentence of drafted product wording states only what the seller or the record
+    already says. A descriptive word ("gentle", "infused") is a claim about the product too."""
+    known = set(_words(pool))
+    return all(w in known or w in _PLAIN_WORDS for _, text in _strings(value) for w in _words(text))
+
+
 def _strings(value: Any, key: str = "") -> list[tuple[str, str]]:
     """Every (key, text) inside a value, at any depth: dict keys carry down to their strings."""
     if isinstance(value, str):
@@ -492,6 +505,10 @@ def _guard(rubric: str, proposed: dict[str, Any], current: dict[str, Any], body:
             # A figure in drafted wording that the seller never gave: the whole field is dropped.
             missing.append({"key": field, "question": f"The draft for {field.replace('_', ' ')} used a figure "
                             "you did not give. Add the figure you want stated, or leave it out."})
+            continue
+        elif rubric == "product_profile" and field in PROFILE_PROSE and not _sentences_backed(value, pool):
+            missing.append({"key": field, "question": f"The draft for {field.replace('_', ' ')} said something "
+                            "about the product you did not write. Say it in your own words, or leave it out."})
             continue
         elif not _claims_backed(value, pool):
             missing.append({"key": field, "question": f"The draft for {field.replace('_', ' ')} named an "

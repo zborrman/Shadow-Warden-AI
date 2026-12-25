@@ -399,6 +399,26 @@ def test_a_claim_that_names_the_part_first_is_dropped(store_client, monkeypatch)
         assert "plain_description" in {i["field"] for i in out["items"]}, prose
 
 
+def test_product_wording_says_only_what_the_seller_wrote(store_client, monkeypatch):
+    sid = _store(store_client)
+    pid = _product(store_client, sid, profile=False)
+    seller = "INCI: Aqua, Glycerin. Finish: matte."
+    for draft in ({"plain_description": "Infused with Glycerin."},
+                  {"plain_description": "Gentle, made with Aqua."},
+                  {"use_cases": ["Soothes dry skin"]},
+                  {"faq_pairs": [{"question": "Is it vegan?", "answer": "Yes, it is vegan."}]}):
+        monkeypatch.setattr(ha, "_llm", lambda *a, _d=draft, **k: dict(_d))
+        out = store_client.post(_url(sid, "plan"), headers=HA, json={
+            "rubric": "product_profile", "target_id": pid, "merchant_input": seller}).json()
+        field = next(iter(draft))
+        assert field not in {i["field"] for i in out["items"]}, draft
+        assert field in {m["key"] for m in out["missing_required_facts"]}, draft
+    monkeypatch.setattr(ha, "_llm", lambda *a, **k: {"plain_description": "Made with Aqua and Glycerin. Matte finish."})
+    out = store_client.post(_url(sid, "plan"), headers=HA, json={
+        "rubric": "product_profile", "target_id": pid, "merchant_input": seller}).json()
+    assert "plain_description" in {i["field"] for i in out["items"]}
+
+
 def test_a_disclaimer_that_stock_is_not_held_is_allowed(store_client, monkeypatch):
     _no_model(monkeypatch)
     sid = _store(store_client)
