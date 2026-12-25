@@ -21,8 +21,9 @@ dashboard or a request log you control.
 | S3 | Partial refund from the dashboard, invoice module on | `transaction_type` is `Refund`; which `more_info*` fields are echoed; how the amount is given. |
 | S4 | The same callback delivered twice (retry, or page and terminal callback both set) | The second delivery has the same `transaction.uid` and is ignored. |
 | S5 | Final refund of the remaining amount | The order turns `REFUNDED` once the refunds add up to the total. |
-| S6a | A callback for a page this store did not make | Counted as unread (`sw_native_checkout_orders{status="unread"}`), nothing applied. |
-| S6b | A callback signed with the previous secret, kept for 3 days after a replacement | Confirms only an order that secret opened; for any other order it is counted as unread and nothing is applied. |
+| S6a | A callback for a page this store did not make (no `cs_` order id, unknown page reference) | A refund: counted as unread (`sw_native_checkout_orders{status="unread"}`), nothing applied. A charge: answered `applied: false`, not counted. |
+| S6a2 | A charge whose `cs_` order id is ours but whose `payment_request_uid` is another page | Refused with 409 `session_mismatch` before any change; not counted. (A refund does not check the page reference; whether it should is an open question for the owner.) |
+| S6b | A callback signed with a previous secret, kept while an unfinished order opened with it exists (up to 3 days after that order's `expires_at`) | Confirms only an order that secret opened. For another order: a refund or dispute is counted as unread; a charge is answered `applied: false`, not counted. |
 | S6c | A callback signed with a secret this store never had | Refused with 401; not counted as unread. |
 | S7 | Declined card | Non-`000` status, nothing applied, the buyer can retry. |
 

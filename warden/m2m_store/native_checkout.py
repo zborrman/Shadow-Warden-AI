@@ -791,6 +791,12 @@ def handle_webhook(slug: str, provider: str, raw: bytes, headers: Any) -> dict[s
     if provider == "payplus" and not event["session_id"] and event["ref"]:
         # No order id in the more_info fields: the page reference this store recorded names it.
         event["session_id"] = _session_for_page(store["id"], event["ref"])
+    if provider == "payplus" and not event["session_id"]:
+        # Neither the more_info fields nor the page reference name an order of this store: the
+        # same answer _apply gives an unknown order (a refund is counted, a charge is ignored).
+        if event["state"] in REVERSALS:
+            return _unread(store, provider, f"{event['type']} names no order of this store")
+        return {"received": True, "applied": False}
     if event["state"] in REVERSALS and not event["session_id"] and not event.get("payment_ref"):
         # Every Checkout Session payment has a PaymentIntent, so this cannot be matched to an order.
         return _unread(store, provider, f"{event['type']} names no payment")
