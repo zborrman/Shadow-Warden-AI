@@ -247,3 +247,12 @@ test('air pallets respect the aircraft and lose no box', () => {
 test('freight is the rate per chargeable kilogram plus the fees', () => {
   near(P.airCost(160, 4.5, 80), 800, 1e-9)
 })
+
+test('loose boxes fly even when no box fits the sea pallet', () => {
+  const goods = { product: { l: 1400, w: 200, h: 200 }, productKg: 5, padding: 3, style: '0201', caliper: board('eu-c').caliper, gsm: board('eu-c').gsm }
+  assert.deepEqual(P.suggest(1, goods, null, input(), true), [])
+  const b = P.looseBox(1, goods, null, true)
+  assert.ok(b.outside.l > 1400)
+  assert.equal(P.planAir(b, input(), 10, air('loose')).packages, 10)
+  assert.equal(P.planAir(b, input(), 10, air('belly')), null)
+})

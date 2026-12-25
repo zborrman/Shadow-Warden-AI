@@ -2,13 +2,13 @@
 // Catalogue of package marks and the print side of the blank. Data: lib/packMarks.ts.
 import { useState } from 'react'
 import { Trash2 } from 'lucide-react'
-import { MARKS, MARKS_CHECKED, type Chosen, type Mark, type MarkGroup, type Placed, type Rule, type Shape } from '@/lib/packMarks'
-import type { Flat, Part, Pt, Zone } from '@/lib/packStyles'
+import { MARKS, MARKS_CHECKED, MM_MAX, minMm, type Chosen, type Mark, type MarkGroup, type Placed, type Rule, type Shape } from '@/lib/packMarks'
+import { zoneKey, type Flat, type Part, type Pt, type Zone } from '@/lib/packStyles'
 import { NumField, Pick, type Units } from './fields'
 
 const GROUPS: MarkGroup[] = ['Handling', 'Recycling', 'Regulatory', 'Seller data', 'Licensed logos']
 const RULE: Record<Rule, [string, string]> = {
-  free: ['Free to print', 'text-emerald-400'], applies: ['Only if it applies', 'text-amber-400'], licence: ['Licence needed', 'text-red-400'],
+  info: ['General information', 'text-slate-400'], applies: ['Only if it applies', 'text-amber-400'], licence: ['Licence needed', 'text-red-400'],
 }
 export type Where = 'top' | 'middle' | 'bottom'
 const path = (pts: Pt[], closed: boolean) => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(2)} ${y.toFixed(2)}`).join('') + (closed ? 'Z' : '')
@@ -67,9 +67,9 @@ export function MarkCatalogue({ chosen, onChange, zones, placed, units, big, whe
                   </div>
                   <p className="text-xs text-slate-400">{m.note}</p>
                   <div className="grid gap-2 sm:grid-cols-3">
-                    <NumField label="Height" kind="len" units={units} value={c.mm} onChange={v => patch(c.key, { mm: v ?? 0 })} min={m.min ?? 3} max={300} />
-                    <Pick label="Panel" value={c.zone === null || !zones[c.zone] ? '' : String(c.zone)} onChange={v => patch(c.key, { zone: v === '' ? null : Number(v) })}
-                          options={[['', 'Best panel'], ...zones.map((_, i): [string, string] => [String(i), `Panel ${i + 1}`])]} />
+                    <NumField label="Height" kind="len" units={units} value={c.mm} onChange={v => patch(c.key, { mm: v })} min={minMm(m)} max={MM_MAX} />
+                    <Pick label="Panel" value={zones.some(z => zoneKey(z) === c.zone) ? c.zone! : ''} onChange={v => patch(c.key, { zone: v || null })}
+                          options={[['', 'Best panel'], ...zones.map((z, i): [string, string] => [zoneKey(z), `Panel ${i + 1}`])]} />
                     {m.text && (
                       <label className="block text-xs text-slate-400">{m.text[0]}
                         <input className="input mt-1 w-full" maxLength={24} value={c.value} onChange={e => patch(c.key, { value: e.target.value })} />

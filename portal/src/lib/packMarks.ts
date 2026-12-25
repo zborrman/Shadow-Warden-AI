@@ -11,8 +11,8 @@ export type Shape =
   | { k: 'line'; pts: Pt[]; w: number; closed?: boolean }
   | { k: 'text'; text: string; x: number; y: number; size: number }
 export type MarkGroup = 'Handling' | 'Recycling' | 'Regulatory' | 'Seller data' | 'Licensed logos'
-/** free: anyone may print it. applies: only when the statement is true. licence: ask the owner first. */
-export type Rule = 'free' | 'applies' | 'licence'
+/** info: general handling or product data. applies: only when the statement is true. licence: ask the owner first. */
+export type Rule = 'info' | 'applies' | 'licence'
 export type Mark = {
   id: string; group: MarkGroup; name: string; note: string; rule: Rule
   /** Width of the drawing when it is 100 high. */
@@ -57,29 +57,29 @@ const frame = (id: string, name: string, note: string): Mark => ({
 const half = (x: number): Shape => F([x + 5, 0], ...arc(x, 50, 50, 270, 90), [x + 5, 100], [x + 5, 85], ...arc(x, 50, 35, 90, 270), [x + 5, 15])
 
 export const MARKS: Mark[] = [
-  { id: 'up', group: 'Handling', name: 'This way up', note: 'ISO 780. Upright sides, near the upper corners.', rule: 'free', w: 84, mm: 100,
+  { id: 'up', group: 'Handling', name: 'This way up', note: 'ISO 780. Upright sides, near the upper corners.', rule: 'info', w: 84, mm: 100,
     art: () => [0, 44].map(d => F([20 + d, 2], [38 + d, 30], [27 + d, 30], [27 + d, 80], [13 + d, 80], [13 + d, 30], [2 + d, 30])).concat(F(...box(2, 88, 82, 97))) },
-  { id: 'fragile', group: 'Handling', name: 'Fragile', note: 'ISO 780. All four upright sides, near an upper corner.', rule: 'free', w: 60, mm: 100,
+  { id: 'fragile', group: 'Handling', name: 'Fragile', note: 'ISO 780. All four upright sides, near an upper corner.', rule: 'info', w: 60, mm: 100,
     art: () => [C(5, [8, 4], [52, 4], ...arc(30, 34, 22, 0, 180)), L(5, [30, 56], [30, 93]), L(6, [10, 94], [50, 94]), L(3.5, [32, 6], [25, 18], [35, 26], [28, 40])] },
-  { id: 'dry', group: 'Handling', name: 'Keep away from rain', note: 'ISO 780. The package must stay dry.', rule: 'free', w: 90, mm: 100,
+  { id: 'dry', group: 'Handling', name: 'Keep away from rain', note: 'ISO 780. The package must stay dry.', rule: 'info', w: 90, mm: 100,
     art: () => [F(...arc(45, 56, 38, 180, 360)), L(5, [45, 56], ...arc(36, 86, 9, 0, 180)), ...[14, 34, 56, 76].map(x => L(4, [x + 3, 1], [x - 1, 12]))] },
-  { id: 'sun', group: 'Handling', name: 'Keep away from sunlight', note: 'ISO 780. For goods that heat or light can harm.', rule: 'free', w: 90, mm: 100,
+  { id: 'sun', group: 'Handling', name: 'Keep away from sunlight', note: 'ISO 780. For goods that heat or light can harm.', rule: 'info', w: 90, mm: 100,
     art: () => [F(...arc(45, 22, 10, 0, 351)), ...[0, 45, 90, 135, 180, 225, 270, 315].map(a => L(4, arc(45, 22, 14, a, a + 1)[0], arc(45, 22, 21, a, a + 1)[0])), L(6, [6, 68], [45, 49], [84, 68]), C(5, ...box(26, 70, 64, 96))] },
-  { id: 'hooks', group: 'Handling', name: 'Use no hooks', note: 'ISO 780. For bags and soft packs.', rule: 'free', w: 90, mm: 100,
+  { id: 'hooks', group: 'Handling', name: 'Use no hooks', note: 'ISO 780. For bags and soft packs.', rule: 'info', w: 90, mm: 100,
     art: () => [L(7, [28, 12], [66, 12]), L(7, [47, 12], ...arc(31, 62, 16, 0, 190)), ...X(5, 5, 85, 95)] },
-  { id: 'nostack', group: 'Handling', name: 'Do not stack', note: 'ISO 780. Nothing may stand on this package.', rule: 'free', w: 90, mm: 100,
+  { id: 'nostack', group: 'Handling', name: 'Do not stack', note: 'ISO 780. Nothing may stand on this package.', rule: 'info', w: 90, mm: 100,
     art: () => [F(...box(20, 60, 70, 95)), C(5, ...box(22, 20, 68, 52)), ...X(5, 5, 85, 95)] },
-  { id: 'stackn', group: 'Handling', name: 'Stacking limit, number', note: 'ISO 780. How many of the same packages may stand on top.', rule: 'free', w: 80, mm: 100, text: ['Packages on top', '5'],
+  { id: 'stackn', group: 'Handling', name: 'Stacking limit, number', note: 'ISO 780. How many of the same packages may stand on top.', rule: 'info', w: 80, mm: 100, text: ['Packages on top', '5'],
     art: v => [F(...box(12, 70, 68, 97)), C(5, ...box(14, 37, 66, 65)), T(v, 40, 59, 24, 44), C(4, ...box(14, 5, 66, 31)), ...X(14, 5, 66, 31, 4)] },
-  { id: 'stackkg', group: 'Handling', name: 'Stacking limit, weight', note: 'ISO 780. The most weight allowed on top.', rule: 'free', w: 90, mm: 100, text: ['Weight on top', '50 kg max'],
+  { id: 'stackkg', group: 'Handling', name: 'Stacking limit, weight', note: 'ISO 780. The most weight allowed on top.', rule: 'info', w: 90, mm: 100, text: ['Weight on top', '50 kg max'],
     art: v => [T(v, 45, 17, 18, 86), L(6, [45, 24], [45, 42]), F([33, 40], [57, 40], [45, 56]), L(6, [5, 61], [85, 61]), F(...box(15, 67, 75, 97))] },
-  { id: 'temp', group: 'Handling', name: 'Temperature limits', note: 'ISO 780. Storage and transport range.', rule: 'free', w: 110, mm: 100, text: ['Range', '2-8 °C'],
+  { id: 'temp', group: 'Handling', name: 'Temperature limits', note: 'ISO 780. Storage and transport range.', rule: 'info', w: 110, mm: 100, text: ['Range', '2-8 °C'],
     art: v => [C(5, ...arc(22, 14, 9, 180, 360), [31, 66], ...arc(22, 80, 16, -55, 235), [13, 66]), F(...arc(22, 80, 9, 0, 351)), L(5, [22, 80], [22, 34]), L(4, [40, 24], [104, 24]), L(4, [40, 66], [104, 66]), T(v, 72, 51, 20, 64)] },
-  { id: 'cog', group: 'Handling', name: 'Centre of gravity', note: 'ISO 780. Printed where the centre really is.', rule: 'free', w: 100, mm: 100,
+  { id: 'cog', group: 'Handling', name: 'Centre of gravity', note: 'ISO 780. Printed where the centre really is.', rule: 'info', w: 100, mm: 100,
     art: () => [C(5, ...arc(50, 50, 32, 0, 351)), L(5, [50, 3], [50, 97]), L(5, [3, 50], [97, 50])] },
-  { id: 'clamp', group: 'Handling', name: 'Clamp as shown', note: 'ISO 780. Sides where a clamp truck may hold it.', rule: 'free', w: 110, mm: 100,
+  { id: 'clamp', group: 'Handling', name: 'Clamp as shown', note: 'ISO 780. Sides where a clamp truck may hold it.', rule: 'info', w: 110, mm: 100,
     art: () => [C(5, ...box(34, 10, 76, 90)), F(...box(22, 25, 28, 75)), F(...box(82, 25, 88, 75)), F([4, 38], [20, 50], [4, 62]), F([106, 38], [90, 50], [106, 62])] },
-  { id: 'noroll', group: 'Handling', name: 'Do not roll', note: 'ISO 780. The package must not be rolled or tipped over.', rule: 'free', w: 100, mm: 100,
+  { id: 'noroll', group: 'Handling', name: 'Do not roll', note: 'ISO 780. The package must not be rolled or tipped over.', rule: 'info', w: 100, mm: 100,
     art: () => [C(5, [50, 30], [76, 56], [50, 82], [24, 56]), L(5, ...arc(50, 56, 42, 215, 315)), F([90, 34], [70, 30], [84, 16]), ...X(5, 8, 95, 95)] },
 
   { id: 'mobius', group: 'Recycling', name: 'Recyclable', note: 'The Möbius loop, ISO 7000-1135. In the US the claim must hold where you sell (FTC Green Guides).', rule: 'applies', w: 100, mm: 12, art: () => loop(56, 50, 15) },
@@ -100,11 +100,11 @@ export const MARKS: Mark[] = [
 
   { id: 'origin', group: 'Seller data', name: 'Country of origin', note: 'US Customs asks for it in English on imported goods (19 U.S.C. 1304).', rule: 'applies', w: 260, mm: 8, text: ['Country', 'China'],
     art: v => [T('MADE IN', 130, 42, 40, 250), T(v.toUpperCase(), 130, 92, 44, 250)] },
-  { id: 'barcode', group: 'Seller data', name: 'Barcode area', note: 'Room for an EAN-13 or UPC-A at full size, 37.3 × 25.9 mm with quiet zones. Put a real barcode here.', rule: 'free', w: 144, mm: 25.93, min: 20.7,
+  { id: 'barcode', group: 'Seller data', name: 'Barcode area', note: 'Room for an EAN-13 or UPC-A at full size, 37.3 × 25.9 mm with quiet zones. Put a real barcode here.', rule: 'info', w: 144, mm: 25.93, min: 20.7,
     art: () => [C(2, ...box(1, 1, 143, 99)), T('Barcode', 72, 50, 20, 120), T('EAN-13 or UPC-A', 72, 72, 13, 120)] },
-  { id: 'lot', group: 'Seller data', name: 'Batch and date area', note: 'Empty field for a printer or a stamp.', rule: 'free', w: 240, mm: 14, text: ['Heading', 'LOT / EXP'],
+  { id: 'lot', group: 'Seller data', name: 'Batch and date area', note: 'Empty field for a printer or a stamp.', rule: 'info', w: 240, mm: 14, text: ['Heading', 'LOT / EXP'],
     art: v => [C(2.5, ...box(2, 2, 238, 98)), T(v, 120, 28, 20, 220)] },
-  { id: 'maker', group: 'Seller data', name: 'Maker or importer', note: 'Room for a name and address. EU product safety rules ask for the maker and an EU contact.', rule: 'free', w: 300, mm: 14, text: ['First line', 'Company name'],
+  { id: 'maker', group: 'Seller data', name: 'Maker or importer', note: 'Room for a name and address. EU product safety rules ask for the maker and an EU contact.', rule: 'info', w: 300, mm: 14, text: ['First line', 'Company name'],
     art: v => [C(2.5, ...box(2, 2, 298, 98)), T(v, 150, 36, 22, 280), T('address and contact', 150, 68, 16, 280)] },
 
   frame('fsc', 'FSC', 'Needs a supplier with an FSC certificate, or a promotional licence from FSC.'),
@@ -114,7 +114,16 @@ export const MARKS: Mark[] = [
   frame('ukca', 'UKCA', 'Great Britain, after the conformity steps. Use the government artwork.'),
 ]
 
-export type Chosen = { key: number; id: string; value: string; mm: number; zone: number | null }
+export type Chosen = { key: number; id: string; value: string
+  /** Null while the field is empty. */
+  mm: number | null
+  /** `zoneKey` of the panel the seller picked, or null for the best one. */
+  zone: string | null
+}
+const MM_MIN = 3
+export const MM_MAX = 300
+export const minMm = (m: Mark) => m.min ?? MM_MIN
+export const sizeOk = (c: Chosen): c is Chosen & { mm: number } => c.mm !== null && c.mm >= minMm(MARKS.find(m => m.id === c.id)!) && c.mm <= MM_MAX
 export type Placed = {
   key: number; shapes: Shape[]; mm: number
   /** Maps the drawing to millimetres on the mirrored blank. */
@@ -127,14 +136,25 @@ const inPoly = ([x, y]: Pt, poly: Pt[]) => {
   poly.forEach(([a, b], i) => { const [c, d] = poly[(i + 1) % poly.length]; if (b > y !== d > y && x < ((c - a) * (y - b)) / (d - b) + a) odd = !odd })
   return odd
 }
+/** True when the segment runs through the inside of the box; touching its edge is fine. */
+const crosses = ([ax, ay]: Pt, [bx, by]: Pt, x0: number, y0: number, x1: number, y1: number) => {
+  let from = 0, to = 1
+  for (const [a, d, lo, hi] of [[ax, bx - ax, x0 + 1e-6, x1 - 1e-6], [ay, by - ay, y0 + 1e-6, y1 - 1e-6]]) {
+    if (Math.abs(d) < 1e-12) { if (a <= lo || a >= hi) return false; continue }
+    from = Math.max(from, Math.min((lo - a) / d, (hi - a) / d)); to = Math.min(to, Math.max((lo - a) / d, (hi - a) / d))
+  }
+  return from < to
+}
 /** The first of equal panels wins: it is the front one. */
 export const bestZone = (z: Zone[]) => z.reduce((b, v, i) => (v.score > z[b].score * 1.02 ? i : b), 0)
 
-/** Lays the marks of every panel in centred rows, upright on the finished package. */
+/** Lays the marks of every panel in centred rows, upright on the finished package. A mark with a size out of range is left out. */
 export function placeMarks(chosen: Chosen[], zones: Zone[], where: 'top' | 'middle' | 'bottom' = 'middle'): Placed[] {
   const out: Placed[] = [], best = zones.length ? bestZone(zones) : -1
+  const names = zones.map(z => `${z.part}:${z.panel}`), sized = chosen.filter(sizeOk)
+  const target = (c: Chosen) => { const i = c.zone === null ? -1 : names.indexOf(c.zone); return i < 0 ? best : i }
   zones.forEach((z, zi) => {
-    const own = chosen.filter(c => (c.zone !== null && zones[c.zone] ? c.zone : best) === zi).map(c => ({ c, m: MARKS.find(m => m.id === c.id)! }))
+    const own = sized.filter(c => target(c) === zi).map(c => ({ c, m: MARKS.find(m => m.id === c.id)! }))
     if (!own.length) return
     const cos = Math.cos(z.angle), sin = Math.sin(z.angle)
     const back = ([x, y]: Pt): Pt => [x * cos + y * sin, -x * sin + y * cos], turn = ([x, y]: Pt): Pt => [x * cos - y * sin, x * sin + y * cos]
@@ -152,13 +172,13 @@ export function placeMarks(chosen: Chosen[], zones: Zone[], where: 'top' | 'midd
       let x = (x0 + x1 - r.w) / 2
       for (const { o, w } of r.items) {
         const left = x, top = y + (r.h - o.c.mm) / 2, k = o.c.mm / 100
-        const corners: Pt[] = [[left, top], [left + w, top], [left + w, top + o.c.mm], [left, top + o.c.mm]]
-        const spots = [...corners, [left + w / 2, top + o.c.mm / 2] as Pt].map(turn)
-        const covers = (q: Pt) => { const [a, b] = back(q); return a > left && a < left + w && b > top && b < top + o.c.mm }
+        // Inside when the centre is, and no edge of the panel or of a hole runs through the mark.
+        const centre = turn([left + w / 2, top + o.c.mm / 2])
+        const clear = (loop: Pt[]) => { const q = loop.map(back); return !q.some((a, i) => crosses(a, q[(i + 1) % q.length], left, top, left + w, top + o.c.mm)) }
         out.push({
           key: o.c.key, mm: o.c.mm, zone: zi, angle: z.angle, shapes: o.m.art(o.c.value),
           at: ([a, b]) => turn([left + a * k, top + b * k]),
-          fits: spots.every(q => inPoly(q, z.poly) && !z.holes.some(h => inPoly(q, h))) && !z.holes.some(h => h.some(covers)),
+          fits: inPoly(centre, z.poly) && !z.holes.some(h => inPoly(centre, h)) && [z.poly, ...z.holes].every(clear),
         })
         x += w + gap
       }

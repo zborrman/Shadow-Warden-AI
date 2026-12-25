@@ -21,7 +21,7 @@ export type Part = {
   /** Turn the flat drawing a quarter so a tube reads left to right. */
   turn?: boolean
   /** Blanks that a rigid fold tree cannot describe: curved creases, folded gussets. */
-  flat?: { cut: Seg[]; crease: Seg[] }
+  flat?: { cut: Seg[]; crease: Seg[]; area: number }
   mesh?: (fold: number) => Face[]
   /** Printable areas of a `flat` blank, in its own coordinates, upright as drawn. */
   areas?: Pt[][]
@@ -186,7 +186,8 @@ function drawer(s: Size, t: number, o: { notch?: boolean; pull?: boolean; rolled
   const r = o.rolledWalls ? 2 * t : 0
   const l = s.l + 2 * r + t, w = s.w + 2 * r + t, h = s.h + t
   const ease = 1 + t, W = w + 2 * ease, H = h + 2 * ease, len = (o.two ? 2 : 1) * (l + t)
-  const n = clamp(W * 0.13, 6, 15)
+  // Opposite cuts always leave at least 30% of the sleeve between them.
+  const n = Math.min(clamp(W * 0.13, 6, 15), len * 0.35)
   const arc = (x: number, y: number, dir: 1 | -1): Pt[] =>
     Array.from({ length: 13 }, (_, i) => { const a = (Math.PI * i) / 12; return [x + dir * n * Math.sin(a), y - dir * n * Math.cos(a)] as Pt })
   // Half circles at both open ends of the top and bottom panels.
@@ -232,6 +233,8 @@ function pillow(s: Size, t: number): Part[] {
   }
   crease.push([d, arcW, d + l, arcW], [d, 2 * arcW, d + l, 2 * arcW])
   cut.push([d, 0, d + l, 0], [d, 2 * arcW, d + 5, 2 * arcW + g], [d + 5, 2 * arcW + g, d + l - 5, 2 * arcW + g], [d + l - 5, 2 * arcW + g, d + l, 2 * arcW])
+  // Two panels with bowed ends (a parabola covers two thirds of its box) and the glue flap.
+  const area = 2 * arcW * (l + (4 / 3) * d) + g * (l - 5)
   const mesh = (f: number): Face[] => {
     const faces: Face[] = [], q = (j: number) => 4 * (j / N) * (1 - j / N)
     const pt = (j: number, end: number, up: number): V3 => [end ? l - d * q(j) : d * q(j), (s.w * j) / N, k + up * k * f * q(j)]
@@ -241,7 +244,7 @@ function pillow(s: Size, t: number): Part[] {
     }
     return faces
   }
-  return [{ name: 'Box', root: { poly: rect(l, 2 * arcW) }, frame: LYING, flat: { cut, crease }, mesh, areas: [0, 1].map(i => rect(l - 2 * d, arcW * 0.8).map(([x, y]) => [x + 2 * d, y + arcW * (i + 0.1)] as Pt)) }]
+  return [{ name: 'Box', root: { poly: rect(l, 2 * arcW) }, frame: LYING, flat: { cut, crease, area }, mesh, areas: [0, 1].map(i => rect(l - 2 * d, arcW * 0.8).map(([x, y]) => [x + 2 * d, y + arcW * (i + 0.1)] as Pt)) }]
 }
 
 function bag(s: Size, t: number): Part[] {
@@ -250,7 +253,7 @@ function bag(s: Size, t: number): Part[] {
   const cut: Seg[] = [[0, 0, xs[4], 0], [xs[4], 0, xs[4], sheet], [xs[4], sheet, 0, sheet], [0, sheet, 0, 0]]
   const crease: Seg[] = [...xs.slice(0, 4).map(x => [x, 0, x, sheet] as Seg), [0, h, xs[4], h], [0, h - w / 2, xs[4], h - w / 2]]
   for (const x of [xs[1], xs[3]]) crease.push([x + w / 2, 0, x + w / 2, sheet], [x, h, x + w / 2, h - w / 2], [x + w / 2, h - w / 2, x + w, h])
-  const y = Math.min(30, h * 0.12), gap = l * 0.18
+  const y = clamp(h * 0.12, 6, 30), gap = l * 0.18
   const holes = [circle(y, l / 2 - gap, 3), circle(y, l / 2 + gap, 3)]
   for (const x0 of [xs[0], xs[2]]) for (const c of [l / 2 - gap, l / 2 + gap]) {
     const p = circle(x0 + c, y, 3)
@@ -259,7 +262,7 @@ function bag(s: Size, t: number): Part[] {
   const root = tube(four(l + t, w + t), h, 90, i => ({
     holes: i % 2 ? undefined : holes, bottom: { poly: rect((i % 2 ? w : l) + t, Math.min((w + t) / 2, i % 2 ? l : Infinity)) },
   }))
-  return [{ name: 'Bag', root, frame: STANDING, turn: true, flat: { cut, crease },
+  return [{ name: 'Bag', root, frame: STANDING, turn: true, flat: { cut, crease, area: xs[4] * sheet - 4 * polyArea(circle(0, 0, 3)) },
     areas: [0, 1, 2, 3].map(i => [[xs[i], 40], [xs[i + 1], 40], [xs[i + 1], h], [xs[i], h]] as Pt[]) }]
 }
 
@@ -393,7 +396,8 @@ export const PACK_STYLES: PackStyle[] = [
   }),
   def('pillow', 'Kraft and gift', 'Pillow box', 'Curved ends close without glue, for scarves, soap and jewellery.', [140, 90, 30], ['kraft', 'white'], pillow,
     { l: 'Length', w: 'Width', h: 'Thickness in the middle' }, s => (s.h > s.w * 0.6 || s.h > s.l * 0.6 ? 'A pillow box must stay flat: keep the thickness under 60% of the length and the width.' : null)),
-  def('bag', 'Kraft and gift', 'Paper bag', 'Side gussets, a flat bottom and holes for a cord.', [180, 80, 240], ['paper'], bag, { l: 'Width', w: 'Depth', h: 'Height' }),
+  def('bag', 'Kraft and gift', 'Paper bag', 'Side gussets, a flat bottom and holes for a cord.', [180, 80, 240], ['paper'], bag, { l: 'Width', w: 'Depth', h: 'Height' },
+    s => (s.h < s.w / 2 + 10 ? 'Make the bag taller or less deep: the bottom folds need half the depth, with room left for the handle holes.' : null)),
   def('envelope', 'Kraft and gift', 'Envelope', 'Side and bottom flaps are glued, the top flap closes it.', [230, 160, 0], ['paper', 'kraft', 'white'], (s, t) => {
     const l = s.l + 4 + t, w = s.w + 4 + t, g = clamp(l * 0.1, 10, 25)
     const flap = (d: number, c: number): Panel => ({ poly: [[0, 0], [l, 0], [l - c, d], [c, d]] })
@@ -486,8 +490,13 @@ export function flatten(part: Part): Flat {
   const x0 = Math.min(...xs), y0 = Math.min(...ys)
   const move = ([a, b, c, d]: Seg): Seg => [a - x0, b - y0, c - x0, d - y0]
   const width = Math.max(...xs) - x0, height = Math.max(...ys) - y0
-  return { width, height, cut: cut.map(move), crease: crease.map(move), x0, y0, area: part.flat ? width * height : panelArea(part.root) }
+  return { width, height, cut: cut.map(move), crease: crease.map(move), x0, y0, area: part.flat ? part.flat.area : panelArea(part.root) }
 }
+
+/** jsPDF cuts a page off at 14,400 pt without a word, so a larger blank must not be exported. */
+export const PDF_MAX = 5080
+export const PDF_MARGIN = 15, PDF_HEAD = 14
+export const fitsPdf = (f: Flat) => Math.max(f.width, f.height + PDF_HEAD) + 2 * PDF_MARGIN <= PDF_MAX
 
 /** All blanks side by side on one sheet, for one drawing file. */
 export function sheet(flats: Flat[], gap = 10): Flat {
@@ -513,6 +522,9 @@ export type Zone = {
   /** Higher is a better place for print: large, outside and in view. */
   score: number
 }
+
+/** Names a panel whatever its place in the list, which changes with the size. */
+export const zoneKey = (z: Zone) => `${z.part}:${z.panel}`
 
 export function zones(parts: Part[], flats: Flat[]): Zone[] {
   const out: Zone[] = []

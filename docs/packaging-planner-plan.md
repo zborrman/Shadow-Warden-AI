@@ -41,7 +41,7 @@ no copy may say "the 30 most used". Code: `portal/src/lib/packStyles.ts`,
 ### Marks
 
 `portal/src/lib/packMarks.ts`: handling, recycling, regulatory, seller data and licensed logos. Each
-carries a rule: free to print, only if it applies, or licence needed. Drawings are our own
+carries a rule: general information, only if it applies, or licence needed. Drawings are our own
 simplifications. **Logos that belong to someone (FSC, Green Dot, How2Recycle, Triman, UKCA) are never
 drawn**, only a labelled frame. Marks print on the outside, so the print page is the mirrored blank.
 

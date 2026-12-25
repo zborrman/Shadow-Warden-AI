@@ -4,7 +4,7 @@
 import { jsPDF } from 'jspdf'
 import { forDrawing, type Dieline, type Rect } from '@/lib/packaging'
 import type { Placed } from '@/lib/packMarks'
-import type { Flat } from '@/lib/packStyles'
+import { PDF_HEAD, PDF_MARGIN, fitsPdf, type Flat } from '@/lib/packStyles'
 
 export type PlanPdf = {
   title: string; made: string; note: string
@@ -15,13 +15,14 @@ export type PlanPdf = {
   floors: { caption: string; l: number; w: number; rects: Rect[] }[]
 }
 
-const M = 15, W = 210, H = 297
+const M = PDF_MARGIN, W = 210, H = 297
 // jsPDF's built-in fonts are WinAnsi only.
 const ascii = (s: string) => s.replace(/[^\x20-\xff“”’–—•]/g, '?')
 
 /** One blank per page at full size, to print, cut out and fold. */
 export function blankPdf(title: string, note: string, blanks: { name: string; flat: Flat; marks: Placed[] }[]): jsPDF {
-  const size = (f: Flat): [number, number] => [Math.max(f.width + 2 * M, 150), f.height + 2 * M + 14]
+  if (!blanks.every(b => fitsPdf(b.flat))) throw new Error('This blank is larger than a PDF page can be.')
+  const size = (f: Flat): [number, number] => [Math.max(f.width + 2 * M, 150), f.height + 2 * M + PDF_HEAD]
   const turn = ([w, h]: [number, number]) => (w > h ? 'landscape' as const : 'portrait' as const)
   const first = size(blanks[0].flat)
   const doc = new jsPDF({ unit: 'mm', format: first, orientation: turn(first) })
@@ -29,7 +30,7 @@ export function blankPdf(title: string, note: string, blanks: { name: string; fl
     if (i) { const s = size(flat); doc.addPage(s, turn(s)) }
     doc.setFont('helvetica', 'bold').setFontSize(10).text(ascii(`${title}: ${name}`), M, M)
     doc.setFont('helvetica', 'normal').setFontSize(7).text(ascii(note), M, M + 5)
-    const y = M + 14
+    const y = M + PDF_HEAD
     doc.setDrawColor(0).setLineWidth(0.25).setLineDashPattern([], 0)
     for (const s of flat.cut) doc.line(M + s[0], y + s[1], M + s[2], y + s[3])
     doc.setLineDashPattern([2, 1.5], 0).setLineWidth(0.2)
@@ -40,7 +41,7 @@ export function blankPdf(title: string, note: string, blanks: { name: string; fl
     doc.addPage(s, turn(s))
     doc.setTextColor(0).setFont('helvetica', 'bold').setFontSize(10).text(ascii(`${title}: ${name}, print side`), M, M)
     doc.setFont('helvetica', 'normal').setFontSize(7).text('Full size, seen from the outside, so the blank is mirrored. Replace the marks with official artwork before printing.', M, M + 5)
-    const y = M + 14, flip = (x: number) => M + flat.width - x
+    const y = M + PDF_HEAD, flip = (x: number) => M + flat.width - x
     doc.setDrawColor(170).setLineDashPattern([], 0).setLineWidth(0.2)
     for (const c of flat.cut) doc.line(flip(c[0]), y + c[1], flip(c[2]), y + c[3])
     doc.setLineDashPattern([2, 1.5], 0)

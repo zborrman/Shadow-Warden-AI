@@ -5,8 +5,8 @@ import { useId, useMemo, useState } from 'react'
 import { Download } from 'lucide-react'
 import { Panel } from '@/components/ui/settings'
 import { dielineDxf } from '@/lib/packaging'
-import { MATERIALS, PACK_STYLES, flatten, outsideSize, sheet, zones, type Flat, type Group, type PackStyle, type Size } from '@/lib/packStyles'
-import { placeMarks, type Chosen } from '@/lib/packMarks'
+import { MATERIALS, PACK_STYLES, PDF_MAX, fitsPdf, flatten, outsideSize, sheet, zones, type Flat, type Group, type PackStyle, type Size } from '@/lib/packStyles'
+import { placeMarks, sizeOk, type Chosen } from '@/lib/packMarks'
 import { FoldView } from './fold'
 import { MarkCatalogue, PrintView, type Where } from './marks'
 import { NumField, Pick, Tick, dims, len, type Units } from './fields'
@@ -50,7 +50,7 @@ export function Designer({ units, save, onPack }: {
   const pickMaterial = (m: string) => { setMaterialId(m); setT(materialOf(m).t) }
   const pickStyle = (s: PackStyle) => {
     setStyle(s); setL(s.start.l); setW(s.start.w); setH(s.start.h); setFold(100)
-    // Panels are numbered per style, so every mark goes back to the best panel.
+    // Another style has other panels, so every mark goes back to the best one.
     setMarks(m => m.map(c => ({ ...c, zone: null })))
     if (!s.materials.includes(materialId)) pickMaterial(s.materials[0])
   }
@@ -68,10 +68,11 @@ export function Designer({ units, save, onPack }: {
   const placed = useMemo(() => (made ? placeMarks(marks, made.zones, where) : []), [made, marks, where])
 
   const fill = `rgb(${material.color.join(',')})`
+  const tooBig = !!made && !made.flats.every(fitsPdf), badMark = !marks.every(sizeOk)
   const grams = made ? (made.all.area / 1e6) * material.gsm : 0
   const file = (ext: string) => `${style.id}-${[l, w, h].filter((v, i) => style.fields[(['l', 'w', 'h'] as const)[i]] && v).map(v => Math.round(v!)).join('x')}mm.${ext}`
   async function downloadPdf() {
-    if (!made) return
+    if (!made || tooBig || badMark) return
     const { blankPdf } = await import('@/lib/packagingPdf')
     blankPdf(style.name, `Full size: print at 100%. Solid lines are cut, dashed lines are creased. Seen from the inside. ${material.name}. First draft for your box maker.`,
       made.parts.map((p, i) => ({ name: p.name, flat: made.flats[i], marks: placed.filter(m => made.zones[m.zone].part === i) }))).save(file('pdf'))
@@ -168,7 +169,7 @@ export function Designer({ units, save, onPack }: {
                     ))}
                   </dl>
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" className="btn-primary" onClick={downloadPdf}><Download width={16} height={16} aria-hidden /> Template, full size (PDF)</button>
+                    <button type="button" className="btn-primary disabled:opacity-50" disabled={tooBig || badMark} onClick={downloadPdf}><Download width={16} height={16} aria-hidden /> Template, full size (PDF)</button>
                     <button type="button" className="btn-secondary" onClick={() => save(dielineDxf(made.all), 'application/dxf', file('dxf'))}><Download width={16} height={16} aria-hidden /> Blank for the box maker (DXF)</button>
                     {style.group !== 'Shipping' && style.id !== 'envelope' && (
                       <button type="button" className="btn-secondary" onClick={() => {
@@ -178,6 +179,8 @@ export function Designer({ units, save, onPack }: {
                       }}>Plan its shipping box</button>
                     )}
                   </div>
+                  {tooBig && <p className="text-sm text-amber-200" role="status">This blank is larger than a PDF page can be ({len(PDF_MAX, units)}). Use the DXF file.</p>}
+                  {badMark && <p className="text-sm text-amber-200" role="status">Fix the height of the marks shown in red to download the PDF.</p>}
                   <p className="text-xs text-slate-400">
                     A first draft. Print it, fold a sample with your product inside, and let the box maker set the final creases, locks and glue areas. For food, ask for board that is approved for food contact.
                   </p>

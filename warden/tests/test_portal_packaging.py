@@ -51,7 +51,7 @@ def test_the_screen_says_it_is_an_estimate():
 
 
 def test_no_promise_is_made():
-    banned = re.compile(r"certified|guarante|compliant|amazon[- ]approved|safe to stack|will not collapse", re.I)
+    banned = re.compile(r"certified|guarante|compliant|amazon[- ]approved|safe to stack|will not collapse|free to print|anyone may print", re.I)
     for src in (UI, LIB, PDF, STYLES, MARKS):
         assert not banned.search(src), banned.search(src)
 

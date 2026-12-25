@@ -147,7 +147,7 @@ test('marks stand upright and outside on every style', () => {
   for (const s of P.PACK_STYLES) {
     const parts = s.build(s.start, 0.5), flats = parts.map(P.flatten), zones = P.zones(parts, flats)
     assert.ok(zones.length, s.id)
-    const placed = M.placeMarks(zones.map((_, i) => ({ key: i, id: 'up', value: '', mm: 5, zone: i })), zones)
+    const placed = M.placeMarks(zones.map((_, i) => ({ key: i, id: 'up', value: '', mm: 5, zone: P.zoneKey(zones[i]) })), zones)
     assert.equal(placed.length, zones.length)
     const faces = P.foldParts(parts)
     for (const p of placed) {
@@ -178,8 +178,72 @@ test('equal panels print on the front one', () => {
 test('a mark that is too large or sits on a hole is reported', () => {
   const s = style('window'), parts = s.build(s.start, 0.5), zones = P.zones(parts, parts.map(P.flatten))
   const holed = zones.findIndex(z => z.holes.length), free = zones.findIndex(z => !z.holes.length && z.poly.length === 4)
-  const fit = (zone, mm) => M.placeMarks([{ key: 1, id: 'ce', value: '', mm, zone }], zones)[0].fits
+  const fit = (zone, mm) => M.placeMarks([{ key: 1, id: 'ce', value: '', mm, zone: P.zoneKey(zones[zone]) }], zones)[0].fits
   assert.equal(fit(holed, 10), false)
   assert.equal(fit(free, 10), true)
-  assert.equal(fit(free, 400), false)
+  assert.equal(fit(free, 300), false)
+})
+
+test('a mark over a notch in the panel edge is reported', () => {
+  const l = 90, w = 70
+  const poly = [[0, 0], [l, 0], [l, 52.5], [68.4, 52.5], [68.4, 35], [21.6, 35], [21.6, 52.5], [0, 52.5]]
+  const zone = { part: 0, panel: 0, poly, holes: [], angle: 0, score: 1 }
+  const fits = (id, mm) => M.placeMarks([{ key: 1, id, value: 'China', mm, zone: null }], [zone])[0].fits
+  assert.equal(fits('origin', 30), false)
+  assert.equal(fits('origin', 10), true)
+})
+
+test('a mark with no usable height is left out', () => {
+  const s = style('ste'), parts = s.build(s.start, 0.5), zones = P.zones(parts, parts.map(P.flatten))
+  for (const mm of [null, 0, 2, 301, NaN]) {
+    const c = { key: 1, id: 'lot', value: 'LOT', mm, zone: null }
+    assert.equal(M.sizeOk(c), false)
+    assert.deepEqual(M.placeMarks([c], zones), [])
+  }
+})
+
+test('a mark stays on its panel when the size changes the list of panels', () => {
+  const s = style('ste'), at = z => { const parts = s.build(z, 0.5); return P.zones(parts, parts.map(P.flatten)) }
+  const all = at(s.start), few = at({ ...s.start, w: 20, h: 400 })
+  assert.notEqual(all.length, few.length)
+  for (const z of all) {
+    const key = P.zoneKey(z), [p] = M.placeMarks([{ key: 1, id: 'up', value: '', mm: 5, zone: key }], few)
+    const kept = few.some(f => P.zoneKey(f) === key)
+    assert.equal(P.zoneKey(few[p.zone]), kept ? key : P.zoneKey(few[M.bestZone(few)]))
+  }
+})
+
+test('thumb cuts leave board between them', () => {
+  for (const z of [{ l: 20, w: 200, h: 20 }, { l: 20, w: 1500, h: 20 }, style('notch').start]) {
+    const [sleeve] = style('notch').build(z, 0.5), poly = sleeve.root.poly, len = Math.max(...poly.map(p => p[0])), mid = poly.reduce((a, p) => Math.max(a, p[1]), 0) / 2
+    const near = poly.filter(p => Math.abs(p[1] - mid) < 0.01).map(p => p[0])
+    assert.equal(near.length, 2)
+    assert.ok(Math.abs(near[0] - near[1]) >= len * 0.29, JSON.stringify(z))
+  }
+})
+
+test('drawn blanks weigh their cut shape and stay inside it', () => {
+  each((s, m, z, msg) => {
+    for (const part of s.build(z, m.t).filter(p => p.flat)) {
+      const f = P.flatten(part), N = 4000
+      let area = 0
+      for (let i = 0; i < N; i++) {
+        const y = ((i + 0.5) * f.height) / N
+        const xs = f.cut.filter(g => g[1] > y !== g[3] > y).map(g => g[0] + ((y - g[1]) / (g[3] - g[1])) * (g[2] - g[0])).sort((a, b) => a - b)
+        for (let k = 0; k + 1 < xs.length; k += 2) area += ((xs[k + 1] - xs[k]) * f.height) / N
+      }
+      near(f.area / area, 1, 0.005, msg)
+      const ys = f.cut.flatMap(g => [g[1], g[3]])
+      near(Math.min(...ys), 0, 1e-6, msg)
+      near(Math.max(...ys), f.height, 1e-6, msg)
+    }
+  })
+  assert.ok(style('bag').problem({ l: 180, w: 80, h: 20 }))
+  assert.equal(style('bag').problem(style('bag').start), null)
+})
+
+test('a blank larger than a PDF page is refused', () => {
+  const flat = z => P.flatten(style('rsc').build(z, 4)[0])
+  assert.equal(P.fitsPdf(flat(style('rsc').start)), true)
+  assert.equal(P.fitsPdf(flat({ l: 1500, w: 1500, h: 1500 })), false)
 })

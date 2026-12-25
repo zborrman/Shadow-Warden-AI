@@ -465,13 +465,14 @@ export type Suggestion = { count: Dims; product: Dims; box: Box; perPallet: numb
 /** Our own rule of thumb: a taller or longer box tips over or sags easily. */
 export const isSteady = (o: Dims) => o.h <= 2 * o.w && o.l <= 3 * o.w
 
-/** Ways to pack `units` pieces in one box, boxes that stand steadily first, then best container use. `product` is the piece as
- *  it lies in the box; with `upright` it only turns on its base. */
-export function suggest(units: number, i: Omit<BoxInput, 'count'>, m: Market | null, p: PlanInput, upright: boolean, top = 5): Suggestion[] {
+type Packed = Pick<Suggestion, 'count' | 'product' | 'box' | 'ok' | 'steady'>
+
+/** Every box that holds `units` pieces and can be made, whether or not it suits a pallet. */
+function boxesFor(units: number, i: Omit<BoxInput, 'count'>, m: Market | null, upright: boolean): Packed[] {
   const { l, w, h } = i.product
   const lies: Dims[] = upright ? [{ l, w, h }] : [{ l, w, h }, { l, w: h, h: w }, { l: w, w: h, h: l }]
   const seen = new Set<string>()
-  const out: Suggestion[] = []
+  const out: Packed[] = []
   for (const product of lies) for (let a = 1; a <= units; a++) {
     if (units % a) continue
     for (let b = 1; b <= units / a; b++) {
@@ -482,13 +483,28 @@ export function suggest(units: number, i: Omit<BoxInput, 'count'>, m: Market | n
       const key = [box.outside.l, box.outside.w, box.outside.h].map(v => v.toFixed(1)).join('x')
       if (seen.has(key)) continue
       seen.add(key)
-      const plan = planPallet(box, p)
-      if (!plan?.layers) continue
-      const c = planContainer(box, plan, p)
       const s = sorted(box.outside)
       const ok = !m || (s.every((v, k) => v <= m.boxMax[k] + 0.05 && v >= m.boxMin[k] - 0.05) && box.grossKg <= m.boxKg)
-      out.push({ count, product, box, perPallet: plan.boxes * units, perContainer: c.units, ok, steady: isSteady(box.outside) })
+      out.push({ count, product, box, ok, steady: isSteady(box.outside) })
     }
+  }
+  return out
+}
+
+/** The box for loose air freight when none works on the sea pallet: the smallest one, steady boxes first. */
+export function looseBox(units: number, i: Omit<BoxInput, 'count'>, m: Market | null, upright: boolean): Box | null {
+  const size = (o: Dims) => o.l * o.w * o.h
+  return boxesFor(units, i, m, upright).sort((x, y) => Number(y.ok) - Number(x.ok) || Number(y.steady) - Number(x.steady)
+    || size(x.box.outside) - size(y.box.outside))[0]?.box ?? null
+}
+
+/** Ways to pack `units` pieces in one box, boxes that stand steadily first, then best container use. `product` is the piece as
+ *  it lies in the box; with `upright` it only turns on its base. */
+export function suggest(units: number, i: Omit<BoxInput, 'count'>, m: Market | null, p: PlanInput, upright: boolean, top = 5): Suggestion[] {
+  const out: Suggestion[] = []
+  for (const c of boxesFor(units, i, m, upright)) {
+    const plan = planPallet(c.box, p)
+    if (plan?.layers) out.push({ ...c, perPallet: plan.boxes * units, perContainer: planContainer(c.box, plan, p).units })
   }
   return out.sort((x, y) => Number(y.ok) - Number(x.ok) || Number(y.steady) - Number(x.steady) || y.perContainer - x.perContainer
     || y.perPallet - x.perPallet || x.box.blankArea - y.box.blankArea).slice(0, top)
