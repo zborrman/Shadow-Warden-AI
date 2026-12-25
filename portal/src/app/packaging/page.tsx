@@ -7,11 +7,12 @@ import { AlertTriangle, Check as CheckIcon, Download, X } from 'lucide-react'
 import { TopBar } from '@/components/layout/TopBar'
 import { Panel } from '@/components/ui/settings'
 import {
-  BOARDS, CHECKED, CONTAINERS, HUMIDITY, MARKETS, PALLETS, STORAGE, STYLES,
-  alternateLayer, checks, dielineDxf, planContainer, planPallet, suggest,
+  AIR, AIR_CHECKED, BOARDS, CHECKED, CONTAINERS, HUMIDITY, MARKETS, PALLETS, STORAGE, STYLES,
+  airCost, alternateLayer, checks, dielineDxf, planAir, planContainer, planPallet, suggest,
   type Dims, type LimitedBy, type PlanInput, type StyleId, type Suggestion,
 } from '@/lib/packaging'
 import { NumField, Pick, Tick, dims, len, mass, type Units } from './_components/fields'
+import { Designer } from './_components/designer'
 import { DielineView, FloorView, PalletView, floorLabel } from './_components/drawings'
 
 const LIMIT: Record<LimitedBy, string> = {
@@ -44,6 +45,8 @@ function Facts({ rows }: { rows: [string, string][] }) {
 
 export default function PackagingPage() {
   const [units, setUnits] = useState<Units>('us')
+  const [view, setView] = useState<'plan' | 'design'>('plan')
+  const [copied, setCopied] = useState('')
   const [name, setName] = useState('')
   // Product, in mm and kg.
   const [pl, setPl] = useState<number | null>(8 * 25.4)
@@ -81,6 +84,15 @@ export default function PackagingPage() {
   const [storage, setStorage] = useState('0.6')
   const [humidity, setHumidity] = useState('0.68')
   const [margin, setMargin] = useState<number | null>(2)
+  // Air freight.
+  const [airId, setAirId] = useState('belly')
+  const service = AIR.find(s => s.id === airId)!
+  const [divisor, setDivisor] = useState<number | null>(service.divisor)
+  const [currency, setCurrency] = useState('USD')
+  const [rate, setRate] = useState<number | null>(null)
+  const [fees, setFees] = useState<number | null>(0)
+  const pickAir = (id: string) => { setAirId(id); setDivisor(AIR.find(s => s.id === id)!.divisor) }
+  const divisorRange = service.bill === 'lb' ? [100, 250] : [1000, 10_000]
 
   const pickBoard = (id: string) => {
     const b = BOARDS.find(x => x.id === id)!
@@ -138,6 +150,27 @@ export default function PackagingPage() {
     return { boxes, pallets, containers: result.load.pallets ? Math.ceil(pallets / result.load.pallets) : 0 }
   })() : null
 
+  const air = result && shipment && plan && divisor !== null && divisor >= divisorRange[0] && divisor <= divisorRange[1]
+    ? AIR.map(s => ({ s, a: planAir(result.box, plan.input, total!, s.id === airId ? { ...s, divisor } : s) })) : null
+  const flight = air?.find(x => x.s.id === airId)!.a ?? null
+  const money = (v: number) => `${currency} ${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const freight = flight && rate !== null && fees !== null ? airCost(flight.chargeableKg, rate, fees) : null
+  const byVolume = flight !== null && flight.volumeKg > flight.realKg
+  const volume = (m3: number) => (units === 'us' ? `${n(+(m3 * 35.3147).toFixed(1))} cu ft` : `${n(+m3.toFixed(2))} m³`)
+  const airRows: [string, string][] = flight ? [
+    [service.packages === 'pallets' ? 'Pallets' : 'Boxes', n(flight.packages)],
+    ...(service.packages === 'pallets' ? [
+      ['Boxes on a full pallet', n(flight.perPallet)],
+      ['Height of a full pallet', L(flight.palletHeight)],
+      ...(flight.lastHeight ? [['Height of the last pallet', L(flight.lastHeight)]] : []),
+    ] as [string, string][] : []),
+    ['Volume', volume(flight.m3)],
+    ['Real weight', K(flight.realKg)],
+    ['Volume weight', K(flight.volumeKg)],
+    ['You pay for', `${K(flight.chargeableKg)} (${byVolume ? 'volume' : 'real weight'})`],
+    ...(freight !== null ? [['Freight and fees', money(freight)], ['Per piece', money(freight / total!)]] as [string, string][] : []),
+  ] : []
+
   const steps = [
     'Keep every box inside the pallet edge. An overhanging wall carries far less.',
     ...(alternate ? ['Interlock the layers: turn every second layer, as drawn.'] : []),
@@ -188,6 +221,7 @@ export default function PackagingPage() {
       sections: [
         { title: 'Box', rows: rows.box }, { title: 'Pallet', rows: [['Pallet', base.name], ['Layers', layersText], ...rows.pallet] },
         { title: 'Container', rows: [['Container', c.name], ['Pallets', n(result.load.pallets)], ['Boxes', n(result.load.boxes)], ['Pieces', n(result.load.units)], ['Cargo weight', K(result.load.kg)]] },
+        ...(flight ? [{ title: 'By air', rows: [['Service', service.name], ...airRows] as [string, string][] }] : []),
         ...(shipment ? [{ title: 'Shipment', rows: [['Pieces', n(total!)], ['Boxes', n(shipment.boxes)], ['Pallets', n(shipment.pallets)], ['Containers', n(shipment.containers)]] as [string, string][] }] : []),
       ],
       checks: result.list.map(x => ({ mark: x.ok === null ? 'Note' : x.ok ? 'OK' : 'Over', text: x.text })),
@@ -206,9 +240,14 @@ export default function PackagingPage() {
     <>
       <TopBar title="Packaging & Pallets" />
       <div className="mx-auto w-full max-w-7xl space-y-5 p-4 sm:p-6">
+        <div className="flex flex-wrap gap-1" role="group" aria-label="What to work on">
+          {([['plan', 'Shipping plan'], ['design', 'Package designer']] as const).map(([v, t]) => (
+            <button key={v} type="button" className={view === v ? 'btn-primary' : 'btn-secondary'} aria-pressed={view === v} onClick={() => setView(v)}>{t}</button>
+          ))}
+        </div>
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="max-w-2xl text-sm text-slate-300">
-            Enter your product. You get a box to order, a pallet pattern and a container load. These are planning estimates, and what you type stays in this browser.
+            {view === 'design' ? 'Pick one of 30 common package styles and set its size. You get a folded preview and a blank to print or send to the box maker. These are first drafts, and what you type stays in this browser.' : <>Enter your product. You get a box to order, a pallet pattern, a container load and the weight you pay for by air. These are planning estimates, and what you type stays in this browser.</>}
           </p>
           <fieldset className="flex gap-1">
             <legend className="sr-only">Units</legend>
@@ -218,7 +257,15 @@ export default function PackagingPage() {
           </fieldset>
         </div>
 
-        <div className="grid items-start gap-5 lg:grid-cols-[22rem_minmax(0,1fr)]">
+        {/* Hidden, not removed: switching back keeps what was typed. */}
+        <div className={view === 'design' ? '' : 'hidden'}>
+          <Designer units={units} save={save} onPack={(s, text) => {
+            setPl(s.l); setPw(s.w); setPh(s.h); setCopied(text); setView('plan'); window.scrollTo({ top: 0 })
+          }} />
+        </div>
+        {view === 'plan' && copied && <p className="card p-4 text-sm text-slate-200" role="status">{copied}</p>}
+
+        <div className={view === 'plan' ? 'grid items-start gap-5 lg:grid-cols-[22rem_minmax(0,1fr)]' : 'hidden'}>
           <div className="space-y-5">
             <Panel title="Product">
               <div className="space-y-3 px-5 py-4">
@@ -291,6 +338,22 @@ export default function PackagingPage() {
                 </div>
                 {market?.id === 'amz-us' && <p className="text-xs text-slate-400">Amazon asks for about 8 in at the doors and 3 in at the walls. A tighter load holds more pallets if the container goes elsewhere.</p>}
                 <p className="text-xs text-slate-400">A container at sea is often damp: 80% is a careful choice.</p>
+              </div>
+            </Panel>
+
+            <Panel title="Air freight">
+              <div className="space-y-3 px-5 py-4">
+                <Pick label="Service" value={airId} onChange={pickAir} options={AIR.map(s => [s.id, s.name])}
+                      help={service.maxH ? `Pallets up to ${L(service.maxH)} high, or lower if your pallet limit is lower.` : 'Boxes travel without a pallet.'} />
+                <NumField label={`Volume divisor, ${service.bill === 'lb' ? 'cubic inches per lb' : 'cm³ per kg'}`} kind="int" units={units} value={divisor} onChange={setDivisor}
+                          min={divisorRange[0]} max={divisorRange[1]} help="The usual value for this service. Your quote may name another one." />
+                <div className="grid grid-cols-2 gap-2">
+                  <Pick label="Currency" value={currency} onChange={setCurrency} options={['USD', 'EUR', 'GBP'].map(c => [c, c])} />
+                  <NumField label="Rate" kind="rate" units={units} value={rate} onChange={setRate} max={1000} optional />
+                </div>
+                <NumField label="Fixed fees per shipment" kind="money" units={units} value={fees} onChange={setFees} max={1_000_000}
+                          help="Handling, customs clearance and the truck to the warehouse." />
+                <p className="text-xs text-slate-400">Take the rate from your carrier’s quote, with fuel and security surcharges included.</p>
               </div>
             </Panel>
           </div>
@@ -440,6 +503,48 @@ export default function PackagingPage() {
                     </div>
                     <p className="text-xs text-slate-400">
                       Sizes and payload are Hapag-Lloyd’s examples, checked on {CHECKED}. Other carriers differ slightly, so confirm with yours.
+                    </p>
+                  </div>
+                </Panel>
+
+                <Panel title="By air">
+                  <div className="space-y-4 px-5 py-4">
+                    {!air && <p className="text-sm text-slate-300">Enter the pieces to ship and the volume divisor to see the air freight.</p>}
+                    {air && !flight && <p className="text-sm text-amber-200">These boxes do not fit on a pallet under the height limit of this service. Pick another service or a lower box.</p>}
+                    {flight && (
+                      <>
+                        <p className="text-sm text-slate-200">
+                          {byVolume
+                            ? `The shipment is light for its size, so you pay for its volume: ${K(flight.chargeableKg)} instead of ${K(flight.realKg)}.`
+                            : `The shipment is heavy for its size, so you pay for its real weight, rounded up: ${K(flight.chargeableKg)}.`}
+                        </p>
+                        <Facts rows={airRows} />
+                        {rate === null && <p className="text-sm text-slate-300">Enter your carrier’s rate to see the cost.</p>}
+                      </>
+                    )}
+                    {air && (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-sm">
+                          <caption className="sr-only">The same shipment with every air service</caption>
+                          <thead className="text-left text-xs text-slate-400">
+                            <tr>{['Service', 'Packages', 'Real weight', 'Volume weight', 'You pay for'].map((h, i) => (
+                              <th key={h} scope="col" className={`py-1 pr-3 font-medium ${i ? 'text-right' : ''}`}>{h}</th>))}</tr>
+                          </thead>
+                          <tbody className="text-slate-200">
+                            {air.map(({ s, a }) => (
+                              <tr key={s.id} className={`border-t border-white/[0.06] ${s.id === airId ? 'font-semibold' : ''}`}>
+                                <th scope="row" className="min-w-[11rem] py-2 pr-3 text-left font-[inherit]">{s.name}</th>
+                                {a
+                                  ? [n(a.packages), K(a.realKg), K(a.volumeKg), K(a.chargeableKg)].map((v, i) => <td key={i} className="whitespace-nowrap py-2 pr-3 text-right tabular-nums">{v}</td>)
+                                  : <td colSpan={4} className="py-2 pr-3 text-right text-slate-400">Does not fit</td>}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    <p className="text-xs text-slate-400">
+                      An estimate, not a quote. Usual divisors and heights, checked on {AIR_CHECKED}. The carrier measures the packages itself, and minimum charges are not included. Batteries, aerosols, magnets and many liquids are dangerous goods by air: ask the carrier before you book.
                     </p>
                   </div>
                 </Panel>

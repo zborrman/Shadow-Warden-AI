@@ -11,13 +11,47 @@ weight into a corrugated box, a pallet pattern and a container load, in US or me
 2. **Pallet.** Layer pattern, number of layers, and what stopped it: height, weight or strength.
 3. **Container.** Pallet positions in 20 ft, 40 ft, 40 ft high cube and 45 ft high cube, with
    door height, roof clearance and payload applied. One or two pallets high.
-4. **Checks** against Amazon's published box and pallet limits (US, EU, UK).
-5. **Files.** A PDF packing plan and a full-size DXF of the blank (layers CUT and CREASE, mm).
+4. **Air freight** (owner request, 2026-12-24). Real weight against volume weight for five
+   services: pallets on a passenger plane, pallets on a cargo plane, loose boxes, and couriers
+   billing in kg or in lb. Pallets are rebuilt under the aircraft's height. With the seller's
+   own rate and fixed fees it also gives the cost of the shipment and of one piece.
+5. **Checks** against Amazon's published box and pallet limits (US, EU, UK).
+6. **Files.** A PDF packing plan and a full-size DXF of the blank (layers CUT and CREASE, mm).
 
 Browser only: no fetch, no API, no AI, nothing stored. Code: `portal/src/lib/packaging.ts`
 (arithmetic), `portal/src/lib/packagingPdf.ts`, `portal/src/app/packaging/`. Tests:
 `portal/e2e/packaging.test.mjs` (numbers) and `warden/tests/test_portal_packaging.py` (rules).
 The screen is English only; the menu label is translated, except in Russian (owner decision).
+
+## Package designer (owner request, 2026-12-24)
+
+Second view of the same screen. Thirty parametric styles in five groups: shipping, cartons, drawer
+boxes, many-sided, kraft and gift. The list is our selection of common styles; nobody ranks them, so
+no copy may say "the 30 most used". Code: `portal/src/lib/packStyles.ts`,
+`portal/src/app/packaging/_components/{designer,fold,marks}.tsx`.
+
+- A blank is a tree of panels joined at creases. The same tree gives the flat lines and the folded
+  view. `portal/e2e/pack-styles.test.mjs` checks every style in every material and ten sizes: no
+  panels overlap when flat, the outline is closed, and the folded size matches the size asked for.
+  The pillow box and the paper bag have hand-written flat lines, so the overlap test skips them.
+- Files: a full-size PDF with a page per blank, and a DXF.
+- Material thickness and weight are typical values. Locks, glue areas and creases are a first draft:
+  nothing has been cut or folded from them yet.
+
+### Marks
+
+`portal/src/lib/packMarks.ts`: handling, recycling, regulatory, seller data and licensed logos. Each
+carries a rule: free to print, only if it applies, or licence needed. Drawings are our own
+simplifications. **Logos that belong to someone (FSC, Green Dot, How2Recycle, Triman, UKCA) are never
+drawn**, only a labelled frame. Marks print on the outside, so the print page is the mirrored blank.
+
+| Fact (checked 2026-12-24) | Source |
+|---|---|
+| ISO 780 symbols, 100, 150 or 200 mm high, smaller where the package requires it | iteh.ai sample of ISO 780:1997, UNECE CTU Code appendix 1 |
+| CE at least 5 mm high, proportions kept, only where a rule requires it | europa.eu, Your Europe, CE marking |
+| Estimated sign (3 mm), PAP 20, 21, 22, glass and fork, crossed bin (7 mm), period after opening, US origin marking, barcode size | from the acts and standards named on each mark; **not re-read on the check date**, so confirm before relying on them |
+
+Dangerous goods labels are left out on purpose.
 
 ## Sources (checked 2026-12-23)
 
@@ -34,6 +68,18 @@ The screen is English only; the menu label is translated, except in Russian (own
 | US board thickness | 32, 44 ECT single wall and 48, 51, 61 ECT double wall | packcalc.com |
 | EU empty space | 50% ceiling; the measuring method is still to be adopted | Regulation (EU) 2025/40, Art. 24, read through a secondary source (erwaysolutions.com) |
 
+## Sources (air freight, checked 2026-12-24)
+
+| Fact | Value used | Source |
+|---|---|---|
+| Air cargo volume weight | cm³ ÷ 6,000, compared over the whole shipment, rounded up to 0.5 kg | IATA programme handbook as quoted by freightsuite.com; primecargopeople.com. The IATA tariff itself is paid and was not read |
+| Courier volume weight | cm³ ÷ 5,000 per piece, or in³ ÷ 139 | dhlexpress.ee, volumetric weight calculator |
+| Courier rounding | each piece up to 0.5 kg; in pounds, sides up to a whole inch and weight up to a whole lb | whole inches: tcs-i.com (secondary, on UPS). The weight steps are common practice, not read on a carrier's page |
+| Pallet height, passenger wide-body hold | 160 cm with the shipping pallet | loadoptima.com, everyloading.com (secondary) |
+| Pallet height, cargo plane | 244 cm; some positions take 300 cm | same pages |
+
+No freight rate is suggested: rates have no public source. The seller types the one quoted.
+
 ## Assumptions the seller can change, or the box maker settles
 
 - European board thickness and edge crush are typical starting values, not a standard.
@@ -46,6 +92,9 @@ The screen is English only; the menu label is translated, except in Russian (own
 
 ## Not covered
 
+- Air: minimum charges, rate breaks by weight, duty and tax, courier size and weight limits,
+  narrow-body aircraft (about 1.1 m high), and how pallets are arranged on an aircraft pallet.
+  A last box that is not full counts as a full one.
 - Dangerous goods, cold chain, drop or vibration tests, axle loads, load securing calculations.
 - US Item 222 / Rule 41 box certificate limits: only one row could be confirmed from two sources.
 - Floor-loaded containers without pallets, and mixed products on one pallet.

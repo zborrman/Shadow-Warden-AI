@@ -5,16 +5,16 @@ import { useEffect, useId, useState } from 'react'
 import { IN, LB, LBF_IN } from '@/lib/packaging'
 
 export type Units = 'us' | 'eu'
-type Kind = 'len' | 'kg' | 'ect' | 'int' | 'num'
+type Kind = 'len' | 'kg' | 'ect' | 'int' | 'num' | 'rate' | 'money'
 
-const FACTOR = { len: IN, kg: LB, ect: LBF_IN, int: 1, num: 1 } as const
+const FACTOR = { len: IN, kg: LB, ect: LBF_IN, int: 1, num: 1, rate: 1 / LB, money: 1 } as const
 const UNIT: Record<Units, Record<Kind, string>> = {
-  us: { len: 'in', kg: 'lb', ect: 'lbf/in', int: '', num: '' },
-  eu: { len: 'mm', kg: 'kg', ect: 'kN/m', int: '', num: '' },
+  us: { len: 'in', kg: 'lb', ect: 'lbf/in', int: '', num: '', rate: 'per lb', money: '' },
+  eu: { len: 'mm', kg: 'kg', ect: 'kN/m', int: '', num: '', rate: 'per kg', money: '' },
 }
 const DIGITS: Record<Units, Record<Kind, number>> = {
-  us: { len: 3, kg: 2, ect: 1, int: 0, num: 1 },
-  eu: { len: 1, kg: 3, ect: 2, int: 0, num: 1 },
+  us: { len: 3, kg: 2, ect: 1, int: 0, num: 1, rate: 3, money: 2 },
+  eu: { len: 1, kg: 3, ect: 2, int: 0, num: 1, rate: 3, money: 2 },
 }
 const factor = (u: Units, k: Kind) => (u === 'us' ? FACTOR[k] : 1)
 const show = (v: number | null, u: Units, k: Kind) => (v === null ? '' : String(+(v / factor(u, k)).toFixed(DIGITS[u][k])))
@@ -37,9 +37,11 @@ function parse(s: string, u: Units, k: Kind): number | null {
   return k === 'int' ? (Number.isInteger(n) ? n : null) : n * factor(u, k)
 }
 
-export function NumField({ label, value, onChange, kind, units, help, min = 0, max }: {
+export function NumField({ label, value, onChange, kind, units, help, min = 0, max, optional = false }: {
   label: string; value: number | null; onChange: (v: number | null) => void
   kind: Kind; units: Units; help?: string; min?: number; max?: number
+  /** An empty field is fine and reads as null. */
+  optional?: boolean
 }) {
   const id = useId()
   const [text, setText] = useState(() => show(value, units, kind))
@@ -55,7 +57,7 @@ export function NumField({ label, value, onChange, kind, units, help, min = 0, m
     // Typing is handled by onChange below; this runs only when the value or its units change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, units, kind])
-  const bad = value === null || value < min || (max !== undefined && value > max)
+  const bad = value === null ? !(optional && !text.trim()) : value < min || (max !== undefined && value > max)
   const unit = UNIT[units][kind]
   return (
     <div className="min-w-0">

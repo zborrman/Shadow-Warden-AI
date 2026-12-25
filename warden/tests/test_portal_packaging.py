@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCREEN = ROOT / "portal/src/app/packaging"
 LIB = (ROOT / "portal/src/lib/packaging.ts").read_text(encoding="utf-8")
+STYLES = (ROOT / "portal/src/lib/packStyles.ts").read_text(encoding="utf-8")
+MARKS = (ROOT / "portal/src/lib/packMarks.ts").read_text(encoding="utf-8")
 PDF = (ROOT / "portal/src/lib/packagingPdf.ts").read_text(encoding="utf-8")
 UI = "\n".join(p.read_text(encoding="utf-8") for p in sorted(SCREEN.rglob("*.tsx")))
 SIDEBAR = (ROOT / "portal/src/components/layout/Sidebar.tsx").read_text(encoding="utf-8")
@@ -19,7 +21,7 @@ def test_the_menu_links_the_screen():
 
 
 def test_nothing_the_seller_types_leaves_the_browser():
-    for src in (UI, LIB, PDF):
+    for src in (UI, LIB, PDF, STYLES, MARKS):
         assert not re.search(
             r"\bfetch\(|axios|XMLHttpRequest|sendBeacon|@/lib/api|storeApi|localStorage|sessionStorage", src
         )
@@ -33,6 +35,15 @@ def test_limits_carry_their_source_and_one_check_date():
         assert source in DOC
 
 
+def test_air_rules_are_dated_and_no_rate_is_invented():
+    date = re.search(r"AIR_CHECKED = '(\d{4}-\d{2}-\d{2})'", LIB).group(1)
+    assert f"air freight, checked {date}" in DOC
+    assert "checked on {AIR_CHECKED}" in UI
+    assert "An estimate, not a quote" in UI
+    # Freight rates have no public source: the field starts empty and the seller fills it in.
+    assert "[rate, setRate] = useState<number | null>(null)" in UI
+
+
 def test_the_screen_says_it_is_an_estimate():
     assert "These are planning estimates" in UI
     assert "does not replace a compression test" in UI
@@ -41,10 +52,20 @@ def test_the_screen_says_it_is_an_estimate():
 
 def test_no_promise_is_made():
     banned = re.compile(r"certified|guarante|compliant|amazon[- ]approved|safe to stack|will not collapse", re.I)
-    for src in (UI, LIB, PDF):
+    for src in (UI, LIB, PDF, STYLES, MARKS):
         assert not banned.search(src), banned.search(src)
 
 
 def test_ci_runs_the_number_tests():
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert "node --test e2e/packaging.test.mjs" in ci
+    assert "node --test e2e/packaging.test.mjs e2e/pack-styles.test.mjs" in ci
+
+
+def test_marks_leave_the_decision_to_the_seller():
+    assert "You decide whether you may use a mark" in UI
+    date = re.search(r"MARKS_CHECKED = '([0-9-]+)'", MARKS).group(1)
+    assert f"checked {date}" in DOC
+    # Licensed logos are only a frame with their name, never artwork of our own.
+    licensed = re.findall(r"^  frame\('(\w+)'", MARKS, re.M)
+    assert set(licensed) == {"fsc", "dot", "h2r", "triman", "ukca"}
+    assert "most used" not in UI + STYLES

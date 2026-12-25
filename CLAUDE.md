@@ -164,6 +164,11 @@ provider or integration.
 corrugated box from a product, builds a pallet pattern and fills a container. Browser only: no
 fetch, no API, no AI, no storage; no new route, table, provider or integration. Limits and container
 sizes are sourced and dated in `docs/packaging-planner-plan.md`. Every result is an estimate.
+Extended by the owner on 2026-12-24 with air freight: chargeable (volume) weight and cost. The rate is
+always the seller's own; never add a default rate, there is no public source for one.
+Extended again the same day with a package designer (30 parametric styles, `lib/packStyles.ts`) and a
+catalogue of package marks (`lib/packMarks.ts`), still browser only and on the same screen. Never draw a
+licensed logo (FSC, Green Dot, How2Recycle, Triman, UKCA), and never say that a seller may use a mark.
 
 **Executive Agent exemption (owner, 2026-12-15).** A seller-facing operations assistant, in four
 stages only: (1) a deterministic daily pulse, read-only, no model (`warden/m2m_store/executive_pulse.py`,

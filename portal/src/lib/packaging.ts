@@ -344,6 +344,86 @@ export function planContainer(box: Box, plan: PalletPlan, p: PlanInput, c: Conta
   }
 }
 
+// ---------------------------------------------------------------- air freight
+
+export const AIR_CHECKED = '2026-12-24'
+export type AirService = {
+  id: string; name: string; packages: 'pallets' | 'boxes'
+  /** Highest package the aircraft takes, shipping pallet included. Pallets only. */
+  maxH: number | null
+  /** Volume that is charged as one kilogram (cm3) or one pound (in3). */
+  divisor: number; bill: 'kg' | 'lb'
+  /** Couriers round every package up, air cargo rounds the whole shipment. */
+  perPackage: boolean
+}
+export const AIR: AirService[] = [
+  { id: 'belly', name: 'Air cargo on pallets, passenger plane', packages: 'pallets', maxH: 1600, divisor: 6000, bill: 'kg', perPackage: false },
+  { id: 'freighter', name: 'Air cargo on pallets, cargo plane', packages: 'pallets', maxH: 2440, divisor: 6000, bill: 'kg', perPackage: false },
+  { id: 'loose', name: 'Air cargo, loose boxes', packages: 'boxes', maxH: null, divisor: 6000, bill: 'kg', perPackage: false },
+  { id: 'courier-kg', name: 'Express courier, billed in kg', packages: 'boxes', maxH: null, divisor: 5000, bill: 'kg', perPackage: true },
+  { id: 'courier-lb', name: 'Express courier, billed in lb', packages: 'boxes', maxH: null, divisor: 139, bill: 'lb', perPackage: true },
+]
+
+const roundUp = (v: number, step: number) => Math.ceil(v / step - 1e-9) * step
+
+/** What a carrier charges for: the heavier of real and volume weight, rounded up. In kilograms. */
+export function chargeable(groups: { size: Dims; kg: number; count: number }[], s: AirService): { volumeKg: number; chargeableKg: number } {
+  const lb = s.bill === 'lb'
+  const unit = lb ? LB : 1
+  const step = lb ? 1 : 0.5
+  let real = 0, volume = 0, billed = 0
+  for (const g of groups) {
+    // Couriers that bill in pounds count every started inch.
+    const side = (mm: number) => (lb ? Math.ceil(mm / IN - 1e-6) : mm / 10)
+    const v = (side(g.size.l) * side(g.size.w) * side(g.size.h)) / s.divisor
+    const r = g.kg / unit
+    real += r * g.count
+    volume += v * g.count
+    billed += roundUp(Math.max(r, v), step) * g.count
+  }
+  return { volumeKg: volume * unit, chargeableKg: (s.perPackage ? billed : roundUp(Math.max(real, volume), step)) * unit }
+}
+
+export type AirPlan = {
+  boxes: number; packages: number; perPallet: number; palletHeight: number
+  /** Height of the last pallet when it is not full, else 0. */
+  lastHeight: number
+  realKg: number; volumeKg: number; chargeableKg: number; m3: number
+}
+
+/** The shipment by air. Null when the pallet cannot be loaded under the height limit.
+ *  A last box that is not full counts as a full one. */
+export function planAir(box: Box, p: PlanInput, pieces: number, s: AirService): AirPlan | null {
+  const boxes = Math.ceil(pieces / box.units)
+  let groups: { size: Dims; kg: number; count: number }[]
+  let perPallet = 0, palletHeight = 0, lastHeight = 0
+  if (s.packages === 'boxes') groups = [{ size: box.outside, kg: box.grossKg, count: boxes }]
+  else {
+    // The sea container does not limit this pallet, and nothing is stacked on it.
+    const open = { ...p.container, h: Infinity, doorH: Infinity }
+    const pp = planPallet(box, { ...p, container: open, doubleStack: false, maxH: Math.min(p.maxH, s.maxH ?? Infinity) })
+    if (!pp?.layers) return null
+    perPallet = pp.boxes
+    palletHeight = pp.height
+    const size = (h: number) => ({ l: p.pallet.l, w: p.pallet.w, h })
+    const full = Math.floor(boxes / perPallet)
+    const rest = boxes % perPallet
+    groups = full ? [{ size: size(pp.height), kg: pp.grossKg, count: full }] : []
+    if (rest) {
+      lastHeight = p.pallet.h + Math.ceil(rest / pp.layer.length) * box.outside.h
+      groups.push({ size: size(lastHeight), kg: p.pallet.tare + rest * box.grossKg, count: 1 })
+    }
+  }
+  const sum = (f: (g: { size: Dims; kg: number }) => number) => groups.reduce((t, g) => t + f(g) * g.count, 0)
+  return {
+    boxes, packages: sum(() => 1), perPallet, palletHeight, lastHeight,
+    realKg: sum(g => g.kg), m3: sum(g => g.size.l * g.size.w * g.size.h) / 1e9, ...chargeable(groups, s),
+  }
+}
+
+/** Freight for the shipment: a rate per chargeable kilogram plus fixed fees. */
+export const airCost = (chargeableKg: number, ratePerKg: number, fees: number) => chargeableKg * ratePerKg + fees
+
 // ---------------------------------------------------------------- checks
 
 export type Check = { ok: boolean | null; text: string }
@@ -417,7 +497,7 @@ export function suggest(units: number, i: Omit<BoxInput, 'count'>, m: Market | n
 // ---------------------------------------------------------------- files
 
 /** R12 DXF of the blank, 1:1 in millimetres, on layers CUT and CREASE. */
-export function dielineDxf(d: Dieline): string {
+export function dielineDxf(d: Pick<Dieline, 'cut' | 'crease' | 'height'>): string {
   const line = (layer: string, [x1, y1, x2, y2]: number[]) =>
     ['0', 'LINE', '8', layer, '10', x1.toFixed(3), '20', (d.height - y1).toFixed(3), '30', '0',
       '11', x2.toFixed(3), '21', (d.height - y2).toFixed(3), '31', '0']
