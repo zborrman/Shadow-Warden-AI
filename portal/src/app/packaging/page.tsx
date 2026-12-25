@@ -13,6 +13,7 @@ import {
 } from '@/lib/packaging'
 import { NumField, Pick, Tick, dims, len, mass, type Units } from './_components/fields'
 import { Designer } from './_components/designer'
+import { Sets } from './_components/sets'
 import { DielineView, FloorView, PalletView, floorLabel } from './_components/drawings'
 
 const LIMIT: Record<LimitedBy, string> = {
@@ -47,7 +48,7 @@ function Facts({ rows }: { rows: [string, string][] }) {
 
 export default function PackagingPage() {
   const [units, setUnits] = useState<Units>('us')
-  const [view, setView] = useState<'plan' | 'design'>('plan')
+  const [view, setView] = useState<'plan' | 'design' | 'sets'>('plan')
   const [copied, setCopied] = useState('')
   const [name, setName] = useState('')
   // Product, in mm and kg.
@@ -242,6 +243,10 @@ export default function PackagingPage() {
     }).save(file('pdf'))
   }
 
+  const planBox = (s: Dims, text: string) => {
+    setPl(s.l); setPw(s.w); setPh(s.h); setCopied(text); setView('plan'); window.scrollTo({ top: 0 })
+  }
+
   const airPanel = (
     <Panel title="By air">
       <div className="space-y-4 px-5 py-4">
@@ -292,13 +297,13 @@ export default function PackagingPage() {
       <TopBar title="Packaging & Pallets" />
       <div className="mx-auto w-full max-w-7xl space-y-5 p-4 sm:p-6">
         <div className="flex flex-wrap gap-1" role="group" aria-label="What to work on">
-          {([['plan', 'Shipping plan'], ['design', 'Package designer']] as const).map(([v, t]) => (
+          {([['plan', 'Shipping plan'], ['design', 'Package designer'], ['sets', 'Nested sets']] as const).map(([v, t]) => (
             <button key={v} type="button" className={view === v ? 'btn-primary' : 'btn-secondary'} aria-pressed={view === v} onClick={() => setView(v)}>{t}</button>
           ))}
         </div>
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="max-w-2xl text-sm text-slate-300">
-            {view === 'design' ? 'Pick one of 30 common package styles and set its size. You get a folded preview and a blank to print or send to the box maker. These are first drafts, and what you type stays in this browser.' : <>Enter your product. You get a box to order, a pallet pattern, a container load and the weight you pay for by air. These are planning estimates, and what you type stays in this browser.</>}
+            {view === 'sets' ? 'Put packages inside packages. You size the innermost ones, and every package around them is sized to fit. Each one has its own material and colours. These are first drafts, and what you type stays in this browser.' : view === 'design' ? 'Pick one of 30 common package styles and set its size. You get a folded preview and a blank to print or send to the box maker. These are first drafts, and what you type stays in this browser.' : <>Enter your product. You get a box to order, a pallet pattern, a container load and the weight you pay for by air. These are planning estimates, and what you type stays in this browser.</>}
           </p>
           <fieldset className="flex gap-1">
             <legend className="sr-only">Units</legend>
@@ -310,10 +315,9 @@ export default function PackagingPage() {
 
         {/* Hidden, not removed: switching back keeps what was typed. */}
         <div className={view === 'design' ? '' : 'hidden'}>
-          <Designer units={units} save={save} onPack={(s, text) => {
-            setPl(s.l); setPw(s.w); setPh(s.h); setCopied(text); setView('plan'); window.scrollTo({ top: 0 })
-          }} />
+          <Designer units={units} save={save} onPack={planBox} />
         </div>
+        <div className={view === 'sets' ? '' : 'hidden'}><Sets units={units} save={save} onPack={planBox} /></div>
         {view === 'plan' && copied && <p className="card p-4 text-sm text-slate-200" role="status">{copied}</p>}
 
         <div className={view === 'plan' ? 'grid items-start gap-5 lg:grid-cols-[22rem_minmax(0,1fr)]' : 'hidden'}>

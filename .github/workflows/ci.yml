@@ -292,7 +292,7 @@ jobs:
         working-directory: portal
 
       - name: Packaging planner numbers
-        run: node --test e2e/packaging.test.mjs e2e/pack-styles.test.mjs
+        run: node --test e2e/packaging.test.mjs e2e/pack-styles.test.mjs e2e/pack-sets.test.mjs
         working-directory: portal
 
   # ── Storefront audit (M2M plan M6): WCAG 2.1 AA + Lighthouse floors ─────────

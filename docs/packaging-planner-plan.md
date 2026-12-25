@@ -53,6 +53,56 @@ drawn**, only a labelled frame. Marks print on the outside, so the print page is
 
 Dangerous goods labels are left out on purpose.
 
+### Colours and patterns (owner request, 2026-12-25)
+
+`portal/src/lib/packLook.ts`: outside and inside colour, five patterns and ten ready schemes for any
+package. A pattern is read in the coordinates of the blank, so it runs across creases and is the same in
+the folded preview, on the print side and in the PDF (tested). The PDF holds RGB screen colours: the
+screen tells the seller to agree a Pantone or CMYK colour and a proof with the printer.
+
+### Text, logo and pictures (owner request, 2026-12-25)
+
+`portal/src/lib/packArt.ts`: up to 12 pieces on any package, also inside a set. Each has a panel, a size,
+a place on the panel and a quarter turn; text has three typefaces and its own colour if wanted.
+
+- PNG, JPG, WebP and SVG up to 10 MB are drawn anew on a canvas (2,400 pixels at most), so scripts in an
+  SVG and camera data in a photo are dropped. Files stay in the open tab.
+- The preview places print through the same map from blank to panel as the patterns, pixel by pixel
+  against the depth buffer, so flaps and contents in front cover it. Bag and pillow box included.
+- The screen warns when a piece runs over an edge or a hole, and below 200 dots per inch.
+- In the PDF, Latin text stays text; other alphabets go in as pictures at up to 400 dots per inch.
+  Handling and regulatory marks are drawn last, so a picture never hides them.
+- Not in the DXF: that file holds cut and crease lines only.
+
+### Sides and barcodes (owner request, 2026-12-25)
+
+Sides are named by the way they look on the closed package (Front, Back right, Lid: Top) and are picked
+from a list or by a click on the 3D picture or the blank. A side can have its own colour and pattern;
+the inside colour is one for the whole package. Changing the style clears the looks of single sides.
+
+`portal/src/lib/packBarcode.ts` draws EAN-13 and UPC-A in the proportions of the GS1 General
+Specifications (0.330 mm bars and 37.29 × 25.93 mm at 100%, allowed from 80% to 200%, margins included)
+and Code 128 for an FNSKU or SKU. Bars are vector shapes, black on a white field, printed over pictures.
+
+- A number with a wrong check digit is refused and blocks the PDF. **A right check digit does not show
+  that GS1 licensed the number to the seller**, and the screen says so.
+- The screen warns about a size out of range, a shop-only number, an edge or hole under the barcode, and
+  a mark or second barcode that touches it.
+- The tests read the bars of the shop barcodes back to their numbers. No printed sample has been scanned.
+
+## Nested sets (owner request, 2026-12-25)
+
+Third view of the same screen, `portal/src/lib/packSets.ts`. A set is a tree of up to 12 packages and
+5 levels. The seller sizes only the innermost ones; every package around them takes its inside size from
+its contents plus the room asked for. Many-sided packages are fitted to the real outline of what they
+hold, not to its bounding box.
+
+- Five styles cannot hold others: double drawer, hexagonal drawer, pyramid, pillow box and envelope.
+- Groups lie side by side, one behind another or in a stack; "Smallest package" tries all three.
+- `portal/e2e/pack-sets.test.mjs` puts every style, lying in four ways, into every style that can hold
+  it, and checks that nothing passes a wall or overlaps.
+- Not counted: board that bulges, inserts, cushioning, and the weight on the lower packages of a stack.
+
 ## Sources (checked 2026-12-23)
 
 | Fact | Value used | Source |
