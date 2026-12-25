@@ -53,13 +53,13 @@ export function CategoriesTree({ storeId, days, onEdit, onAssign }: {
                     </span>
                     {mode === 'subtree' && n.has_multi_category_overlap && <span className="block text-xs text-slate-400">A product in several subcategories is counted once</span>}
                   </td>
-                  <td className="px-3 py-2 tabular-nums">{money(f.revenue_minor, currency)}</td>
-                  <td className="px-3 py-2 tabular-nums">{f.gmv_share_pct}%</td>
+                  <td className="whitespace-nowrap px-3 py-2 tabular-nums">{money(f.revenue_minor, currency)}</td>
+                  <td className="px-3 py-2"><Meter pct={f.gmv_share_pct} label="GMV share" /></td>
                   <td className="px-3 py-2 tabular-nums">{f.active_skus}</td>
                   <td className="px-3 py-2">{f.active_skus === 0 ? <span className="text-slate-400">—</span> : <Meter pct={f.ai_ready_pct} label="AI-ready" />}</td>
                   <td className="px-3 py-2 tabular-nums">{f.active_skus === 0 ? '—' : f.avg_sell_through_pct === null ? 'Unknown' : `${f.avg_sell_through_pct}%`}</td>
                   <td className="px-3 py-2 tabular-nums">{f.stockout_skus}</td>
-                  <td className="px-3 py-2 tabular-nums">{money(f.dead_stock_value_minor, currency)}</td>
+                  <td className="whitespace-nowrap px-3 py-2 tabular-nums">{money(f.dead_stock_value_minor, currency)}</td>
                   <td className="px-3 py-2 tabular-nums">{f.category_gmroi ?? 'Unknown'}</td>
                   <td className="px-3 py-2">
                     {n.is_uncategorized

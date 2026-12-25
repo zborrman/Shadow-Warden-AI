@@ -18,22 +18,29 @@ export function Failed({ error }: { error: unknown }) {
   return <p role="alert" className="text-sm text-red-300">{errorMessage(error)}</p>
 }
 
+// ABC is a rank (A sells most), not a state: one brand hue at falling strength. Green and amber
+// belong to status (DESIGN.md, Verdict Reservation Rule), so a C product must not read as a warning.
 const GRADE = {
-  A: 'border-emerald-400/40 bg-emerald-400/10 text-emerald-300',
-  B: 'border-amber-400/40 bg-amber-400/10 text-amber-300',
-  C: 'border-white/15 bg-white/[0.04] text-slate-300',
+  A: 'border-[rgba(var(--acc-blue-rgb),0.55)] bg-[rgba(var(--acc-blue-rgb),0.16)] text-[color:var(--ink-1)]',
+  B: 'border-[rgba(var(--acc-blue-rgb),0.30)] bg-[rgba(var(--acc-blue-rgb),0.07)] text-[color:var(--ink-2)]',
+  C: 'border-[color:var(--sw-border-strong)] bg-transparent text-[color:var(--ink-4)]',
 }
 
 export function Grade({ grade }: { grade: ProductRow['abc_grade'] }) {
-  return <span className={clsx('rounded-md border px-2 py-0.5 text-xs font-semibold', GRADE[grade])}>{grade}</span>
+  return (
+    <span className={clsx('inline-flex h-5 min-w-5 items-center justify-center rounded-[4px] border px-1.5 font-mono text-[11px] font-semibold', GRADE[grade])}
+          title={`Class ${grade}`}>
+      {grade}
+    </span>
+  )
 }
 
 export function Meter({ pct, label }: { pct: number | null; label: string }) {
   if (pct === null) return <span className="text-slate-400">Unknown</span>
   return (
     <span className="flex items-center gap-2" title={`${label} ${pct}%`}>
-      <span className="h-1.5 w-16 overflow-hidden rounded-full bg-white/10" aria-hidden>
-        <span className="block h-full rounded-full bg-brand-500" style={{ width: `${Math.min(100, pct)}%` }} />
+      <span className="h-1.5 w-16 overflow-hidden rounded-full bg-[rgba(var(--ink-rgb),0.10)]" aria-hidden>
+        <span className="block h-full rounded-full bg-[var(--acc-blue)]" style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} />
       </span>
       <span className="tabular-nums">{pct}%</span>
     </span>
@@ -54,9 +61,9 @@ export function Cover({ row, windowDays }: { row: ProductRow; windowDays: number
 export function Ring({ score }: { score: number }) {
   return (
     <span className="inline-flex h-9 w-9 items-center justify-center rounded-full"
-          style={{ background: `conic-gradient(#6366f1 ${score * 3.6}deg, rgba(127,127,127,0.25) 0deg)` }}
+          style={{ background: `conic-gradient(var(--acc-blue) ${Math.max(0, Math.min(100, score)) * 3.6}deg, rgba(var(--ink-rgb),0.12) 0deg)` }}
           role="img" aria-label={`AI readiness ${score} of 100`}>
-      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-dark-800 text-[11px] tabular-nums text-slate-200">{score}</span>
+      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--sw-surf-1)] font-mono text-[11px] tabular-nums text-[color:var(--ink-1)]">{score}</span>
     </span>
   )
 }
