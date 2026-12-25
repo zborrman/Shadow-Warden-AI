@@ -326,7 +326,8 @@ export function PaymentsTab({ store }: { store: Store }) {
         {!!saved.unread_explained?.length && (
           <>
             <p className="mt-3 text-slate-300">
-              A payment event is counted as unread, and changes no order, when it is one of these:
+              A payment event is counted as unread when it is one of these. Only a refund with no
+              readable amount still changes the order; the others change nothing:
             </p>
             <ul className="mt-1 list-disc space-y-0.5 pl-5 text-slate-400">
               {saved.unread_explained.map(u => <li key={u}>{u}</li>)}

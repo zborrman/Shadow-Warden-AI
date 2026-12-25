@@ -290,13 +290,14 @@ def get_config(store_id: str, tenant_id: str) -> dict[str, Any]:
 # The PayPlus refund and chargeback callbacks have not been run against a real PayPlus account; until
 # the sandbox checks are done (docs/payplus-sandbox-checklist.md) a PayPlus store is told so.
 PAYPLUS_SANDBOX_VERIFIED = False
-PAYPLUS_GATE = ("PayPlus is not used for live payments until its refund and chargeback callbacks are "
-                "checked in the PayPlus sandbox.")
+PAYPLUS_GATE = ("PayPlus refund and chargeback callbacks have not been checked in the PayPlus sandbox yet. "
+                "This is a warning only: it does not turn live payments off.")
 UNREAD_EXPLAINED = (
     "A payment event signed with a replaced key for an order that key did not open.",
     "A PayPlus refund whose more_info fields and page reference name no order of this store.",
     "A PayPlus callback of a type this store does not read, such as a chargeback.",
-    "A PayPlus refund with no readable amount (kept as a part refund).",
+    "A PayPlus refund with no readable amount. It is still applied as a part refund, so the order "
+    "gets the partially_refunded_check_return note.",
     "A Stripe dispute without a payment intent (not from a Checkout payment).",
 )
 
@@ -719,9 +720,10 @@ def _payplus_event(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _payplus_order_id(tx: dict[str, Any], payload: dict[str, Any]) -> str:
-    """Our order id from the echoed more_info fields: the first that is one of ours, else more_info."""
+    """Our order id from the echoed more_info fields, or "" when none is one of ours: every order id
+    starts with cs_, and an empty id lets the page-reference fallback find the order."""
     values = [str(src.get(k) or "") for k in ("more_info", "more_info_2", "more_info_1") for src in (tx, payload)]
-    return next((v for v in values if v.startswith("cs_")), values[0] or values[1])
+    return next((v for v in values if v.startswith("cs_")), "")
 
 
 def _payplus_unread_type(payload: dict[str, Any]) -> str:

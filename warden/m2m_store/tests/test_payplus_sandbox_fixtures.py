@@ -80,6 +80,14 @@ def test_s1_no_order_id_at_all_falls_back_to_the_page_reference(portal, store_cl
     assert _row(order["checkout_session_id"])["state"] == "PAID"
 
 
+def test_s1_a_more_info_that_is_not_an_order_id_still_falls_back_to_the_page_reference(
+        portal, store_client, psp):
+    _, pid = _store(portal, store_client, "payplus")
+    order = _buy(store_client, pid).json()
+    assert _send(store_client, _tx(order, info="invoice-77", info2="")).json()["applied"] is True
+    assert _row(order["checkout_session_id"])["state"] == "PAID"
+
+
 def test_s2_s7_a_cancel_or_a_declined_card_changes_nothing(portal, store_client, psp, monkeypatch):
     _, pid = _store(portal, store_client, "payplus")
     order = _buy(store_client, pid).json()

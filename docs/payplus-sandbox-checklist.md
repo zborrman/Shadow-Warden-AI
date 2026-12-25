@@ -5,7 +5,8 @@ documentation (docs.payplus.co.il: "Generate Payment Link", "Transaction Callbac
 checked 2026-12-24) and from hand-written fixtures. None has been run against a real PayPlus
 account. Until each item below has been run in the PayPlus sandbox (staging,
 `restapidev.payplus.co.il`) and its callback body compared with the fixture, a PayPlus store shows
-the "not used for live payments" note (`PAYPLUS_SANDBOX_VERIFIED = False`).
+a warning that the callbacks are not checked yet (`PAYPLUS_SANDBOX_VERIFIED = False`). The warning does
+not turn live payments off.
 
 The fixtures live in `warden/m2m_store/tests/test_payplus_sandbox_fixtures.py`. They are **assumed
 shapes**, not captures. When a sandbox body differs, change the fixture to the real shape (with every
@@ -20,7 +21,9 @@ dashboard or a request log you control.
 | S3 | Partial refund from the dashboard, invoice module on | `transaction_type` is `Refund`; which `more_info*` fields are echoed; how the amount is given. |
 | S4 | The same callback delivered twice (retry, or page and terminal callback both set) | The second delivery has the same `transaction.uid` and is ignored. |
 | S5 | Final refund of the remaining amount | The order turns `REFUNDED` once the refunds add up to the total. |
-| S6 | A callback for a page this store did not make, and one signed with a replaced secret | Counted as unread (`sw_native_checkout_orders{status="unread"}`), nothing applied. |
+| S6a | A callback for a page this store did not make | Counted as unread (`sw_native_checkout_orders{status="unread"}`), nothing applied. |
+| S6b | A callback signed with the previous secret, kept for 3 days after a replacement | Confirms only an order that secret opened; for any other order it is counted as unread and nothing is applied. |
+| S6c | A callback signed with a secret this store never had | Refused with 401; not counted as unread. |
 | S7 | Declined card | Non-`000` status, nothing applied, the buyer can retry. |
 
 Also confirm in the PayPlus dashboard where the callback URL is set (payment page or terminal) and
