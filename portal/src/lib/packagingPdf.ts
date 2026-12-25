@@ -3,6 +3,8 @@
 // numbers and checks, the flat blank, the pallet layer with the container floor.
 import { jsPDF } from 'jspdf'
 import { forDrawing, type Dieline, type Rect } from '@/lib/packaging'
+import type { Placed } from '@/lib/packMarks'
+import { PDF_HEAD, PDF_MARGIN, fitsPdf, type Flat } from '@/lib/packStyles'
 
 export type PlanPdf = {
   title: string; made: string; note: string
@@ -13,9 +15,54 @@ export type PlanPdf = {
   floors: { caption: string; l: number; w: number; rects: Rect[] }[]
 }
 
-const M = 15, W = 210, H = 297
+const M = PDF_MARGIN, W = 210, H = 297
 // jsPDF's built-in fonts are WinAnsi only.
 const ascii = (s: string) => s.replace(/[^\x20-\xff“”’–—•]/g, '?')
+
+/** One blank per page at full size, to print, cut out and fold. */
+export function blankPdf(title: string, note: string, blanks: { name: string; flat: Flat; marks: Placed[] }[]): jsPDF {
+  if (!blanks.every(b => fitsPdf(b.flat))) throw new Error('This blank is larger than a PDF page can be.')
+  const size = (f: Flat): [number, number] => [Math.max(f.width + 2 * M, 150), f.height + 2 * M + PDF_HEAD]
+  const turn = ([w, h]: [number, number]) => (w > h ? 'landscape' as const : 'portrait' as const)
+  const first = size(blanks[0].flat)
+  const doc = new jsPDF({ unit: 'mm', format: first, orientation: turn(first) })
+  blanks.forEach(({ name, flat }, i) => {
+    if (i) { const s = size(flat); doc.addPage(s, turn(s)) }
+    doc.setFont('helvetica', 'bold').setFontSize(10).text(ascii(`${title}: ${name}`), M, M)
+    doc.setFont('helvetica', 'normal').setFontSize(7).text(ascii(note), M, M + 5)
+    const y = M + PDF_HEAD
+    doc.setDrawColor(0).setLineWidth(0.25).setLineDashPattern([], 0)
+    for (const s of flat.cut) doc.line(M + s[0], y + s[1], M + s[2], y + s[3])
+    doc.setLineDashPattern([2, 1.5], 0).setLineWidth(0.2)
+    for (const s of flat.crease) doc.line(M + s[0], y + s[1], M + s[2], y + s[3])
+  })
+  for (const { name, flat, marks } of blanks.filter(b => b.marks.length)) {
+    const s = size(flat)
+    doc.addPage(s, turn(s))
+    doc.setTextColor(0).setFont('helvetica', 'bold').setFontSize(10).text(ascii(`${title}: ${name}, print side`), M, M)
+    doc.setFont('helvetica', 'normal').setFontSize(7).text('Full size, seen from the outside, so the blank is mirrored. Replace the marks with official artwork before printing.', M, M + 5)
+    const y = M + PDF_HEAD, flip = (x: number) => M + flat.width - x
+    doc.setDrawColor(170).setLineDashPattern([], 0).setLineWidth(0.2)
+    for (const c of flat.cut) doc.line(flip(c[0]), y + c[1], flip(c[2]), y + c[3])
+    doc.setLineDashPattern([2, 1.5], 0)
+    for (const c of flat.crease) doc.line(flip(c[0]), y + c[1], flip(c[2]), y + c[3])
+    doc.setLineDashPattern([], 0).setDrawColor(0).setFillColor(0, 0, 0)
+    for (const m of marks) for (const shape of m.shapes) {
+      const k = m.mm / 100
+      if (shape.k === 'text') {
+        const pt = (shape.size * k * 72) / 25.4, text = ascii(shape.text)
+        doc.setFont('helvetica', 'bold').setFontSize(pt)
+        const [a, b] = m.at([shape.x - doc.getTextWidth(text) / 2 / k, shape.y])
+        doc.text(text, M + a, y + b, { angle: (-m.angle * 180) / Math.PI })
+        continue
+      }
+      const p = shape.pts.map(m.at), closed = shape.k === 'fill' || !!shape.closed
+      if (shape.k === 'line') doc.setLineWidth(shape.w * k)
+      doc.lines(p.slice(1).map(([a, b], i) => [a - p[i][0], b - p[i][1]]), M + p[0][0], y + p[0][1], [1, 1], shape.k === 'fill' ? 'F' : 'S', closed)
+    }
+  }
+  return doc
+}
 
 export function planPdf(p: PlanPdf): jsPDF {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' })

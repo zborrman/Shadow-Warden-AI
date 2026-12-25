@@ -205,3 +205,54 @@ test('the DXF is a complete R12 file with both layers', () => {
   assert.equal(dxf.split('\r\nLINE\r\n').length - 1, d.cut.length + d.crease.length)
   assert.ok(!/NaN|Infinity/.test(dxf))
 })
+
+const air = id => P.AIR.find(a => a.id === id)
+
+test('volume weight matches the published formulas', () => {
+  const one = (l, w, h, kg, id, count = 1) => P.chargeable([{ size: { l, w, h }, kg, count }], air(id))
+  // 120 x 100 x 80 cm = 960,000 cm3: 160 kg as air cargo, 192 kg with a courier.
+  near(one(1200, 1000, 800, 45, 'loose').chargeableKg, 160, 1e-6)
+  near(one(1200, 1000, 800, 45, 'courier-kg').chargeableKg, 192, 1e-6)
+  // Heavy goods pay for their real weight, rounded up to half a kilogram.
+  near(one(400, 300, 200, 20.1, 'loose').chargeableKg, 20.5, 1e-6)
+  // 11.2 x 10 x 10 in is billed as 12 x 10 x 10 / 139 = 8.6, so 9 lb.
+  near(one(11.2 * IN, 10 * IN, 10 * IN, 1, 'courier-lb').chargeableKg / LB, 9, 1e-6)
+})
+
+test('couriers round every box, air cargo rounds the shipment', () => {
+  const g = [{ size: { l: 100, w: 100, h: 100 }, kg: 1.1, count: 10 }]
+  near(P.chargeable(g, air('courier-kg')).chargeableKg, 15, 1e-6)
+  near(P.chargeable(g, air('loose')).chargeableKg, 11, 1e-6)
+})
+
+test('air pallets respect the aircraft and lose no box', () => {
+  const b = box()
+  for (const id of ['belly', 'freighter']) for (const pieces of [1, 799, 5000]) {
+    const p = input({ maxH: 3000, maxKg: 1500 })
+    const a = P.planAir(b, p, pieces, air(id))
+    assert.ok(a.palletHeight <= air(id).maxH)
+    assert.ok(a.lastHeight <= a.palletHeight)
+    assert.equal(a.boxes, Math.ceil(pieces / b.units))
+    assert.equal(a.packages, Math.ceil(a.boxes / a.perPallet))
+    near(a.realKg, a.boxes * b.grossKg + a.packages * p.pallet.tare, 1e-6)
+    assert.ok(a.chargeableKg >= Math.max(a.realKg, a.volumeKg) - 1e-6)
+  }
+  // The seller's own lower limit wins, and a sea container never limits an air pallet.
+  assert.ok(P.planAir(b, input({ maxH: 1000 }), 5000, air('freighter')).palletHeight <= 1000)
+  const low = { ...cont('40hc'), h: 900, doorH: 900 }
+  assert.ok(P.planAir(b, input({ container: low }), 5000, air('belly')).palletHeight > 900)
+  assert.equal(P.planAir(b, input({ maxH: 200 }), 5000, air('belly')), null)
+})
+
+test('freight is the rate per chargeable kilogram plus the fees', () => {
+  near(P.airCost(160, 4.5, 80), 800, 1e-9)
+})
+
+test('loose boxes fly even when no box fits the sea pallet', () => {
+  const goods = { product: { l: 1400, w: 200, h: 200 }, productKg: 5, padding: 3, style: '0201', caliper: board('eu-c').caliper, gsm: board('eu-c').gsm }
+  assert.deepEqual(P.suggest(1, goods, null, input(), true), [])
+  const b = P.looseBox(1, goods, null, true)
+  assert.ok(b.outside.l > 1400)
+  assert.equal(P.planAir(b, input(), 10, air('loose')).packages, 10)
+  assert.equal(P.planAir(b, input(), 10, air('belly')), null)
+})
