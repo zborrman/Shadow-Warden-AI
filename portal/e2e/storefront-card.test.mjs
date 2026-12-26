@@ -34,6 +34,22 @@ test('a picked boolean filter keeps matching when the buyer changes language', (
   assert.deepEqual(C.productFacetValues({ id: 'x', specs: { organic: C.FACET_TRUE } }, 'organic'), [])   // no seller text poses as a boolean
 })
 
+test('a seller\'s "Yes" joins the boolean option in a boolean spec and stays text elsewhere', () => {
+  const mixed = [
+    { id: 'a', specs: { organic: true, finish: 'Yes' } },
+    { id: 'b', specs: { organic: ' yes ', finish: 'No' } },
+    { id: 'c', specs: { organic: false, finish: 'Matte' } },
+  ]
+  const facets = Object.fromEntries(C.buildFacets(mixed).map(f => [f.key, f]))
+  assert.deepEqual(facets.organic.values, [C.FACET_FALSE, C.FACET_TRUE])   // one "Yes", not two
+  assert.equal(facets.organic.boolean, true)
+  const shown = mixed.filter(p => C.productFacetValues(p, 'organic', true).includes(C.FACET_TRUE))
+  assert.deepEqual(shown.map(p => p.id), ['a', 'b'])
+  assert.deepEqual(facets.finish.values, ['Matte', 'No', 'Yes'])           // no boolean here: seller text
+  assert.equal(facets.finish.boolean, false)
+  assert.equal(C.facetLabel(I.dict('ru'), 'Yes'), 'Yes')
+})
+
 test('spec tables read booleans in the buyer\'s words', () => {
   assert.equal(C.specText(true, I.dict('ru')), '\u0414\u0430')
   assert.equal(C.specText([true, false], I.dict('ja')), '\u306f\u3044, \u3044\u3044\u3048')

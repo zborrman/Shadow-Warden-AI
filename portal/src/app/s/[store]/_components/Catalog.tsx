@@ -123,6 +123,7 @@ export function Catalog({ feed }: { feed: Feed }) {
     return feed.products.filter(p => !allowed || allowed.has(p.category_id) || (p.category_ids ?? []).some(id => allowed.has(id)))
   }, [feed.products, category, trees])
   const facets = useMemo(() => buildFacets(inCategory), [inCategory])
+  const booleanFacets = useMemo(() => new Set(facets.filter(f => f.boolean).map(f => f.key)), [facets])
   const activeFilters = Object.values(picked).reduce((n, v) => n + v.length, 0)
 
   const shown = useMemo(() => {
@@ -131,8 +132,8 @@ export function Catalog({ feed }: { feed: Feed }) {
       (!inStock || p.available > 0)
       && (!q || `${nameOf(p)} ${descriptionOf(p)} ${p.name}`.toLocaleLowerCase().includes(q))
       && Object.entries(picked).every(([k, vals]) =>
-        vals.length === 0 || productFacetValues(p, k).some(v => vals.includes(v))))
-  }, [inCategory, inStock, query, picked, nameOf, descriptionOf])
+        vals.length === 0 || productFacetValues(p, k, booleanFacets.has(k)).some(v => vals.includes(v))))
+  }, [inCategory, inStock, query, picked, nameOf, descriptionOf, booleanFacets])
 
   return (
     <div className="space-y-5">
