@@ -1,0 +1,77 @@
+"""Cargo Documents sends the shipment only to the seller's account and never imitates a paper others issue.
+
+The arithmetic and the documents are tested by portal/e2e/cargo-docs.test.mjs in the portal-build job.
+"""
+import re
+from pathlib import Path
+
+from warden.m2m_store.cargo_documents import MAX_PROJECTS, MAX_SHIPMENTS
+
+ROOT = Path(__file__).resolve().parents[2]
+PORTAL = ROOT / "portal/src"
+SCREEN = PORTAL / "app/cargo-documents"
+LIB = (PORTAL / "lib/cargoDocs.ts").read_text(encoding="utf-8")
+SYNC = (PORTAL / "lib/cargoSync.ts").read_text(encoding="utf-8")
+STORE = (PORTAL / "lib/cargoStore.ts").read_text(encoding="utf-8")
+PDF = (PORTAL / "lib/cargoDocsPdf.ts").read_text(encoding="utf-8")
+FILES = {p.name: p.read_text(encoding="utf-8") for p in sorted(SCREEN.rglob("*.ts*"))}
+UI = "\n".join(FILES.values())
+DOC = (ROOT / "docs/cargo-documents-plan.md").read_text(encoding="utf-8")
+
+
+def test_the_menu_links_the_screen_under_the_name_the_owner_gave():
+    sidebar = (PORTAL / "components/layout/Sidebar.tsx").read_text(encoding="utf-8")
+    assert "{ href: '/cargo-documents/', label: 'Cargo Documents'" in sidebar
+
+
+def test_the_menu_label_sits_in_the_same_place_in_every_language():
+    text = (PORTAL / "lib/ui-i18n.ts").read_text(encoding="utf-8")
+    order = re.findall("'([^']*)'", re.search(r"const ORDER = \[(.*?)\n\]", text, re.S).group(1))
+    at = order.index("Cargo Documents")
+    want = {"de": "Frachtdokumente", "ru": "Cargo Documents", "zh": "货运单证", "ar": "مستندات الشحن"}
+    for lang, label in want.items():
+        col = re.findall("'([^']*)'", re.search(rf"  {lang}: L\(\[(.*?)\]\)", text, re.S).group(1))
+        assert col[at] == label
+
+
+def test_the_shipment_goes_to_the_sellers_own_account_and_nowhere_else():
+    sends = re.compile(r"\bfetch\(|axios|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|\bapi\b|\.(?:post|put|patch|delete)\(")
+    for name, src in {**FILES, "lib": LIB, "pdf": PDF, "sync": SYNC.replace("this.listeners.delete(", "")}.items():
+        assert not sends.search(src), name
+        if name != "store.tsx":
+            assert "storeApi" not in src, name
+    # One file sends, to one address; the store file only reads.
+    assert re.findall(r"\bapi\.\w+\('[^']*'", STORE) == ["api.get('/cargo-documents'", "api.put('/cargo-documents'"]
+    assert sorted(sends.findall(STORE.replace("'./api'", ""))) == [".put(", "api", "api", "api"]  # the import and two calls
+    assert set(re.findall(r"storeApi\.(\w+)", FILES["store.tsx"])) == {"listStores", "products", "storeSettings"}
+    assert not re.search(r"^import ", LIB, re.M)
+
+
+def test_signing_out_saves_and_then_drops_the_book_while_the_session_still_holds():
+    out = (PORTAL / "lib/auth.ts").read_text(encoding="utf-8").split("export async function logout")[1].split("\n}\n")[0]
+    assert out.index("leaving") < out.index("/auth/logout")
+    assert "onSignOut(cargo.leave)" in STORE
+
+
+def test_the_screen_and_the_server_have_the_same_limits():
+    book = re.search(r"BOOK = \{ projects: (\d+), shipments: (\d+)", LIB)
+    assert (int(book[1]), int(book[2])) == (MAX_PROJECTS, MAX_SHIPMENTS)
+
+
+def test_no_promise_is_made():
+    banned = re.compile(r"guarantee[sd]\b|compliant|legally (?:valid|binding|checked)|accepted by customs|customs[- ]approved|certified", re.I)
+    for src in (UI, LIB, PDF):
+        assert not banned.search(src), banned.search(src)
+    assert "not legal or customs advice" in UI
+    assert "Have a lawyer check it before you sign" in LIB
+
+
+def test_facts_carry_their_check_date():
+    date = re.search(r"CHECKED = '(\d{4}-\d{2}-\d{2})'", LIB).group(1)
+    assert f"checked {date}" in DOC
+    assert "checked on {CHECKED}" in UI
+
+
+def test_ci_runs_the_document_tests():
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "node --test e2e/cargo-docs.test.mjs" in ci

@@ -53,7 +53,12 @@ export async function register(email: string, password: string, display_name?: s
   return data
 }
 
+const leaving = new Set<() => Promise<void>>()
+/** Work to finish while the session still holds, such as a last save. It must end by itself. */
+export const onSignOut = (f: () => Promise<void>) => { leaving.add(f) }
+
 export async function logout() {
+  await Promise.allSettled([...leaving].map(f => f()))
   await api.post('/auth/logout').catch(() => {})
   setAccessToken(null)
   // Sign-out navigates inside the app, so the query cache would outlive the

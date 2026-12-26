@@ -26,7 +26,7 @@ TASK20_TABLES = ("warehouse_locations", "warehouse_inventory", "fulfillment_ship
                  "warehouse_inbounds", "fulfillment_webhook_events", "fulfillment_stock_restorations",
                  "fulfillment_dispute_holds", "fulfillment_dispatch_due", "fulfillment_cancel_intents")
 TASK21_TABLES = ("m2m_product_unit_economics",)
-PRC_TABLES = ("ai_feed_crawler_hits_hourly",)
+PRC_TABLES = ("ai_feed_crawler_hits_hourly", "m2m_cargo_documents")
 TASK13_COLUMNS = (("m2m_connected_items", ("price_amount", "currency", "in_stock")),
                   ("m2m_connected_sites", ("default_currency", "currency_confirmed",
                                            # Catalog Pro PR-D: schedule, validators, last-read summary
@@ -57,7 +57,7 @@ def _make_cold() -> None:
     for table, cols in TASK13_COLUMNS:
         for col in cols:
             con.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
-    con.execute("DELETE FROM _warden_ddl_applied WHERE module IN ('store_documents','native_checkout','product_variants','storefront','fulfillment_3pl','shop_productivity','ai_feed_crawler')")
+    con.execute("DELETE FROM _warden_ddl_applied WHERE module IN ('store_documents','native_checkout','product_variants','storefront','fulfillment_3pl','shop_productivity','ai_feed_crawler','cargo_documents')")
     con.commit()
     con.close()
     ddl_registry.reset_memo()

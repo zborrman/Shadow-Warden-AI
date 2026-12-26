@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
-  BarChart2, BookOpen, ChevronRight, ClipboardCheck, Code2, ExternalLink, FileSearch, Globe, Key,
+  BarChart2, BookOpen, ChevronRight, Container, ClipboardCheck, Code2, ExternalLink, FileSearch, Globe, Key,
   Hash, LogOut, Menu, Moon, Package, Scale, Settings, Stamp, Store, Sun, Tag, X, HeartPulse, MessageCircleQuestion, TrendingUp } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { logout } from '@/lib/auth'
@@ -30,6 +30,7 @@ export const QUICK: Item[] = [
   { href: '/preflight/', label: 'Listing Preflight', icon: ClipboardCheck, badge: 'New' },
   { href: '/catalog-check/', label: 'Catalog Check', icon: FileSearch },
   { href: '/packaging/', label: 'Packaging & Pallets', icon: Package, badge: 'New' },
+  { href: '/cargo-documents/', label: 'Cargo Documents', icon: Container, badge: 'New' },
   { href: '/account-health/', label: 'Account Health', icon: HeartPulse, badge: 'New' },
   { href: '/patent/', label: 'US Patents', icon: Scale, badge: 'New' },
   { href: '/trademark/', label: 'Trademark & IP', icon: Stamp },
