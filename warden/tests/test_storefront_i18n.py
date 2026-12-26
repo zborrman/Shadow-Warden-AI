@@ -68,3 +68,29 @@ def test_arabic_is_the_only_right_to_left_locale():
 def test_every_plan_allows_every_storefront_language():
     for plan, limits in pricing.STORE_PLAN_LIMITS.items():
         assert limits["locales"] >= len(STORE_LOCALES), plan
+
+
+def test_every_quick_question_has_a_translated_chip_label():
+    from warden.m2m_store import category_card_templates as cct
+
+    src = (ROOT / "warden" / "m2m_store" / "category_card_templates.py").read_text(encoding="utf-8")
+    prompts = {p for block in re.findall(r"sales_agent_quick_prompts=\[(.*?)\]", src, re.S)
+               for p in re.findall(r'"([^"]+)"', block)}
+    assert prompts and cct  # the module still imports
+    card = (SF / "card.ts").read_text(encoding="utf-8")
+    mapped = dict(re.findall(r"^  '([^']+)': '(\w+)',$", card, re.M))
+    en = _catalogs()["en"]
+    for p in prompts:
+        assert p in mapped, p
+        assert en[mapped[p]] == p, (p, mapped[p])  # the English label is the question the agent is asked
+
+
+def test_the_storefront_components_hold_no_english_copy_of_their_own():
+    comps = ROOT / "portal" / "src" / "app" / "s" / "[store]" / "_components"
+    text = "\n".join(p.read_text(encoding="utf-8") for p in comps.glob("*.tsx"))
+    text += (ROOT / "portal" / "src" / "app" / "s" / "[store]" / "layout.tsx").read_text(encoding="utf-8")
+    assert "CARD_COPY" not in text and "CARD_COPY" not in (SF / "card.ts").read_text(encoding="utf-8")
+    for leftover in ("aria-label=\"Breadcrumb\"", "aria-label=\"Loading\"", "'Store not found'",
+                     "does not ship to that country", "could not be reached", ">Verified specs<",
+                     "2-letter code", "days. Duty"):
+        assert leftover not in text, leftover

@@ -1,4 +1,5 @@
 'use client'
+import { unitLabel } from '@/lib/storefront/card'
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { Check, Copy, ExternalLink, Loader2, XCircle } from 'lucide-react'
@@ -160,7 +161,7 @@ export function OrderView({ id }: { id: string }) {
               <li key={i.product_id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm">
                 <span className="min-w-0 flex-1 truncate text-slate-100">{i.name}</span>
                 <span className="font-mono text-xs text-slate-400">
-                  {i.qty} × {money(i.unit_minor, o.currency)}{i.unit ? ` / ${i.unit}` : ''}
+                  {i.qty} × {money(i.unit_minor, o.currency)}{i.unit ? ` / ${unitLabel(t, i.unit)}` : ''}
                 </span>
                 <span className="w-24 text-end font-mono text-slate-100">{money(i.line_minor, o.currency)}</span>
               </li>

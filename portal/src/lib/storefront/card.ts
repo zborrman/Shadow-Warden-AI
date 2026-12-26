@@ -1,32 +1,62 @@
 /**
  * portal/src/lib/storefront/card.ts
  * Helpers for the product card surface (sales sheet, quick view, product page).
- * The card copy is English on purpose: the public card surface follows the English-only
- * policy of 2026-12-05, and every fact on it comes from the gateway's card payload.
+ * Every fact on it comes from the gateway's card payload. The card's own words live in the
+ * storefront catalogs (./i18n), like the rest of the storefront UI.
  */
 import { useEffect, useState } from 'react'
+import type { Dict } from './i18n'
 import type { FeedProduct } from './types'
 
-export const CARD_COPY = {
-  quickView: 'Quick view',
-  close: 'Close preview',
-  openFullPage: 'Open full page',
-  topHighlights: 'Top highlights',
-  confirmedFromSpecs: 'Confirmed from product specs',
-  techSpecs: 'Technical specs',
-  askAgent: 'Ask the sales agent',
-  askAgentNote: 'Answers come from this store\u2019s own product data.',
-  variants: 'Options',
-  variantsCount: (n: number) => `${n} options`,
-  variantsNote: 'Options cannot be picked here: the cart and the order are for this product at the price shown.',
-  filters: 'Filters',
-  clearFilters: 'Clear filters',
-  shipTo: 'Ship to',
-  checkDelivery: 'Check delivery',
-  breadcrumbHome: 'All products',
-  requestQuote: 'Request quote',
-  addToCart: 'Add to cart',
-} as const
+/**
+ * The category templates' quick questions (warden/m2m_store/category_card_templates.py), mapped to
+ * their catalog key. The chip shows the buyer's language; the store's agent is still asked the
+ * English text, which is what it answers from. A question not in this map is shown as sent.
+ */
+export const QUICK_PROMPT_KEYS: Record<string, keyof Dict> = {
+  'Does this fit my vehicle?': 'qpFitVehicle',
+  'What is the part number?': 'qpPartNumber',
+  'Is it original or aftermarket?': 'qpOriginal',
+  'Which ports does it have?': 'qpPorts',
+  'What is in the box?': 'qpInBox',
+  'Is it compatible with my device?': 'qpCompatible',
+  'What is the coverage?': 'qpCoverage',
+  'Is there a safety data sheet?': 'qpSafetySheet',
+  'What surfaces is it for?': 'qpSurfaces',
+  'What are the ingredients?': 'qpIngredients',
+  'Which skin type is it for?': 'qpSkinType',
+  'How big is it?': 'qpHowBig',
+  'What sizes are in stock?': 'qpSizesInStock',
+  'How does it fit?': 'qpHowFit',
+  'What is it made of?': 'qpMaterial',
+  'What are the dimensions?': 'qpDimensions',
+  'Does it need assembling?': 'qpAssembly',
+  'Does it contain allergens?': 'qpAllergens',
+  'What is the best-before date?': 'qpBestBefore',
+}
+
+/** The chip label for a quick question in the buyer's language. */
+export function quickPromptLabel(t: Dict, prompt: string): string {
+  const key = QUICK_PROMPT_KEYS[prompt]
+  const label = key ? t[key] : undefined
+  return typeof label === 'string' ? label : prompt
+}
+
+const UNIT_WORDS: Record<string, keyof Dict> = {
+  unit: 'unitWordUnit', piece: 'unitWordPiece', pack: 'unitWordPack', pair: 'unitWordPair',
+  set: 'unitWordSet', box: 'unitWordBox', bottle: 'unitWordBottle',
+}
+
+/** A selling unit in the buyer's language: common words are translated, symbols (kg, ml) and the seller's own words stay. */
+export function unitLabel(t: Dict, unit: string): string {
+  const key = UNIT_WORDS[unit.trim().toLowerCase()]
+  const label = key ? t[key] : undefined
+  return typeof label === 'string' ? label : unit
+}
+
+/** How a boolean spec reads: the buyer's words for yes and no. */
+export interface YesNo { yes: string; no: string }
+const EN_YES_NO: YesNo = { yes: 'Yes', no: 'No' }
 
 /** "voltage_v" -> "Voltage v"; the seller's own key is only made readable, never reworded. */
 export function humanize(key: string): string {
@@ -35,12 +65,12 @@ export function humanize(key: string): string {
 }
 
 /** One printable string for a spec value, or null when it is not a short fact. */
-export function specText(v: unknown): string | null {
+export function specText(v: unknown, yn: YesNo = EN_YES_NO): string | null {
   if (typeof v === 'string') return v.trim() ? v.trim() : null
   if (typeof v === 'number' && Number.isFinite(v)) return String(v)
-  if (typeof v === 'boolean') return v ? 'Yes' : 'No'
+  if (typeof v === 'boolean') return v ? yn.yes : yn.no
   if (Array.isArray(v)) {
-    const parts = v.map(specText).filter((x): x is string => x !== null)
+    const parts = v.map(x => specText(x, yn)).filter((x): x is string => x !== null)
     return parts.length ? parts.join(', ') : null
   }
   return null
@@ -49,13 +79,13 @@ export function specText(v: unknown): string | null {
 export interface Facet { key: string; label: string; values: string[] }
 
 /** Filters built from values the products really carry: 2-12 distinct short values on at least two products. */
-export function buildFacets(products: FeedProduct[]): Facet[] {
+export function buildFacets(products: FeedProduct[], yn: YesNo = EN_YES_NO): Facet[] {
   const seen = new Map<string, Map<string, number>>()
   const carriers = new Map<string, Set<string>>()   // products that carry the key at all
   for (const p of products) {
     for (const [k, raw] of Object.entries(p.specs ?? {})) {
       const vals = Array.isArray(raw) ? raw : [raw]
-      for (const v of new Set(vals.map(x => (typeof x === 'object' ? null : specText(x))))) {
+      for (const v of new Set(vals.map(x => (typeof x === 'object' ? null : specText(x, yn))))) {
         if (!v || v.length > 32) continue
         const m = seen.get(k) ?? new Map<string, number>()
         m.set(v, (m.get(v) ?? 0) + 1)
@@ -73,10 +103,10 @@ export function buildFacets(products: FeedProduct[]): Facet[] {
   return out.sort((a, b) => a.label.localeCompare(b.label)).slice(0, 6)
 }
 
-export function productFacetValues(p: FeedProduct, key: string): string[] {
+export function productFacetValues(p: FeedProduct, key: string, yn: YesNo = EN_YES_NO): string[] {
   const raw = p.specs?.[key]
   const vals = Array.isArray(raw) ? raw : [raw]
-  return vals.map(v => (typeof v === 'object' ? null : specText(v))).filter((x): x is string => x !== null)
+  return vals.map(v => (typeof v === 'object' ? null : specText(v, yn))).filter((x): x is string => x !== null)
 }
 
 /** Grid columns at the current width; mirrors the tailwind breakpoints of the grid classes. */

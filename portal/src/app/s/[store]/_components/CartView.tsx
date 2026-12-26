@@ -1,4 +1,5 @@
 'use client'
+import { unitLabel } from '@/lib/storefront/card'
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { Loader2, Lock, Package, Trash2, Truck } from 'lucide-react'
@@ -123,7 +124,7 @@ export function CartView({ feed }: { feed: Feed }) {
                   </Link>
                   <p className="text-xs text-slate-400">
                     {l.unitMinor !== null
-                      ? `${money(l.unitMinor, currency)}${l.product.unit ? ` ${fmt(t.perUnit, { unit: l.product.unit })}` : ''}`
+                      ? `${money(l.unitMinor, currency)}${l.product.unit ? ` ${fmt(t.perUnit, { unit: unitLabel(t, l.product.unit) })}` : ''}`
                       : <span className="text-amber-400">{fmt(t.missingCurrency, { cur: currency })}</span>}
                   </p>
                 </div>
