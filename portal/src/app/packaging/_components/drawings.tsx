@@ -26,7 +26,7 @@ export function DielineView({ d, label }: { d: Dieline; label: (mm: number) => s
           </g>
         )
       })}
-      <rect x={0} y={top + d.depth * 0.04} width={d.tab} height={d.depth * 0.92} fill={KRAFT} />
+      <polygon points={[[d.tab, top], [0, top + Math.min(12, d.depth / 4)], [0, top + d.depth - Math.min(12, d.depth / 4)], [d.tab, top + d.depth]].map(p => p.join()).join(' ')} fill={KRAFT} />
       {d.crease.map((s, i) => <line key={`c${i}`} x1={s[0]} y1={s[1]} x2={s[2]} y2={s[3]} stroke={INK} strokeWidth={1.2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />)}
       {d.cut.map((s, i) => <line key={i} x1={s[0]} y1={s[1]} x2={s[2]} y2={s[3]} stroke={INK} strokeWidth={1.6} vectorEffect="non-scaling-stroke" />)}
       <g fontSize={fs} textAnchor="middle" fill={INK}>

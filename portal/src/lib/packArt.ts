@@ -3,6 +3,7 @@
 // re-encoded in the browser and never leave it.
 import { barcodeShapes, barcodeWidth, encode, type CodeKind } from './packBarcode'
 import { bestZone, clearOn, type Placed, type Shape } from './packMarks'
+import { WIDE_MAX, WIDE_MIN, ornament } from './packShapes'
 import { zoneKey, type Pt, type Zone } from './packStyles'
 
 export type Font = 'sans' | 'serif' | 'mono'
@@ -26,10 +27,15 @@ export type Base = {
 export type TextArt = Base & { kind: 'text'; text: string; font: Font; bold: boolean; italic: boolean; /** Null follows the panel: dark on light, white on dark. */ colour: string | null }
 export type ImageArt = Base & { kind: 'image'; picture: Picture }
 export type CodeArt = Base & { kind: 'barcode'; code: CodeKind; value: string }
-export type Art = TextArt | ImageArt | CodeArt
+/** One of our ornaments. `wide` is its width as a share of its height, in percent. */
+export type ShapeArt = Base & { kind: 'shape'; shape: string; wide: number; colour: string | null }
+export type Art = TextArt | ImageArt | CodeArt | ShapeArt
+let lastKey = 0
+/** Never used twice, so a file that is still being read cannot land on another piece. */
+export const nextKey = () => ++lastKey
 
-export const ART_MIN = 2, ART_MAX = 1500, TEXT_MAX = 200, LINES_MAX = 6, ART_COUNT = 12
-export const artOk = (a: Art): a is Art & { mm: number } => a.mm !== null && a.mm >= ART_MIN && a.mm <= ART_MAX && (a.kind !== 'barcode' || !('error' in encode(a.code, a.value)))
+export const ART_MIN = 2, ART_MAX = 1500, TEXT_MAX = 200, LINES_MAX = 6, ART_COUNT = 40
+export const artOk = (a: Art): a is Art & { mm: number } => a.mm !== null && a.mm >= ART_MIN && a.mm <= ART_MAX && (a.kind !== 'shape' || (a.wide >= WIDE_MIN && a.wide <= WIDE_MAX)) && (a.kind !== 'barcode' || !('error' in encode(a.code, a.value)))
 
 // One line of text is a band 100 units high.
 const SIZE = 78, BASE = 76
@@ -47,12 +53,14 @@ const linesOf = (a: TextArt) => a.text.split('\n').slice(0, LINES_MAX)
 export const boxOf = (a: Art): { w: number; h: number } => {
   if (a.kind === 'image') return { w: (100 * a.picture.w) / a.picture.h, h: 100 }
   if (a.kind === 'barcode') return { w: barcodeWidth(a.code, a.value), h: 100 }
+  if (a.kind === 'shape') return { w: Math.max(1, a.wide), h: 100 }
   const lines = linesOf(a)
   return { w: Math.max(1, ...lines.map(l => widthOf(l, a))), h: 100 * lines.length }
 }
 function shapesOf(a: Art, w: number): Shape[] {
   if (a.kind === 'image') return [{ k: 'image', src: a.picture.src, el: a.picture.el, w, h: 100 }]
   if (a.kind === 'barcode') return barcodeShapes(a.code, a.value)
+  if (a.kind === 'shape') return ornament(a.shape).art(w).map(s => (a.colour && s.k !== 'image' ? { ...s, colour: a.colour } : s))
   return linesOf(a).flatMap((text, i): Shape[] => (text.trim()
     ? [{ k: 'text', text, x: w / 2, y: 100 * i + BASE, size: SIZE, font: a.font, bold: a.bold, italic: a.italic, colour: a.colour ?? undefined }] : []))
 }
@@ -65,6 +73,9 @@ function upright(z: Zone) {
   const x0 = Math.min(...xs), y0 = Math.min(...ys)
   return { x0, y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0, turn: ([x, y]: Pt): Pt => [x * cos - y * sin, x * sin + y * cos] }
 }
+
+/** Width and height of a side as the buyer sees it. */
+export const room = (z: Zone) => { const { w, h } = upright(z); return { w, h } }
 
 /** Height that makes a piece fill this share of its panel. */
 export function sizeFor(a: Art, zones: Zone[], share: number): number {

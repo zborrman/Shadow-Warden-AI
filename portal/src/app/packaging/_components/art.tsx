@@ -1,14 +1,15 @@
 'use client'
 // The seller's own text, logo and pictures on one package. Logic: lib/packArt.ts.
 import { useId, useRef, useState } from 'react'
-import { Barcode, Copy, ImagePlus, Trash2, Type } from 'lucide-react'
+import { ArrowUpToLine, Barcode, ChevronDown, Copy, ImagePlus, Shapes, Trash2, Type } from 'lucide-react'
 import {
-  ART_COUNT, ART_MAX, ART_MIN, FONTS, LINES_MAX, PICTURE_TYPES, TEXT_MAX, dpi, dropped, readPicture, sizeFor, touch,
-  type Art, type Base, type CodeArt, type Font, type TextArt, type Turn,
+  ART_COUNT, ART_MAX, ART_MIN, FONTS, LINES_MAX, PICTURE_TYPES, TEXT_MAX, dpi, dropped, nextKey, readPicture, sizeFor, touch,
+  type Art, type Base, type CodeArt, type Font, type ShapeArt, type TextArt, type Turn,
 } from '@/lib/packArt'
 import { BAR_MAX, BAR_MIN, CODE_MAX, FULL_MM, barMm, encode, type CodeKind } from '@/lib/packBarcode'
 import { isRestricted } from '@/lib/gtin'
 import type { Placed } from '@/lib/packMarks'
+import { ORNAMENTS, WIDE_MAX, WIDE_MIN, ornament } from '@/lib/packShapes'
 import { zoneKey, type Zone } from '@/lib/packStyles'
 import { NumField, Pick, Tick, type Units } from './fields'
 import { Colour } from './look'
@@ -51,9 +52,7 @@ function CodeFields({ a, onChange, hit }: { a: CodeArt; onChange: (p: Partial<Co
 }
 
 const NONE: never[] = []
-// Never used twice, so a file that is still being read cannot land on another piece.
-let lastKey = 0
-const NAME: Record<Art['kind'], string> = { text: 'Text', image: 'Picture', barcode: 'Barcode' }
+const NAME: Record<Art['kind'], string> = { text: 'Text', image: 'Picture', barcode: 'Barcode', shape: 'Shape' }
 
 export function ArtFields({ art, onChange, zones, placed, units, side, marks = NONE }: {
   /** Takes a function, because a file is read while the seller goes on editing. */
@@ -67,17 +66,20 @@ export function ArtFields({ art, onChange, zones, placed, units, side, marks = N
   const [target, setTarget] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  /** The piece whose fields are shown. */
+  const [open, setOpen] = useState<number | null>(null)
   const full = art.length >= ART_COUNT
 
-  const add = (make: (base: Base) => Art, key = ++lastKey) => onChange(list => {
+  const add = (make: (base: Base) => Art, key = nextKey()) => { setOpen(key); onChange(list => {
     if (list.length >= ART_COUNT) return list
     const a = make({ key, zone: side, mm: 20, x: 50, y: [50, 92, 8][list.filter(x => x.zone === side).length % 3], turn: 0 })
     // A barcode starts at full size, or as large as its side allows down to 80%.
     return [...list, { ...a, mm: a.kind === 'barcode' ? Math.min(FULL_MM, Math.max(FULL_MM * 0.8, sizeFor(a, zones, 0.95))) : sizeFor(a, zones, 0.5) }]
-  })
+  }) }
   const patch = (key: number, f: (a: Art) => Art) => onChange(list => list.map(a => (a.key === key ? f(a) : a)))
   const addText = () => add(b => ({ ...b, kind: 'text', text: 'Your brand', font: 'sans', bold: true, italic: false, colour: null }))
   const addCode = () => add(b => ({ ...b, kind: 'barcode', code: 'gtin', value: '' }))
+  const addShape = () => add(b => ({ ...b, kind: 'shape', shape: 'star', wide: ornament('star').w, colour: null }))
   const ask = (key: number | null) => { setTarget(key); file.current?.click() }
   async function read(f: File | undefined) {
     if (!f) return
@@ -89,22 +91,30 @@ export function ArtFields({ art, onChange, zones, placed, units, side, marks = N
     } catch (e) { setError(e instanceof Error ? e.message : 'This file cannot be read.') } finally { setBusy(false) }
   }
 
+  const here = side === null ? art : art.filter(a => { const p = placed.find(x => x.key === a.key); return !p || p.side === side })
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2">
         <button type="button" className="btn-secondary disabled:opacity-50" disabled={full} onClick={addText}><Type width={16} height={16} aria-hidden /> Add text</button>
         <button type="button" className="btn-secondary disabled:opacity-50" disabled={full || busy} onClick={() => ask(null)}><ImagePlus width={16} height={16} aria-hidden /> {busy ? 'Reading the file' : 'Add logo or picture'}</button>
+        <button type="button" className="btn-secondary disabled:opacity-50" disabled={full} onClick={addShape}><Shapes width={16} height={16} aria-hidden /> Add shape</button>
         <button type="button" className="btn-secondary disabled:opacity-50" disabled={full} onClick={addCode}><Barcode width={16} height={16} aria-hidden /> Add barcode</button>
         <input ref={file} type="file" className="hidden" aria-label="Logo or picture file" accept={PICTURE_TYPES.join(',')} onChange={e => { void read(e.target.files?.[0]); e.target.value = '' }} />
       </div>
       {error && <p className="text-xs text-red-400" role="alert">{error}</p>}
       {dropped(art, placed) && <p className="text-xs text-red-400" role="status">This package has no side large enough to print on, so nothing here is printed. Make the package larger or remove the print.</p>}
 
-      {art.length > 0 && (
-        <ul className="space-y-3" aria-label="Text, pictures and barcodes on this package">
-          {art.map((a, n) => {
+      {here.length < art.length && <p className="text-xs text-slate-400">{here.length} of {art.length} pieces are on this side. Choose “Whole package” to see all of them.</p>}
+      {here.length > 0 && (
+        <ul className="space-y-2" aria-label="Print on this package">
+          {here.map(a => {
+            const n = art.indexOf(a), shown = open === a.key
             const spot = placed.find(p => p.key === a.key), name = `${NAME[a.kind]} ${n + 1}`
             const text = (p: Partial<TextArt>) => patch(a.key, x => (x.kind === 'text' ? { ...x, ...p } : x))
+            const shape = (p: Partial<ShapeArt>) => patch(a.key, x => (x.kind === 'shape' ? { ...x, ...p } : x))
+            const what = a.kind === 'image' ? a.picture.name : a.kind === 'shape' ? ornament(a.shape).name : (a.kind === 'text' ? a.text.replace(/\n/g, ' ') : a.value) || name
+            const swatch = a.kind === 'text' || a.kind === 'shape' ? a.colour : null, off = !!spot && !spot.fits
             return (
               <li key={a.key} className="space-y-3 rounded-lg border border-white/[0.06] p-3" role="group" aria-label={name}>
                 <div className="flex items-center justify-between gap-3">
@@ -112,15 +122,30 @@ export function ArtFields({ art, onChange, zones, placed, units, side, marks = N
                     {/* A data URL made in this tab: next/image has nothing to add. */}
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     {a.kind === 'image' && <img src={a.picture.src} alt="" className="h-10 w-10 shrink-0 rounded bg-slate-300 object-contain" />}
-                    <p className="min-w-0 truncate text-sm font-medium text-slate-100">{a.kind === 'image' ? a.picture.name : name}</p>
+                    {swatch && <span className="h-5 w-5 shrink-0 rounded border border-white/[0.06]" style={{ background: swatch }} aria-hidden />}
+                    <button type="button" className="flex min-h-[2.5rem] min-w-0 items-center gap-1 text-left text-sm font-medium text-slate-100" aria-expanded={shown} onClick={() => setOpen(shown ? null : a.key)}>
+                      <ChevronDown width={16} height={16} aria-hidden className={`shrink-0 ${shown ? '' : '-rotate-90'}`} />
+                      <span className="min-w-0"><span className="block truncate">{what}</span><span className={`block text-xs font-normal ${off ? 'text-red-400' : 'text-slate-400'}`}>{NAME[a.kind]}{spot && `, ${zones[spot.zone].name}`}{off && ', over the edge'}</span></span>
+                    </button>
                   </div>
-                  <div className="flex shrink-0 gap-2">
+                  <div className="flex shrink-0 gap-1">
+                    {shown && <button type="button" className="btn-secondary" aria-label={`Bring ${name} to the front`} title="Bring to the front" onClick={() => onChange(list => [...list.filter(x => x.key !== a.key), ...list.filter(x => x.key === a.key)])}><ArrowUpToLine width={16} height={16} aria-hidden /></button>}
                     <button type="button" className="btn-secondary disabled:opacity-50" disabled={full} aria-label={`Copy ${name}`}
-                            onClick={() => { const key = ++lastKey; onChange(list => (list.length >= ART_COUNT ? list : [...list, { ...a, key }])) }}><Copy width={16} height={16} aria-hidden /></button>
+                            onClick={() => { const key = nextKey(); setOpen(key); onChange(list => (list.length >= ART_COUNT ? list : [...list, { ...a, key }])) }}><Copy width={16} height={16} aria-hidden /></button>
                     <button type="button" className="btn-secondary" aria-label={`Remove ${name}`} onClick={() => onChange(list => list.filter(x => x.key !== a.key))}><Trash2 width={16} height={16} aria-hidden /></button>
                   </div>
                 </div>
+                {shown && <>
                 {a.kind === 'barcode' && <CodeFields a={a} onChange={p => patch(a.key, x => (x.kind === 'barcode' ? { ...x, ...p } : x))} hit={!!spot && [...marks, ...placed.filter(p => p.key !== a.key && art.some(o => o.key === p.key && o.kind === 'barcode'))].some(o => touch(spot, o))} />}
+                {a.kind === 'shape' && (
+                  <>
+                    <Pick label="Shape" value={a.shape} options={ORNAMENTS.map(o => [o.id, o.name])} onChange={v => shape({ shape: v, wide: ornament(v).w })} />
+                    <Tick label="Own colour" checked={a.colour !== null} onChange={on => shape({ colour: on ? '#b91c1c' : null })} />
+                    {a.colour !== null && <Colour label="Shape colour" value={a.colour} onChange={colour => shape({ colour })} />}
+                    {ornament(a.shape).stretch && <NumField label="Width" kind="len" units={units} value={a.mm === null ? null : (a.wide * a.mm) / 100}
+                      onChange={v => { if (v && a.mm) shape({ wide: (100 * v) / a.mm }) }} min={((a.mm ?? 0) * WIDE_MIN) / 100} max={((a.mm ?? 0) * WIDE_MAX) / 100} />}
+                  </>
+                )}
                 {a.kind === 'text' && (
                   <>
                     <label className="block text-xs text-slate-400">Text, up to {LINES_MAX} lines
@@ -153,6 +178,7 @@ export function ArtFields({ art, onChange, zones, placed, units, side, marks = N
                 </div>
                 {spot && !spot.fits && <p className="text-xs text-red-400" role="status">Runs over an edge or a hole of this side. Make it smaller, move it or pick another side.</p>}
                 {a.kind === 'image' && dpi(a) > 0 && dpi(a) < 200 && <p className="text-xs text-amber-400" role="status">About {Math.round(dpi(a))} dots per inch at this size, so it may print blurred. Printers usually ask for 300.</p>}
+                </>}
               </li>
             )
           })}

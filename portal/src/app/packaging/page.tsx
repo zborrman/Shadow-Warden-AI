@@ -303,7 +303,7 @@ export default function PackagingPage() {
         </div>
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="max-w-2xl text-sm text-slate-300">
-            {view === 'sets' ? 'Put packages inside packages. You size the innermost ones, and every package around them is sized to fit. Each one has its own material and colours. These are first drafts, and what you type stays in this browser.' : view === 'design' ? 'Pick one of 30 common package styles and set its size. You get a folded preview and a blank to print or send to the box maker. These are first drafts, and what you type stays in this browser.' : <>Enter your product. You get a box to order, a pallet pattern, a container load and the weight you pay for by air. These are planning estimates, and what you type stays in this browser.</>}
+            {view === 'sets' ? 'Put packages inside packages. You size the innermost ones, and every package around them is sized to fit. Each one has its own material and colours. These are first drafts, and what you type stays in this browser.' : view === 'design' ? 'Start from a ready design or one of 30 common package styles, then make the size, colours, words and pictures your own. You get a folded preview and a blank to print or send to the box maker. These are first drafts, and what you type stays in this browser.' : <>Enter your product. You get a box to order, a pallet pattern, a container load and the weight you pay for by air. These are planning estimates, and what you type stays in this browser.</>}
           </p>
           <fieldset className="flex gap-1">
             <legend className="sr-only">Units</legend>
