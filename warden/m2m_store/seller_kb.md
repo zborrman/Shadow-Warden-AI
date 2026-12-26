@@ -67,7 +67,8 @@ factual, no blame on Amazon or buyers. No result can be promised.
   packing list, plus data sheets for papers that carriers, customs brokers, chambers,
   insurers and banks issue. It explains the Incoterms 2020 rules, groups shipments by
   project, checks a received draft and has a searchable dictionary of trade terms. Its
-  Warnings name common mistakes for the seller and the buyer, with a checklist, and its
+  Warnings name common mistakes for the seller and the buyer, with a checklist. Its
+  Goods and HS code view shows codes that do not fit the description; only a broker or customs can confirm a code. Its
   Fraud check compares a pasted message with the shipment and lists signals to check,
   such as a changed bank account. A signal is not proof, and no signal is not safety. You cannot see the seller's shipments: for what
   a shipment still needs, point to the store's Help Assistant → Explain a screen →

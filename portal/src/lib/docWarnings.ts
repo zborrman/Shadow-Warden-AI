@@ -2,11 +2,12 @@
 // seller and for the buyer, each at the moment when it can still be put right cheaply. Fixed rules over the
 // shipment, pure and offline. Contradictions in numbers are found by problems() in cargoDocs.ts.
 import { TERMS, adviceOf, build, compare, fingerprint, hsDigits, problems, scaled, type Deal, type Role } from './cargoDocs'
+import { checkLine } from './hsCheck'
 import { apart, countryCode } from './dealRisk'
 
 export const STAGES = [['sign', 'Before you sign'], ['pay', 'Before money is paid'], ['ship', 'Before the goods leave'], ['arrive', 'Before the goods arrive']] as const
 export type Stage = (typeof STAGES)[number][0]
-export type Place = 'details' | 'documents' | 'check' | 'warnings'
+export type Place = 'details' | 'documents' | 'check' | 'code' | 'warnings'
 export type Warning = {
   id: string
   /** Who usually makes this mistake and can put it right. */
@@ -80,7 +81,10 @@ export function warnings(d: Deal, today: string): Warning[] {
     why: 'It may be too little to find the customs code or to recognise the goods in the box.', fix: 'Add the material, the purpose and the model.', go: 'details' })
   const noCode = rows(l => !!l.name.trim() && !hsDigits(l.hs))
   if (noCode.length) add({ id: 'no-hs', who: 'seller', stage: 'sign', urgent: false, title: `No HS code: item ${list(noCode)}`,
-    why: 'The duty, the permits and often the whole import depend on the code. If it is found only at the border, the goods wait.', fix: 'Agree on the code with the buyer’s customs broker. It may differ after the sixth digit in the other country.', go: 'details' })
+    why: 'The duty, the permits and often the whole import depend on the code. If it is found only at the border, the goods wait.', fix: 'Agree on the code with the buyer’s customs broker. It may differ after the sixth digit in the other country.', go: 'code' })
+  const doubt = d.lines.filter(l => ['broken', 'unlikely'].includes(checkLine(l, 0).verdict)).map(l => d.lines.indexOf(l) + 1)
+  if (doubt.length) add({ id: 'hs-doubt', who: 'both', stage: 'pay', urgent: true, title: `The HS code may not fit the goods: item ${list(doubt)}`,
+    why: 'A wrong code means a wrong duty, a missing permit or a fine, and it is usually found when the goods are already at the border.', fix: 'Look at the comparison, then ask the customs broker before the payment.', go: 'code' })
   const free = rows(l => scaled(l.price, 4) === BigInt(0))
   if (free.length) add({ id: 'zero-price', who: 'seller', stage: 'ship', urgent: true, title: `The price is zero: item ${list(free)}`,
     why: 'Customs needs a value for samples, gifts and replacements too, and does not accept zero.', fix: 'Enter the real value of the goods. Write in the extra text that it is not paid for, and why.', go: 'details' })

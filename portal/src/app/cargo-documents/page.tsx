@@ -18,10 +18,11 @@ import { Pick } from './_components/fields'
 import { Projects } from './_components/projects'
 import { Risk } from './_components/risk'
 import { FromStore } from './_components/store'
+import { GoodsCheck } from './_components/goodscheck'
 import { Warnings } from './_components/warnings'
 import { mine, todayHere, warnings } from '@/lib/docWarnings'
 
-const VIEWS = [['projects', 'Projects'], ['details', 'Shipment details'], ['documents', 'Documents'], ['warnings', 'Warnings'], ['check', 'Check a received draft'], ['risk', 'Fraud check'], ['dictionary', 'Dictionary']] as const
+const VIEWS = [['projects', 'Projects'], ['details', 'Shipment details'], ['documents', 'Documents'], ['code', 'Goods and HS code'], ['warnings', 'Warnings'], ['check', 'Check a received draft'], ['risk', 'Fraud check'], ['dictionary', 'Dictionary']] as const
 const MAX_FILE = 20_000_000
 const SAID: Partial<Record<Status, string>> = { saved: 'All changes saved', waiting: 'Saving…', saving: 'Saving…', offline: 'Not saved yet', refused: 'Not saved', conflict: 'Not saved' }
 
@@ -61,7 +62,7 @@ export default function CargoDocumentsPage() {
     window.history.replaceState(window.history.state, '', window.location.pathname)
     if (!now.shipments.some(s => s.id === to)) { setView('projects'); setSaid('That shipment is no longer here. It may have been deleted.'); return }
     cargo.edit(b => ({ ...b, current: to }))
-    if (v === 'documents' || v === 'risk' || v === 'warnings') setView(v)
+    if (v === 'documents' || v === 'risk' || v === 'warnings' || v === 'code') setView(v)
   }, [book])
 
   const shipment = book && shipmentOf(book), deal = shipment && shipment.deal, id = shipment?.id ?? ''
@@ -142,6 +143,7 @@ export default function CargoDocumentsPage() {
           <div key={id} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
             <div className="min-w-0">
               {view === 'details' && <div className="space-y-5"><FromStore deal={deal} change={change} /><Details deal={deal} change={change} /></div>}
+              {view === 'code' && <GoodsCheck key={id} deal={deal} change={change} openDetails={() => setView('details')} />}
               {view === 'warnings' && <Warnings deal={deal} list={alerts} change={change} go={to => { setView(to); window.scrollTo({ top: 0 }) }} />}
               {view === 'documents' && !!urgent && (
                 <div className="mb-5"><Alert text={`${urgent} ${urgent === 1 ? 'warning is' : 'warnings are'} open. Look at ${urgent === 1 ? 'it' : 'them'} before you issue originals.`} button="Show warnings" act={() => setView('warnings')} /></div>

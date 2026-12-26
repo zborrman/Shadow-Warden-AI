@@ -301,6 +301,8 @@ test('table columns always add up to the page, and numbers keep one line', () =>
 // ── Saving to the server (cargoSync.ts) ──────────────────────────────────────
 const { CargoSync } = await load(compile('../src/lib/cargoSync.ts'))
 const wait = ms => new Promise(r => setTimeout(r, ms))
+/** Waits for something that must come, however busy the machine is. */
+const until = async ok => { for (let i = 0; i < 200 && !ok(); i++) await wait(10) }
 const refuse = (status, error) => Object.assign(new Error('refused'), { response: { status, data: { detail: { error } } } })
 
 /** A server that keeps one book the way warden/m2m_store/cargo_documents.py does. */
@@ -354,7 +356,7 @@ test('edits are saved together, and only opening a shipment is not an edit', asy
   assert.equal(s.saves, 0)
   c.edit(named('One')); c.edit(named('Two'))
   assert.equal(c.get().dirty, true)
-  await wait(40)
+  await until(() => c.get().status === 'saved')
   assert.deepEqual([s.saves, c.get().status, c.get().dirty], [1, 'saved', false])
   assert.deepEqual(names(s.book), ['One', 'Two'])
 })
@@ -366,7 +368,7 @@ test('an edit made during a save is saved after it', async () => {
   c.edit(named('Two'))
   await first
   assert.equal(c.get().dirty, true)
-  await wait(40)
+  await until(() => c.get().status === 'saved' && s.saves === 2)
   assert.deepEqual([names(s.book), s.saves, c.get().status], [['One', 'Two'], 2, 'saved'])
 })
 
@@ -387,7 +389,7 @@ test('a lost answer is not mistaken for a colleague', async () => {
   c.edit(named('One')); await c.flush()
   assert.equal(c.get().status, 'offline')
   c.edit(named('Two'))
-  await wait(80)
+  await until(() => c.get().status === 'saved')
   assert.deepEqual([c.get().status, names(s.book)], ['saved', ['One', 'Two']])
 })
 
@@ -397,7 +399,7 @@ test('an unreachable server is tried again; a refusal is not', async () => {
   c.edit(named('One')); await c.flush()
   assert.deepEqual([c.get().status, c.get().dirty], ['offline', true])
   s.fail = null
-  await wait(60)
+  await until(() => c.get().status === 'saved')
   assert.equal(c.get().status, 'saved')
   s.fail = refuse(413)
   c.edit(named('Two')); await c.flush()
@@ -658,7 +660,9 @@ test('long hostile text is checked quickly', () => {
 })
 
 const riskUrl = `data:text/javascript;base64,${Buffer.from(compile('../src/lib/dealRisk.ts').replace(/(['"])\.\/cargoDocs\1/, JSON.stringify(cargoUrl))).toString('base64')}`
-const N = await load(compile('../src/lib/docWarnings.ts').replace(/(['"])\.\/cargoDocs\1/, JSON.stringify(cargoUrl)).replace(/(['"])\.\/dealRisk\1/, JSON.stringify(riskUrl)))
+const hsUrl = `data:text/javascript;base64,${Buffer.from(compile('../src/lib/hsCheck.ts').replace(/(['"])\.\/cargoDocs\1/, JSON.stringify(cargoUrl))).toString('base64')}`
+const H = await import(hsUrl)
+const N = await load(compile('../src/lib/docWarnings.ts').replace(/(['"])\.\/cargoDocs\1/, JSON.stringify(cargoUrl)).replace(/(['"])\.\/dealRisk\1/, JSON.stringify(riskUrl)).replace(/(['"])\.\/hsCheck\1/, JSON.stringify(hsUrl)))
 const DAY = '2026-11-01'
 const ready = over => {
   let d = deal({ buyer: { ...deal().buyer }, term: 'FCA', papers: [], blKind: C.BL_KINDS[3][0], shipDate: '2026-12-31', proformaValid: '2026-12-03', ...over })
@@ -718,4 +722,51 @@ test('the seller is told about originals only when the papers need them, and by 
   assert.ok(!warned(N.tick(toOrder(), 'originals', true), '2026-12-13').includes('originals'))
   assert.ok(!warned(ready({ shipDate: '2026-12-10' }), '2026-12-13').some(x => x.startsWith('originals')))   // sea waybill
   assert.equal(N.todayHere(new Date(2026, 0, 5)), '2026-01-05')
+})
+
+const hs = (name, code, o = {}) => H.checkLine({ ...C.blankLine(), name, hs: code, ...o }, 1)
+
+test('a code is read as a heading that exists or does not', () => {
+  for (const [code, is] of [['', 'none'], ['73.23', 'broken'], ['7323933', 'broken'], ['73a393', 'broken'], ['770110', 'broken'], ['739990', 'broken'], ['000000', 'broken'], ['980100', 'unknown'], ['7323.93', 'fits'], ['7323 93 00 00', 'fits']])
+    assert.equal(hs('Steel water bottle, 500 ml', code).verdict, is, code)
+  for (const [words, to] of H.GOODS) for (const h of to.split(' ')) assert.notEqual(hs('Gadget', `${h}00`).verdict, 'broken', `${words} ${h}`)
+  for (let i = 1; i <= 97; i++) assert.equal(!!H.chapterName(String(i)), i !== 77, String(i))
+  assert.equal(H.chapterName('73'), 'Goods of iron or steel'); assert.equal(H.chapterName('97'), 'Art and antiques'); assert.equal(H.chapterName('85'), 'Electrical and electronic goods')
+})
+
+test('a code that does not go with the words is doubted, and never the other way round', () => {
+  for (const [name, code] of [['Steel water bottle, 500 ml', '610910'], ['Men’s T-shirt, knitted, 100% cotton', '732393'], ['Wireless headphones BT-20', '950300'], ['Shirt, woven cotton, for men', '610510'], ['Trousers for men, knitted', '620342'], ['Vase, glass', '691310'], ['Bracket made of aluminium', '732690']])
+    assert.equal(hs(name, code).verdict, 'unlikely', name)
+  for (const [name, code] of [['Men’s T-shirt, knitted, 100% cotton', '610910'], ['Wireless headphones BT-20', '851830'], ['Plastic toy car', '950300'], ['Brake pads for cars, ceramic', '870830'], ['Hot water bottle, rubber', '401490'], ['Office chairs', '940130'], ['Batteries, lithium', '850760'], ['Kitchen knives', '821192']])
+    assert.equal(hs(name, code).verdict, 'fits', name)
+  assert.equal(hs('Steel water bottle, 500 ml', '732690').verdict, 'near')
+  // The last words name the goods, not the first: these are not a bottle, a T-shirt, a phone or a car.
+  for (const [name, code] of [['Bottle opener', '820551'], ['T-shirt printing machine', '844339'], ['Mobile phone case', '392690'], ['Spare parts for washing machine', '845090'], ['Label for water bottle', '482110'], ['Pet shirt', '420100']])
+    assert.equal(hs(name, code).verdict, 'unknown', name)
+})
+
+test('the description is asked for what customs needs, by kind of goods', () => {
+  assert.deepEqual(hs('Men’s T-shirt, knitted, 100% cotton', '610910', { sku: 'T-102' }).ask, [])
+  assert.deepEqual(hs('Steel water bottle, 500 ml', '732393', { sku: 'WB' }).ask, [])
+  assert.match(hs('Jacket', '620140', { sku: 'J' }).ask.join(' '), /made of.*knitted or woven.*men, women/s)
+  assert.deepEqual(hs('Steel water bottle, 500 ml', '610910', { sku: 'WB' }).ask, [])   // asked about the goods, not about the wrong code
+  assert.match(hs('Coffee', '090121').ask.join(' '), /processed.*retail pack/s)
+  assert.match(hs('Shoes', '640399').ask.join(' '), /upper and the outer sole/)
+  assert.match(hs('Water pump', '841370', { sku: 'P1' }).ask.join(' '), /power, voltage/)
+  assert.match(hs('Gadget', '').ask.join(' '), /made of.*used for.*article number/s)
+})
+
+test('the invoice is looked at too, and the request to the broker holds no money and no people', () => {
+  const l = deal().lines[0]
+  const d = deal({ bankAccount: '', lines: [l, { ...l, id: 'z', hs: '7615.10' }], importCountry: 'Germany' }), p = H.precheck(d)
+  assert.equal(p.paper, 'Proforma invoice')
+  assert.ok(p.wrong.some(x => /same description but different HS codes/.test(x)))
+  assert.ok(p.empty.length)
+  assert.equal(H.precheck(deal({ payment: 'open' })).paper, 'Commercial invoice')
+  const text = H.brokerRequest(deal({ role: 'buyer' }))
+  assert.match(text, /before we pay/); assert.match(text, /7323/)
+  for (const secret of [deal().bankName, l.price, deal().buyer.name, deal().seller.name]) assert.ok(secret && !text.includes(secret), secret)
+  assert.match(H.brokerRequest(C.blankDeal()), /no goods yet/)
+  const w = N.warnings(ready({ lines: [{ ...l, hs: '610910' }], packs: [] }), DAY).find(x => x.id === 'hs-doubt')
+  assert.deepEqual([w.urgent, w.go, w.stage], [true, 'code', 'pay'])
 })

@@ -58,6 +58,12 @@ quantities and sums cannot differ between them.
     shipment; a tick is withdrawn when what was checked has changed. The rules follow the owner's reference and
     general trade knowledge; the numbers of days (7, 14, 21, 30) are our own choice, not a legal limit.
     The screen warns only while it is open: no email or push is sent.
+11. **Goods and HS code check** (owner request, 2026-12-26), before money is paid (`portal/src/lib/hsCheck.ts`). Per item: is
+    the code a real heading of HS 2022, does its chapter go with the words of the description, what does the
+    description still not say; then the open points of the proforma or invoice, and a request to the broker to copy.
+    Heading numbers come from the UN Statistics Division list (`comtradeapi.un.org/files/v1/app/reference/H6.json`,
+    read on 2026-12-26); names and the list of everyday goods are our own. The check stops at the heading: a wrong
+    fifth or sixth digit, or a national extension, is not noticed. It never confirms a code. English descriptions only.
 
 ## Data
 

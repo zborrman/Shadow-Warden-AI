@@ -8,7 +8,7 @@ import type { Deal, Role } from '@/lib/cargoDocs'
 import { STAGES, checklist, mine, tick, type Place, type Warning } from '@/lib/docWarnings'
 import { Tick } from './fields'
 
-const WHERE: Record<Exclude<Place, 'warnings'>, string> = { details: 'Open shipment details', documents: 'Open documents', check: 'Open the received draft' }
+const WHERE: Record<Exclude<Place, 'warnings'>, string> = { details: 'Open shipment details', documents: 'Open documents', check: 'Open the received draft', code: 'Open the check of goods and HS code' }
 
 export function Warnings({ deal, list, change, go }: { deal: Deal; list: Warning[]; change: (f: (d: Deal) => Deal) => void; go: (to: Place) => void }) {
   const [side, setSide] = useState<Role>(deal.role)
