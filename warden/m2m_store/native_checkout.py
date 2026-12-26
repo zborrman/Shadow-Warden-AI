@@ -295,6 +295,7 @@ PAYPLUS_GATE = ("PayPlus refund and chargeback callbacks have not been checked i
 UNREAD_EXPLAINED = (
     "A payment event signed with a replaced key for an order that key did not open.",
     "A PayPlus refund whose more_info fields and page reference name no order of this store.",
+    "A PayPlus refund whose order id is ours but whose page reference names another payment page.",
     "A PayPlus callback of a type this store does not read, such as a chargeback.",
     "A PayPlus refund with no readable amount. It is still applied as a part refund, so the order "
     "gets the partially_refunded_check_return note.",
@@ -1052,6 +1053,12 @@ def _apply(store: Any, provider: str, event: dict[str, Any], only_sealed: set[st
             return _unread(store, provider, f"{event['type']} signed by a retired key for an order it did not open")
         return {"received": True, "applied": False}
     if event["state"] in REVERSALS:
+        # A PayPlus refund is checked against the page reference only when it carries one: a refund
+        # made from the dashboard (or by transaction uid) may send none and is then placed by its
+        # order id within this store. A reference naming another page is not applied (owner, S6a2).
+        if (provider == "payplus" and event["ref"] and r["provider_session_id"]
+                and event["ref"] != r["provider_session_id"]):
+            return _unread(store, provider, f"{event['type']} names another payment page")
         return _apply_reversal(store, provider, event, r)
     if provider == "payplus" and not event["ref"]:
         raise CheckoutError(409, "session_mismatch", "The event does not match the order.")
