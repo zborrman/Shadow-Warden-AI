@@ -6,6 +6,8 @@ import json
 import threading
 import uuid
 
+import pytest
+
 from warden.db.connect import open_persistent_db
 from warden.m2m_store import help_assistant_bulk as hab
 from warden.m2m_store import native_checkout
@@ -444,3 +446,59 @@ def test_the_preview_shows_the_current_category_and_the_dry_run_says_if_checkout
     assert row["current"]["category_slug"] == ""
     sim = _plan(store_client, sid, "shipping_zones_table", "name,countries,currency,rate\nHome,US,USD,5\n")["simulation"]
     assert sim["paying_checkout"] is False
+
+
+# ── Follow-ups after the merge of PR #980 ─────────────────────────────────────
+
+def test_negative_delivery_days_are_refused_and_ranges_still_parse(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    assert hab._days("5-9") == (5, 9) and hab._days("5 - 9") == (5, 9) and hab._days("3 to 6 days") == (3, 6)
+    assert hab._days("-5") == (-5, -5) and hab._days("2 to -5") == (-5, 2)
+    zone = _plan(store_client, sid, "shipping_zones_table",
+                 "name,countries,currency,rate,days\nHome,US,USD,5.00,-5\n")["rows"][0]
+    assert not zone["ok"] and "Delivery days cannot be negative." in zone["errors"] and zone["prepared"] is None
+    ranged = _plan(store_client, sid, "shipping_zones_table",
+                   "name,countries,currency,rate,days\nHome,US,USD,5.00,5-9\n")["rows"][0]
+    assert ranged["ok"] and (ranged["min_days"], ranged["max_days"]) == (5, 9)
+
+
+def test_apply_refuses_negative_delivery_days(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    out = _plan(store_client, sid, "shipping_zones_table", "name,countries,currency,rate\nHome,US,USD,5.00\n")
+    rows = [{k: v for k, v in r.items() if k in hab.ZoneRowIn.model_fields} for r in out["rows"]]
+    rows[0]["min_days"] = -5
+    r = store_client.post(_url(sid, "tables/apply"), headers=HA, json={
+        "rubric": "shipping_zones_table", "idempotency_key": _key(), "expected_revision": out["expected_revision"],
+        "zone_rows": rows})
+    assert r.status_code == 422, r.text
+
+
+def test_a_create_row_naming_a_product_id_is_refused(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    rival = _product(store_client, sid, stock=1, profile=False)
+    row = _plan(store_client, sid, "products_bulk_table", "sku,title,price\nC-1,Primer,9.00\n")["rows"][0]
+    assert row["action"] == "CREATE" and row["ok"], row
+    forged = {**_row_in(row), "product_id": rival}
+    assert _apply_products(store_client, sid, [forged]).status_code == 422
+    with _db_lock, _conn() as con:
+        assert con.execute("SELECT COUNT(*) FROM m2m_products WHERE json_extract(data_json,'$.sku')='C-1'"
+                           ).fetchone()[0] == 0
+
+
+def test_a_create_row_never_owns_an_existing_sku_inside_the_transaction(store_client, monkeypatch):
+    _no_model(monkeypatch)
+    sid = _store(store_client)
+    rival = _product(store_client, sid, stock=1, profile=False)
+    with _db_lock, _conn() as con:
+        con.execute("UPDATE m2m_products SET data_json=json_set(data_json,'$.sku','R-1') WHERE id=?", (rival,))
+        con.commit()
+        tenant = con.execute("SELECT json_extract(data_json,'$.tenant_id') FROM m2m_products WHERE id=?",
+                             (rival,)).fetchone()[0]
+        rows = [{"row": 1, "action": "CREATE", "product_id": rival, "prepared": {"sku": "R-1"}}]
+        with pytest.raises(hab.HelpAssistantConflictError):
+            hab._assert_unique(con, sid, tenant, rows)
+        update = [{"row": 1, "action": "UPDATE", "product_id": rival, "prepared": {"sku": "R-1"}}]
+        hab._assert_unique(con, sid, tenant, update)  # the product keeps its own SKU

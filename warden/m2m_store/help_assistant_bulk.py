@@ -106,6 +106,13 @@ class ProductRowIn(BaseModel):
     stock_qty: int | None = Field(default=None, ge=0, le=MAX_STOCK)
     category_slug: str = Field(default="", max_length=64)
 
+    @model_validator(mode="after")
+    def _create_has_no_id(self) -> ProductRowIn:
+        # The server makes a new product's id; a CREATE naming one is refused, never trusted.
+        if self.action == "CREATE" and self.product_id:
+            raise ValueError("A new product row cannot name a product id.")
+        return self
+
 
 class ZoneRowIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -562,7 +569,9 @@ def _assert_unique(con: Any, store_id: str, tenant_id: str, rows: list[dict[str,
         " WHERE v.tenant_id=? AND v.gtin<>'' AND COALESCE(json_extract(p.data_json,'$.deleted_at'),'')=''",
         (tenant_id,)).fetchall()}
     for r in rows:
-        own = r.get("product_id") or f"new:{r.get('row', 0)}"
+        # Only an UPDATE row owns an existing product: a CREATE row's product_id is the client's word and
+        # must never exempt a SKU or barcode another product already holds.
+        own = r["product_id"] if r["action"] == "UPDATE" and r.get("product_id") else f"new:{r.get('row', 0)}"
         p = r["prepared"]
         sku = p.get("sku", "") if "sku" in p else ""
         if sku:
@@ -668,7 +677,16 @@ def _country_grounded(token: str, code: str, text: str) -> bool:
 
 
 def _days(text: str) -> tuple[int, int] | None:
-    nums = [int(x) for x in re.findall(r"\d+", str(text or ""))][:2]
+    """Delivery days as (shortest, longest). A minus sign is a sign only when no digit sits just before
+    it ("-5", "2 to -5"); "5-9" and "5 - 9" are ranges. A negative value is kept so the check refuses it."""
+    raw = str(text or "")
+    nums: list[int] = []
+    for m in re.finditer(r"\d+", raw):
+        before = raw[:m.start()].rstrip()
+        negative = before.endswith("-") and not before[:-1].rstrip()[-1:].isdigit()
+        nums.append(-int(m.group()) if negative else int(m.group()))
+        if len(nums) == 2:
+            break
     if not nums:
         return None
     return (min(nums), max(nums))
@@ -753,7 +771,9 @@ def check_zone_rows(store: dict[str, Any], rows: list[dict[str, Any]], zones: li
                 errors.append("A zone needs a shipping rate (0 for free shipping).")
             if row.get("currency") and row["currency"] not in store["currencies"]:
                 errors.append(f"The store does not sell in {row['currency']}.")
-            if row.get("min_days", 1) > row.get("max_days", 7):
+            if row.get("min_days", 1) < 0 or row.get("max_days", 7) < 0:
+                errors.append("Delivery days cannot be negative.")
+            elif row.get("min_days", 1) > row.get("max_days", 7):
                 errors.append("The shortest delivery time is longer than the longest.")
             if not errors:
                 try:
