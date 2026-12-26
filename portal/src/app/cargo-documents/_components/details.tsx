@@ -1,5 +1,6 @@
 'use client'
 // The one form every document is made from.
+import { useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { Panel } from '@/components/ui/settings'
 import {
@@ -42,6 +43,14 @@ export function Details({ deal, change }: P) {
   const line = (id: string, v: Partial<Line>) => change(d => ({ ...d, lines: d.lines.map(l => (l.id === id ? { ...l, ...v } : l)) }))
   const pack = (id: string, v: Partial<Pack>) => change(d => ({ ...d, packs: d.packs.map(k => (k.id === id ? { ...k, ...v } : k)) }))
   const t = TERMS[deal.term], work = packing(deal)
+  // The row that could not be removed, because its marks and those of the next one do not fit in one field.
+  const [stuck, setStuck] = useState('')
+  const remove = (id: string, gone: (k: Pack) => boolean, more?: (d: Deal) => Partial<Deal>) => {
+    if (!dropPacks(deal.packs, gone)) { setStuck(id); return }
+    setStuck('')
+    change(d => { const packs = dropPacks(d.packs, gone); return packs ? { ...d, ...more?.(d), packs } : d })
+  }
+  const Stuck = ({ id }: { id: string }) => (stuck === id ? <p className="text-sm text-red-400" role="alert">Not removed: its marks go to the next row in the same packages, and together they are too long. Shorten the marks of one of the rows first.</p> : null)
   const Drop = ({ what, onClick }: { what: string; onClick: () => void }) => (
     <button type="button" className="btn-secondary" aria-label={`Remove ${what}`} onClick={onClick}><Trash2 className="h-4 w-4" aria-hidden /></button>
   )
@@ -81,8 +90,9 @@ export function Details({ deal, change }: P) {
                 <legend className="sr-only">Item {i + 1}</legend>
                 <div className="flex items-end gap-2">
                   <div className="min-w-0 flex-1"><Field label={`Item ${i + 1}, description`} max={600} value={l.name} onChange={v => line(l.id, { name: v })} /></div>
-                  {deal.lines.length > 1 && <Drop what={`item ${i + 1}`} onClick={() => change(d => ({ ...d, lines: d.lines.filter(x => x.id !== l.id), packs: dropPacks(d.packs, k => k.line === l.id) }))} />}
+                  {deal.lines.length > 1 && <Drop what={`item ${i + 1}`} onClick={() => remove(l.id, k => k.line === l.id, d => ({ lines: d.lines.filter(x => x.id !== l.id) }))} />}
                 </div>
+                <Stuck id={l.id} />
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
                   <Field label="Item no." value={l.sku} onChange={v => line(l.id, { sku: v })} />
                   <Field label="HS code" value={l.hs} max={20} onChange={v => line(l.id, { hs: v })} />
@@ -115,8 +125,9 @@ export function Details({ deal, change }: P) {
                   <Pick label={`Row ${i + 1}, item`} value={k.line} onChange={v => pack(k.id, { line: v })}
                         options={[...(k.line ? [] : [['', 'Choose an item'] as const]), ...deal.lines.map((l, j) => [l.id, `${j + 1}. ${l.name.trim().slice(0, 80) || 'No description yet'}`] as const)]} />
                 </div>
-                <Drop what={`packing row ${i + 1}`} onClick={() => change(d => ({ ...d, packs: dropPacks(d.packs, x => x.id === k.id) }))} />
+                <Drop what={`packing row ${i + 1}`} onClick={() => remove(k.id, x => x.id === k.id)} />
               </div>
+              <Stuck id={k.id} />
               {i > 0 && <Tick label="Inside the same packages as the row above" checked={k.shared} onChange={v => pack(k.id, { shared: v })} />}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {!k.shared && <Field label="Type" value={k.kind} max={40} onChange={v => pack(k.id, { kind: v })} />}

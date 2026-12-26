@@ -43,9 +43,9 @@ const HEAD = {
 } as const
 
 /** The pasted document in a frame, with the suspicious places marked and numbered, and the proof below it. */
-function Verdict({ text, list, role }: { text: string; list: Signal[]; role: Role }) {
+function Verdict({ text, list, role, cut }: { text: string; list: Signal[]; role: Role; cut: boolean }) {
   const heavy = weight(list)
-  if (heavy === 'none') return <p className="px-5 py-4 text-sm text-slate-300">No known signs in this text. That does not prove that it is genuine: confirm bank details by phone anyway.</p>
+  if (heavy === 'none') return <p className="px-5 py-4 text-sm text-slate-300">No known signs in {cut ? 'the part that was checked' : 'this text'}. That does not prove that it is genuine: confirm bank details by phone anyway.</p>
   const strong = heavy === 'strong', [title, advice] = HEAD[heavy]
   return (
     <div className="space-y-4 px-5 py-4">
@@ -66,20 +66,21 @@ function Verdict({ text, list, role }: { text: string; list: Signal[]; role: Rol
 
 export function Risk({ deal }: { deal: Deal }) {
   const [text, setText] = useState('')
-  const asked = useDeferredValue(text)
+  const asked = useDeferredValue(text), cut = text.length > MAX_PASTE
   const own = useMemo(() => dealSignals(deal), [deal]), found = useMemo(() => textSignals(deal, asked), [deal, asked])
   return (
     <div className="space-y-5">
       <Panel title="Check a message or document">
         <Box>
           <label htmlFor="risk-text" className="block text-sm text-slate-300">Paste the text of an email, an invoice or a payment instruction, with the sender’s address. It is compared with this shipment.</label>
-          <textarea id="risk-text" className="input w-full" rows={7} maxLength={MAX_PASTE} value={text} placeholder="From: … We have changed our bank account …" onChange={e => setText(e.target.value)} />
+          <textarea id="risk-text" className="input w-full" rows={7} aria-describedby={cut ? 'risk-cut' : undefined} value={text} placeholder="From: … We have changed our bank account …" onChange={e => setText(e.target.value)} />
+          {cut && <p id="risk-cut" className="text-sm text-amber-200" role="alert">Only the first {MAX_PASTE.toLocaleString('en-US')} characters are checked. The rest was not looked at: paste it separately, above all the part with the bank details.</p>}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-slate-400">The text stays in this tab: it is not saved, not sent and not read by an AI. Phrases are recognised in English only. Account numbers, addresses and amounts are compared in any language.</p>
             {text && <button type="button" className="btn-secondary" onClick={() => setText('')}>Clear</button>}
           </div>
         </Box>
-        <div aria-live="polite">{!!asked.trim() && <div className="border-t border-white/[0.06]"><Verdict text={readable(asked)} list={found} role={deal.role} /></div>}</div>
+        <div aria-live="polite">{!!asked.trim() && <div className="border-t border-white/[0.06]"><Verdict text={readable(asked)} list={found} role={deal.role} cut={asked.length > MAX_PASTE} /></div>}</div>
       </Panel>
       <Panel title="What this shipment shows">
         <Signals list={own} role={deal.role} none="No signs in what you filled in. The more details the shipment has, the more can be checked." />

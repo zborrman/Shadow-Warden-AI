@@ -467,6 +467,13 @@ test('a removed packing row hands its package to the next row that shares it', (
   assert.deepEqual(rest, [{ ...b, id: 'c' }, other])
   const marks = (x, y) => C.dropPacks([{ ...a, marks: x }, { ...b, marks: y }], k => k.id === a.id)[0].marks
   assert.deepEqual([marks('PO-9 1/50', 'FRAGILE'), marks('PO-9', ''), marks('', 'FRAGILE'), marks('PO-9', ' PO-9 ')], ['PO-9 1/50; FRAGILE', 'PO-9', 'FRAGILE', 'PO-9'])
+  // Too long for one field together: refused, never cut, and whatever is accepted opens again.
+  assert.equal(C.dropPacks([{ ...a, marks: 'x'.repeat(1000) }, { ...b, marks: 'y'.repeat(1000) }], k => k.id === a.id), null)
+  let packs = Array.from({ length: 15 }, (_, i) => ({ ...(i ? b : a), id: `r${i}`, marks: String.fromCharCode(97 + i).repeat(200) })), left = 0
+  while (packs.length > 1) { const next = C.dropPacks(packs, k => k.id === packs[0].id); if (!next) { left = packs.length; break } packs = next }
+  assert.ok(left > 1 && packs[0].marks.length <= C.LIMITS.text)
+  const again = C.readBook(JSON.parse(JSON.stringify({ projects: [], shipments: [{ id: 's', project: '', deal: { ...d, packs } }], current: 's' })))
+  assert.equal(again.shipments[0].deal.packs[0].marks, packs[0].marks)
   assert.deepEqual(C.dropPacks([other, a, b], k => k.id === 'none'), [other, a, b])
   assert.deepEqual(C.dropPacks([other, a, b], k => k.id === other.id), [a, b])
   assert.deepEqual(C.dropPacks([a, b, other], k => k.id === b.id), [a, other])
@@ -572,6 +579,8 @@ test('the search takes short forms, plain words and a typo', () => {
   assert.equal(W.look(ALL, '').found.length, ALL.length)
   assert.deepEqual(W.look(ALL, 'qwertyuiop'), { found: [], typo: false })
   assert.equal(W.look(ALL, 'demurrage').typo, false)
+  assert.deepEqual([first('claused bill'), first('clean B/L')], ['Claused bill of lading', 'Clean bill of lading'])
+  assert.ok(W.look(ALL, 'freight prepaid').found.length)                           // the example in the search box
   assert.ok(!W.look(ALL, 'b/l').found.some(x => x.name === 'Dangerous goods'))
 })
 
@@ -632,7 +641,7 @@ test('a pasted message is compared with the shipment', () => {
   assert.ok(see('Pay in USDT to this wallet address').includes('unusual-payment'))
   assert.ok(see('Please pay the customs clearance fee first').includes('fee-first'))
   assert.ok(see('Kontonummer: DE88 3704 0044 0532 0130 00').some(x => x.startsWith('text-iban-wrong')))
-  assert.ok(see('sales@аcme-trading.de').some(x => x.startsWith('mail-')))                 // the first letter is Cyrillic
+  assert.ok(see('sales@\u0430cme-trading.de').some(x => x.startsWith('mail-')))                 // the first letter is Cyrillic
   assert.ok(see('Please remit USD 9.999,50').includes('more-than-total'))
   assert.ok(!see('Total USD 4,446.60 and 1.000 USD').includes('more-than-total'))
   for (const [a, b, same] of [['acme-trading.com', 'acme-trading.de', true], ['mail.acme.de', 'acme.de', false], ['gmail.com', 'gmall.com', false], ['other.de', 'acme-trading.de', false]]) assert.equal(R.looksLike(a, b), same, a)
@@ -769,4 +778,25 @@ test('the invoice is looked at too, and the request to the broker holds no money
   assert.match(H.brokerRequest(C.blankDeal()), /no goods yet/)
   const w = N.warnings(ready({ lines: [{ ...l, hs: '610910' }], packs: [] }), DAY).find(x => x.id === 'hs-doubt')
   assert.deepEqual([w.urgent, w.go, w.stage], [true, 'code', 'pay'])
+})
+
+test('numbers are found in small letters and side by side, and only like is compared with like', () => {
+  const own = 'DE89370400440532013000', see = (text, o = {}) => R.textSignals(deal({ bankAccount: own, ...o }), text)
+  const pair = see(`${own} DE89370400440532013001`)
+  assert.deepEqual(ids(pair).sort(), ['text-account-DE89370400440532013001', 'text-iban-wrong-DE89370400440532013001'])
+  assert.equal(pair[0].seen, 'DE89370400440532013001')
+  assert.equal(see('de89370400440532013001')[0].seen, 'de89370400440532013001')
+  assert.ok(ids(see('de89 3704 0044 0532 0130 01')).includes('text-iban-wrong-DE89370400440532013001'))
+  assert.deepEqual(see('de89-3704-0044-0532-0130-00'), [])
+  assert.deepEqual(see('We ship no12 boxes of steel bottles, se10 pallets and at20 more units of these'), [])
+  assert.ok(see('container csqu3054384').some(s => s.id.startsWith('text-container')))
+  assert.ok(ids(see('please send eur 999999', { currency: 'EUR' })).includes('more-than-total'))
+  // The national number inside the IBAN is the same account; another one proves nothing; two IBANs do.
+  assert.deepEqual(see('Account: 532013000'), [])
+  assert.deepEqual(see('Account no. 0532013000'), [])
+  const other = see('Account: 987654321')
+  assert.deepEqual([other[0].id, other[0].fact, R.weight(other)], ['text-account-form-987654321', undefined, 'some'])
+  assert.equal(R.weight(see('GB29 NWBK 6016 1331 9268 19')), 'strong')
+  assert.deepEqual(see('IBAN ' + own, { bankAccount: '0532013000' }).filter(s => s.fact), [])
+  assert.equal(R.weight(see('Account: 987654321', { bankAccount: '532013000' })), 'strong')
 })

@@ -2110,10 +2110,18 @@ async def cargo_documents_load(response: Response, me: _PortalUser = Depends(req
     return await _cargo(cargo_documents.load, me, "read", 60)
 
 
+async def _began() -> float:
+    return time.monotonic()
+
+
 @router.put("/cargo-documents")
-async def cargo_documents_save(request: Request, me: _PortalUser = Depends(require_portal_user)):
+async def cargo_documents_save(
+    request: Request,
+    started: float = Depends(_began),  # first: a slow sign-in check counts towards the deadline too
+    me: _PortalUser = Depends(require_portal_user),
+):
     """The whole book, on top of the revision it was loaded at."""
-    started, raw = time.monotonic(), bytearray()
+    raw = bytearray()
     try:
         async with asyncio.timeout(cargo_documents.SAVE_WITHIN):
             async for chunk in request.stream():  # bounded as it arrives, not after

@@ -167,6 +167,20 @@ def test_a_save_delayed_past_the_closure_mark_is_never_written(portal, monkeypat
     assert _put(portal, _book()).status_code == 200  # a closure that failed does not lock the account out
 
 
+def test_a_slow_sign_in_check_counts_towards_the_deadline(portal, monkeypatch):
+    from warden import portal_router as pr
+
+    def slow(*_):
+        time.sleep(1.5)  # the account may be closed, and its mark gone, by the time this answers
+        return True
+    monkeypatch.setattr(pr.acct, "session_active", slow)
+    monkeypatch.setattr(cargo, "SAVE_WITHIN", 1.0)
+    who = {"Authorization": f"Bearer {pr._issue_access_token('u1', 'tenant-a', 'owner', 'session-1')}"}
+    body = {"owner": "tenant-a", "revision": 0, "book": _book()}
+    assert portal.put(URL, headers=who, json=body).status_code == 408
+    assert _row() is None
+
+
 def test_a_first_save_under_way_does_not_outlive_the_account(fresh, monkeypatch):
     closure.purge_tenant("tenant-a")
     with pytest.raises(cargo.CargoConflictError):

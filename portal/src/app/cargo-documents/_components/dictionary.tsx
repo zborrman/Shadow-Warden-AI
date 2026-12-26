@@ -22,7 +22,7 @@ export function Dictionary() {
         <label htmlFor={id} className="block text-xs text-slate-400">Find a term, a short form or a word from its explanation</label>
         <div className="relative max-w-xl">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
-          <input ref={box} id={id} type="text" className="input w-full !px-10" value={query} maxLength={80} autoComplete="off" spellCheck={false} placeholder="B/L, demurrage, who pays freight"
+          <input ref={box} id={id} type="text" className="input w-full !px-10" value={query} maxLength={80} autoComplete="off" spellCheck={false} placeholder="B/L, demurrage, freight prepaid"
                  onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setQuery('') }} />
           {query && <button type="button" className="absolute right-1 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-slate-200" aria-label="Clear the search" onClick={() => { setQuery(''); box.current?.focus() }}><X className="h-4 w-4" aria-hidden /></button>}
         </div>

@@ -100,10 +100,11 @@ export const blankParty = (): Party => ({ name: '', address: '', country: '', ta
 export const blankLine = (): Line => ({ id: newId(), sku: '', name: '', hs: '', origin: '', qty: '', unit: 'pcs', price: '' })
 export const blankPack = (line = ''): Pack => ({ id: newId(), line, shared: false, kind: 'Carton', count: '', each: '', net: '', gross: '', l: '', w: '', h: '', marks: '' })
 /** Removes packing rows. When the row that holds the package goes, the next one sharing it takes the package over,
- *  with the marks of both: they are written on the same package. */
-export function dropPacks(packs: Pack[], gone: (k: Pack) => boolean): Pack[] {
+ *  with the marks of both: they are written on the same package. Null when both do not fit in one field:
+ *  a longer text could be saved but not opened again, and cutting it would lose marks. */
+export function dropPacks(packs: Pack[], gone: (k: Pack) => boolean): Pack[] | null {
   let lost: Pack | null = null
-  return packs.flatMap((k, i) => {
+  const left = packs.flatMap((k, i) => {
     const head = !k.shared || i === 0
     if (head) lost = null
     if (gone(k)) { if (head) lost = k; return [] }
@@ -112,6 +113,7 @@ export function dropPacks(packs: Pack[], gone: (k: Pack) => boolean): Pack[] {
     lost = null
     return [{ ...k, shared: false, kind, count, gross, l, w, h, marks: [...new Set([marks, k.marks].map(m => m.trim()).filter(Boolean))].join('; ') }]
   })
+  return left.some(k => k.marks.length > LIMITS.text) ? null : left
 }
 /** Item rows nobody has typed in, neither in the item nor in its packing. */
 function untouchedLines(d: Deal): Set<string> {
@@ -123,7 +125,7 @@ export const roomForGoods = (d: Deal) => LIMITS.lines - d.lines.length + untouch
 /** Adds items, each with an empty packing row, in place of the untouched ones. */
 export function addGoods(d: Deal, goods: Line[]): Deal {
   const empty = untouchedLines(d), lines = goods.slice(0, roomForGoods(d))
-  return { ...d, lines: [...d.lines.filter(l => !empty.has(l.id)), ...lines], packs: [...dropPacks(d.packs, k => empty.has(k.line)), ...lines.map(l => blankPack(l.id))].slice(0, LIMITS.packs) }
+  return { ...d, lines: [...d.lines.filter(l => !empty.has(l.id)), ...lines], packs: [...(dropPacks(d.packs, k => empty.has(k.line)) ?? d.packs), ...lines.map(l => blankPack(l.id))].slice(0, LIMITS.packs) }
 }
 const blankReceived = (): Received => ({ source: '', description: '', hs: '', packages: '', gross: '', net: '', volume: '', amount: '', currency: '', invoiceNo: '', container: '', consignee: '' })
 export function blankDeal(): Deal {

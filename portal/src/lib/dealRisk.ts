@@ -120,25 +120,40 @@ const SIGNS: Record<string, string> = { $: 'USD', '€': 'EUR', '£': 'GBP' }
 /** Amounts written with a currency. The last separator is a decimal point only before one or two digits. */
 function amounts(text: string): { currency: string; value: string; shown: string }[] {
   const code = Object.keys(CURRENCIES).join('|'), out: { currency: string; value: string; shown: string }[] = []
-  for (const m of text.matchAll(new RegExp(`(?:\\b(${code})|([$€£]))\\s{0,2}(\\d[\\d.,]{0,18})|(\\d[\\d.,]{0,18})\\s{0,2}(?:(${code})\\b|([€£]))`, 'g'))) {
+  for (const m of text.matchAll(new RegExp(`(?:\\b(${code})|([$€£]))\\s{0,2}(\\d[\\d.,]{0,18})|(\\d[\\d.,]{0,18})\\s{0,2}(?:(${code})\\b|([€£]))`, 'gi'))) {
     const raw = (m[3] ?? m[4]).replace(/[.,]+$/, ''), cents = /[.,](\d{1,2})$/.exec(raw)
     const whole = (cents ? raw.slice(0, -cents[0].length) : raw).replace(/[.,]/g, '')
-    out.push({ shown: m[0].trim(), currency: m[1] ?? m[5] ?? SIGNS[m[2] ?? m[6]], value: cents ? `${whole}.${cents[1]}` : whole })
+    out.push({ shown: m[0].trim(), currency: (m[1] ?? m[5])?.toUpperCase() ?? SIGNS[m[2] ?? m[6]], value: cents ? `${whole}.${cents[1]}` : whole })
   }
   return out
 }
 type Account = { shown: string; key: string; country: string; valid: boolean; rest: number }
 const accounts = (text: string): Account[] => {
   const out = new Map<string, Account>()
-  for (const m of text.matchAll(/\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){10,32}/g)) {
-    const x = readIban(m[0])
-    if (!x) continue
-    let end = 0   // as printed, without the words that follow
-    for (let n = 0; n < x.iban.length; end++) if (/[A-Z0-9]/.test(m[0][end])) n++
-    out.set(x.iban, { shown: m[0].slice(0, end), key: x.iban, country: x.country, valid: x.valid, rest: x.rest })
+  // Each number is read to the length of its country and no further, so the next one is found too.
+  const start = /\b[a-z]{2}\d{2}/gi
+  for (let m = start.exec(text); m; m = start.exec(text)) {
+    const size = IBAN[m[0].slice(0, 2).toUpperCase()]
+    const shown = size && new RegExp(`^[a-z0-9](?:[ -]?[a-z0-9]){${size - 1}}`, 'i').exec(text.slice(m.index, m.index + 2 * size))?.[0]
+    const x = shown ? readIban(shown) : null
+    if (!shown || !x) continue
+    // In small letters ordinary words look the same (“no12 boxes of steel”), so those must also be grouped like an IBAN. The check digits fit one text in 97 by chance.
+    const groups = shown.split(/[ -]/)
+    if (/[a-z]/.test(shown) && !groups.every((g, i) => groups.length === 1 || (i < groups.length - 1 ? g.length === 4 : g.length <= 4))) continue
+    out.set(x.iban, { shown, key: x.iban, country: x.country, valid: x.valid, rest: x.rest })
+    start.lastIndex = m.index + shown.length
   }
   for (const m of text.matchAll(/\b(?:account|acct|a\/c)\s{0,3}(?:no|number|num|#)?[.:#\s]{0,4}(\d[\d -]{4,24}\d)/gi)) out.set(bare(m[1]), { shown: m[1], key: bare(m[1]), country: '', valid: true, rest: 1 })
   return [...out.values()]
+}
+
+/** An IBAN holds the national account number, so one against the other proves nothing unless it is in there. */
+function sameAccount(a: string, b: string): 'same' | 'other' | 'unclear' {
+  const iban = (s: string) => /^[A-Z]{2}\d{2}[A-Z0-9]{10,}$/.test(s), short = (s: string) => s.replace(/^0+/, '')
+  if (a === b) return 'same'
+  if (iban(a) === iban(b)) return !iban(a) && short(a) === short(b) ? 'same' : 'other'
+  const [long, own] = iban(a) ? [a, short(b)] : [b, short(a)]
+  return own.length > 4 && (long.endsWith(own) || (own.length > 7 && long.slice(4).includes(own))) ? 'same' : 'unclear'
 }
 
 // ── The check ────────────────────────────────────────────────────────────────
@@ -233,7 +248,10 @@ export function textSignals(d: Deal, pasted: string): Signal[] {
   const known = readIban(d.bankAccount)?.iban ?? bare(d.bankAccount), home = countryCode(d.seller.country)
   for (const a of accounts(text)) {
     if (!a.valid) add({ id: `text-iban-wrong-${a.key}`, level: 'high', hurts: 'buyer', title: 'The message has an IBAN that cannot be right', why: 'Its check digits do not fit, so it is mistyped or invented.', act: CALL, seen: a.shown, against: ibanProof(a.rest), fact: true })
-    if (known && a.key !== known) add({ id: `text-account-${a.key}`, level: 'high', hurts: 'both', title: 'The account in the message is not the one in the shipment',
+    const match = known ? sameAccount(a.key, known) : 'unclear'
+    if (known && match === 'unclear') add({ id: `text-account-form-${a.key}`, level: 'check', hurts: 'both', title: 'The account in the message is written in another form',
+      why: 'One is an IBAN and the other a national account number, so we cannot tell whether they are the same account.', act: 'Ask your bank or the other side, on a known number, for the full IBAN and compare it.', seen: a.shown, against: ['The shipment says', d.bankAccount.trim()] })
+    else if (match === 'other') add({ id: `text-account-${a.key}`, level: 'high', hurts: 'both', title: 'The account in the message is not the one in the shipment',
       why: 'This is what a changed invoice looks like. If the money goes there, the buyer loses it and the seller is not paid.', act: `Do not pay to it yet. ${CALL}`, seen: a.shown, against: ['The shipment says', d.bankAccount.trim()], fact: true })
     else if (!known && home && a.country && a.country !== home) add({ id: `text-abroad-${a.key}`, level: 'high', hurts: 'buyer', title: `The seller is in ${countryName(home)}, but the account is in ${countryName(a.country)}`,
       why: 'There can be a good reason. An account in a third country is also typical when an invoice was changed on the way.', act: CALL, seen: a.shown, against: ['The shipment says', `seller in ${countryName(home)}`], fact: true })
@@ -247,7 +265,7 @@ export function textSignals(d: Deal, pasted: string): Signal[] {
     if (like) add({ id: `mail-like-${x}`, level: 'high', hurts: 'both', title: 'An address in the message only looks like your partner’s', why: 'One changed letter or ending is easy to miss, and the answer goes to a stranger.', act: `Do not answer it. ${CALL}`, seen: x, against: ['The shipment says', like], fact: true })
     else if (/[^\u0000-\u007f]|(?:^|\.)xn--/.test(x)) add({ id: `mail-letters-${x}`, level: 'high', hurts: 'both', title: 'An address in the message has letters from another alphabet', why: 'Some of them look exactly like Latin letters, so a false address reads like the real one.', act: CALL, seen: x, against: ['The letters are', [...x].filter(c => c > '\u007f').join(' ') || 'written in code (xn--)'], fact: true })
   }
-  for (const m of new Set([...text.matchAll(/\b[A-Z]{3}[UJZ][ -]?\d{6}[ -]?\d\b/g)].map(x => x[0]))) if (containerFits(m) === false) add({ id: `text-container-${m}`, level: 'check', hurts: 'buyer', title: 'The message has a container number that cannot be right',
+  for (const m of new Set([...text.matchAll(/\b[A-Z]{3}[UJZ][ -]?\d{6}[ -]?\d\b/gi)].map(x => x[0]))) if (containerFits(m) === false) add({ id: `text-container-${m}`, level: 'check', hurts: 'buyer', title: 'The message has a container number that cannot be right',
     why: 'Its last digit does not fit the others, so it is mistyped or the document is invented.', act: 'Track the container on the carrier’s own website before you pay against the documents.', seen: m, against: BOX_PROOF, fact: true })
 
   const total = totals(d).total, places = CURRENCIES[d.currency]
