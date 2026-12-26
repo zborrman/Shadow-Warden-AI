@@ -30,20 +30,39 @@ export const CURRENCIES: Record<string, number> = {
 }
 
 /** Who does what under each Incoterms 2020 rule. `insures` is a duty to the other side; under the
- *  other rules nobody owes insurance, and the side that carries the risk decides. */
-export const TERMS: Record<string, { name: string; place: string; seaOnly?: true; carriage: Role; exports: Role; imports: Role; insures?: 'A' | 'C' }> = {
-  EXW: { name: 'Ex Works', place: 'Place of delivery', carriage: 'buyer', exports: 'buyer', imports: 'buyer' },
-  FCA: { name: 'Free Carrier', place: 'Place of delivery', carriage: 'buyer', exports: 'seller', imports: 'buyer' },
-  CPT: { name: 'Carriage Paid To', place: 'Place of destination', carriage: 'seller', exports: 'seller', imports: 'buyer' },
-  CIP: { name: 'Carriage and Insurance Paid To', place: 'Place of destination', carriage: 'seller', exports: 'seller', imports: 'buyer', insures: 'A' },
-  DAP: { name: 'Delivered at Place', place: 'Place of destination', carriage: 'seller', exports: 'seller', imports: 'buyer' },
-  DPU: { name: 'Delivered at Place Unloaded', place: 'Place of destination', carriage: 'seller', exports: 'seller', imports: 'buyer' },
-  DDP: { name: 'Delivered Duty Paid', place: 'Place of destination', carriage: 'seller', exports: 'seller', imports: 'seller' },
-  FAS: { name: 'Free Alongside Ship', place: 'Port of loading', seaOnly: true, carriage: 'buyer', exports: 'seller', imports: 'buyer' },
-  FOB: { name: 'Free on Board', place: 'Port of loading', seaOnly: true, carriage: 'buyer', exports: 'seller', imports: 'buyer' },
-  CFR: { name: 'Cost and Freight', place: 'Port of destination', seaOnly: true, carriage: 'seller', exports: 'seller', imports: 'buyer' },
-  CIF: { name: 'Cost, Insurance and Freight', place: 'Port of destination', seaOnly: true, carriage: 'seller', exports: 'seller', imports: 'buyer', insures: 'C' },
+ *  other rules nobody owes insurance, and the side that carries the risk decides. `does` and `risk`
+ *  are our own short words, not the text of the ICC rules. */
+export type Term = { name: string; place: string; seaOnly?: true; carriage: Role; exports: Role; imports: Role; insures?: 'A' | 'C'; unloads: Role | 'carriage'; does: string; risk: string }
+export const TERMS: Record<string, Term> = {
+  EXW: { name: 'Ex Works', place: 'Place of delivery', carriage: 'buyer', exports: 'buyer', imports: 'buyer',
+    unloads: 'buyer', does: 'Makes the goods available at the named place. The buyer loads them.', risk: 'when the goods are ready for the buyer at the named place, not yet loaded' },
+  FCA: { name: 'Free Carrier', place: 'Place of delivery', carriage: 'buyer', exports: 'seller', imports: 'buyer',
+    unloads: 'buyer', does: 'Hands the goods to the buyer’s carrier at the named place, and loads them if that place is its own premises.', risk: 'when the goods are handed to the buyer’s carrier at the named place' },
+  CPT: { name: 'Carriage Paid To', place: 'Place of destination', carriage: 'seller', exports: 'seller', imports: 'buyer',
+    unloads: 'carriage', does: 'Pays the carriage to the named destination.', risk: 'when the goods are handed to the first carrier, long before they reach the destination' },
+  CIP: { name: 'Carriage and Insurance Paid To', place: 'Place of destination', carriage: 'seller', exports: 'seller', imports: 'buyer', insures: 'A',
+    unloads: 'carriage', does: 'Pays the carriage and the insurance to the named destination.', risk: 'when the goods are handed to the first carrier, long before they reach the destination' },
+  DAP: { name: 'Delivered at Place', place: 'Place of destination', carriage: 'seller', exports: 'seller', imports: 'buyer',
+    unloads: 'buyer', does: 'Brings the goods to the named place, ready for unloading.', risk: 'when the goods are at the named place, ready for unloading' },
+  DPU: { name: 'Delivered at Place Unloaded', place: 'Place of destination', carriage: 'seller', exports: 'seller', imports: 'buyer',
+    unloads: 'seller', does: 'Brings the goods to the named place and unloads them.', risk: 'when the goods are unloaded at the named place' },
+  DDP: { name: 'Delivered Duty Paid', place: 'Place of destination', carriage: 'seller', exports: 'seller', imports: 'seller',
+    unloads: 'buyer', does: 'Brings the goods to the named place, cleared for import and with duty and taxes paid.', risk: 'when the goods are at the named place, ready for unloading' },
+  FAS: { name: 'Free Alongside Ship', place: 'Port of loading', seaOnly: true, carriage: 'buyer', exports: 'seller', imports: 'buyer',
+    unloads: 'buyer', does: 'Places the goods next to the ship at the port of loading.', risk: 'when the goods are next to the ship at the port of loading' },
+  FOB: { name: 'Free on Board', place: 'Port of loading', seaOnly: true, carriage: 'buyer', exports: 'seller', imports: 'buyer',
+    unloads: 'buyer', does: 'Loads the goods on board the ship that the buyer has booked.', risk: 'when the goods are on board the ship at the port of loading' },
+  CFR: { name: 'Cost and Freight', place: 'Port of destination', seaOnly: true, carriage: 'seller', exports: 'seller', imports: 'buyer',
+    unloads: 'carriage', does: 'Loads the goods on board and pays the freight to the port of destination.', risk: 'when the goods are on board the ship at the port of loading' },
+  CIF: { name: 'Cost, Insurance and Freight', place: 'Port of destination', seaOnly: true, carriage: 'seller', exports: 'seller', imports: 'buyer', insures: 'C',
+    unloads: 'carriage', does: 'Loads the goods on board, pays the freight and insures the goods to the port of destination.', risk: 'when the goods are on board the ship at the port of loading' },
 }
+
+/** The rule as a contract should name it: rule, place, edition. */
+export const termText = (d: Deal, place = d.place.trim() || `[${TERMS[d.term].place.toLowerCase()}]`) => `${d.term} ${place}, Incoterms® 2020`
+/** Why a rule does not suit this shipment, or nothing. */
+export const unfit = (term: string, d: Deal): string =>
+  !TERMS[term].seaOnly ? '' : d.mode !== 'sea' ? 'Only for sea and inland waterway' : d.container.trim() ? 'Not meant for containers' : ''
 
 export const PRODUCT_PAPERS = [
   'EU declaration of conformity and test reports (CE marking)', 'Quality certificate', 'Material safety data sheet (SDS)',
@@ -282,6 +301,17 @@ export function problems(d: Deal): Problem[] {
   // Delivery terms.
   if (t.seaOnly && d.mode !== 'sea') err(`${d.term} is only for sea and inland waterway transport. For other transport use FCA, CPT or CIP.`)
   else if (t.seaOnly && d.container.trim()) note(`${d.term} is meant for goods loaded straight onto a ship. For containers handed over at a terminal, FCA, CPT or CIP usually fits better.`, ['contract', 'spec', 'po', 'proforma', 'invoice'])
+  if (/incoterms/i.test(d.place) || new RegExp(`^\\s*(${Object.keys(TERMS).join('|')})\\b`, 'i').test(d.place)) err(`${t.place}: enter the place only. The rule and “Incoterms® 2020” are added for you.`)
+  const plain = (v: string) => v.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  const same = (a: string, b: string) => { const x = plain(a), y = plain(b); return !!x && !!y && (` ${x} `.includes(` ${y} `) || ` ${y} `.includes(` ${x} `)) }
+  const ends = t.place.includes('destination'), right = ends ? d.discharge : d.loading, wrong = ends ? d.loading : d.discharge
+  if (plain(d.place) && !same(d.place, right)) {
+    if (same(d.place, wrong)) note(`${d.term} names the ${t.place.toLowerCase()}, but “${d.place.trim()}” is your place of ${ends ? 'loading' : 'discharge'}.`)
+    else if (t.seaOnly && plain(right)) note(`${d.term} names the ${t.place.toLowerCase()} “${d.place.trim()}”, but the place of ${ends ? 'discharge' : 'loading'} is “${right.trim()}”.`)
+  }
+  if (t.seaOnly && ends && !d.loading.trim()) note(`Under ${d.term} the risk passes at the port of loading, not at the destination. Fill in the place of loading, so that the contract names it.`, ['contract'])
+  if (t.carriage === 'buyer' && d.freight.trim() && scaled(d.freight, places) !== ZERO) note(`Under ${d.term} the buyer pays the main carriage, but the invoice has freight on it. Check that the buyer does not pay twice.`, PRICED)
+  if (d.term === 'EXW') note('Under EXW the buyer clears the goods for export, which a buyer from abroad often cannot do. FCA leaves this to the seller.', ['contract', 'exportdec'])
   if (d.term === 'DDP') note('Under DDP the seller clears the goods for import and pays the duty. Check that the seller can do this in the buyer’s country.', ['contract', 'importdec'])
   if (t.insures) {
     const share = scaled(d.insuredPct, 2)
@@ -348,7 +378,7 @@ export function build(d: Deal, id: string): Doc | null {
   const t = TERMS[d.term], sums = totals(d), p = packing(d)
   const cash = (v: bigint | null, label: string) => (v === null ? gap(label) : money(v, d))
   const total = () => `${cash(sums.total, 'total price')} ${d.currency}`
-  const rule = () => `${d.term} ${need(d.place, t.place.toLowerCase())}, Incoterms® 2020`
+  const rule = () => termText(d, need(d.place, t.place.toLowerCase()))
   const mode = MODES.find(m => m[0] === d.mode)![1]
   const named = (l: Line, i: number) => need(l.name, `item ${i + 1}: description`) + (say(l.sku) ? `\nItem no. ${say(l.sku)}` : '')
   const measured = (l: Line, i: number) => `${scaled(l.qty, 3) === null ? gap(`item ${i + 1}: quantity`) : show(scaled(l.qty, 3)!, 3, 0)} ${say(l.unit)}`
@@ -529,7 +559,8 @@ function contractClauses(d: Deal, need: (v: string, label: string) => string, to
   const add = (title: string, ...text: string[]) => list.push({ title: `${list.length + 1}. ${title}`, text })
   add('Subject', 'The seller sells and the buyer buys the goods listed above. A signed specification may add further deliveries on the terms of this contract.')
   add('Price', `The total price is ${total()}. It is based on the delivery terms in clause 3.`)
-  add('Delivery', `The goods are delivered ${rule()}.`, `The goods are shipped by ${need(d.shipDate, 'shipment date')}.`, 'The risk passes to the buyer as this Incoterms rule says.')
+  add('Delivery', `The goods are delivered ${rule()}.`, `The goods are shipped by ${need(d.shipDate, 'shipment date')}.`,
+    ...(t.seaOnly && t.carriage === 'seller' && say(d.loading) ? [`The port of loading is ${say(d.loading)}.`] : []), 'The risk passes to the buyer as this Incoterms rule says.')
   add('Payment', paymentText(d, need), `Bank of the seller: ${need(d.bankName, 'bank name')}, account ${need(d.bankAccount, 'bank account')}${d.bankSwift.trim() ? `, SWIFT/BIC ${say(d.bankSwift)}` : ''}.`,
     'New bank details are valid only after the buyer has confirmed them by calling a contact it already knows.')
   add('Packing and marking', 'The seller packs the goods so that they withstand normal carriage by the agreed transport. The marks on the packages match the packing list.')

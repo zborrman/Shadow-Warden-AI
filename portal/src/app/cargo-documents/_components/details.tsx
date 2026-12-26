@@ -7,6 +7,7 @@ import {
   type Deal, type Line, type Pack, type Party,
 } from '@/lib/cargoDocs'
 import { Area, Box, Field, Grid, Pick, Tick } from './fields'
+import { Incoterms } from './incoterms'
 
 type Change = (f: (d: Deal) => Deal) => void
 type P = { deal: Deal; change: Change }
@@ -143,15 +144,15 @@ export function Details({ deal, change }: P) {
       <Panel title="Delivery and transport">
         <Box>
           <Grid>
-            <Pick label="Incoterms® 2020 rule" value={deal.term} onChange={set('term')} options={Object.entries(TERMS).map(([k, v]) => [k, `${k}, ${v.name}`] as const)}
-                  help={`Main carriage: ${t.carriage}. Export clearance: ${t.exports}. Import clearance: ${t.imports}. Insurance: ${t.insures ? 'the seller must insure' : 'agree who insures'}.`} />
-            {text('place', t.place)}
+            <Pick label="Incoterms® 2020 rule" value={deal.term} onChange={set('term')} options={Object.entries(TERMS).map(([k, v]) => [k, `${k}, ${v.name}`] as const)} />
+            {text('place', t.place, { help: 'As exact as you can: the port, or the full address.' })}
             <Pick label="Transport" value={deal.mode} onChange={v => change(d => ({ ...d, mode: MODES.find(m => m[0] === v)?.[0] ?? d.mode }))} options={MODES} />
             {text('exportCountry', 'Country of export')}{text('importCountry', 'Country of import')}{text('shipDate', 'Shipment date', { type: 'date' })}
             {text('loading', 'Place or port of loading')}{text('discharge', 'Place or port of discharge')}{text('carrier', 'Carrier or forwarder (optional)')}
             {text('vessel', 'Vessel, flight or vehicle (optional)')}{text('container', 'Container no. (optional)')}{text('seal', 'Seal no. (optional)')}
             {(deal.mode === 'sea' || deal.mode === 'multi') && <Pick label="Sea transport document" value={deal.blKind} onChange={set('blKind')} options={BL_KINDS} help="Check your payment terms: a letter of credit usually names it." />}
           </Grid>
+          <Incoterms deal={deal} choose={set('term')} />
         </Box>
       </Panel>
 

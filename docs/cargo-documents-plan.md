@@ -24,6 +24,12 @@ quantities and sums cannot differ between them.
    shipment lists its documents and their state. All drafts of a project come out as one PDF. Deleting
    a project keeps its shipments under "No project". At most 50 projects and 100 shipments. The name
    is for the seller and is not printed.
+6. **Incoterms 2020** (owner request, 2026-12-26). For the chosen rule the screen shows the exact wording
+   (rule, place, edition), who pays carriage, insurance, clearance and unloading, and where the risk
+   passes; a table compares all eleven. It warns about sea rules for containers or other transport, a
+   named place that contradicts the route, freight on the invoice when the buyer pays the carriage,
+   EXW export clearance and DDP import clearance. Advice only, except a sea rule with other transport
+   and a place typed together with the rule, which are errors.
 
 ## Data
 
@@ -56,11 +62,14 @@ GET routes. Prices are never converted: a product without a price in the deal's 
 | Fact (checked 2026-12-26) | Source |
 |---|---|
 | Eleven Incoterms 2020 rules; FAS, FOB, CFR and CIF only for sea and inland waterway; the named place of each rule | trade.gov/know-your-incoterms |
+| Where the risk passes under each rule, who unloads under DAP and DPU, containers and the sea rules, DDP | certifpros.com, Incoterms 2020: the 11 rules at a glance (a training firm, not the ICC) |
+| Who contracts carriage and who clears customs under each rule; CIF clauses (C), CIP clauses (A) | itl-legalconsultants.com, New Incoterms 2020 (a law firm) |
 | What a proforma invoice contains | trade.gov/pro-forma-invoice |
 | Commercial invoice, packing list, certificate of origin; the air waybill and a straight bill of lading are not negotiable, an order bill is | trade.gov/common-export-documents |
 | CMR note: three originals signed by sender and carrier, and its contents | CMR Convention, articles 5 and 6, unece.org |
 | CIF: seller insures for 110% of the price | U.S. Grains Council, Shipping Terms (grains.org), read as a search extract |
 | Default cover: Institute Cargo Clauses (C) under CIF and (A) under CIP; FCA suits containers better than FOB | ICC Incoterms 2020 checklist, read only as quoted by others: the ICC file did not load |
 
-The last two rows, and the split of carriage and clearance duties in `TERMS`, should be read against
-the ICC book before `CHECKED` is moved.
+The Incoterms rows that do not come from trade.gov, and `does`, `risk` and `unloads` in `TERMS`, should be
+read against the ICC book. Loading and unloading under the other rules come from the owner's reference
+and general trade knowledge. Do this before `CHECKED` is moved.

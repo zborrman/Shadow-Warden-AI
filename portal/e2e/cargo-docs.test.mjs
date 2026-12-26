@@ -125,6 +125,46 @@ test('eleven Incoterms 2020 rules, four of them for sea only', () => {
   assert.deepEqual(Object.entries(C.TERMS).filter(([, v]) => v.insures).map(([k, v]) => k + v.insures), ['CIPA', 'CIFC'])
 })
 
+test('each rule says who unloads and where the risk passes', () => {
+  const by = f => Object.keys(C.TERMS).filter(k => f(C.TERMS[k]))
+  assert.deepEqual(by(t => t.unloads === 'seller'), ['DPU'])
+  assert.deepEqual(by(t => t.imports === 'seller'), ['DDP'])
+  assert.deepEqual(by(t => t.exports === 'buyer'), ['EXW'])
+  assert.deepEqual(by(t => /on board the ship at the port of loading/.test(t.risk)), ['FOB', 'CFR', 'CIF'])
+  assert.deepEqual(by(t => /first carrier/.test(t.risk)), ['CPT', 'CIP'])
+  for (const t of Object.values(C.TERMS)) assert.ok(t.does && t.risk)
+})
+
+test('the delivery terms are written as rule, place, edition', () => {
+  assert.equal(C.termText(deal({ term: 'CIF', place: ' Haifa port ' })), 'CIF Haifa port, Incoterms® 2020')
+  assert.equal(C.termText(deal({ term: 'CIF', place: '' })), 'CIF [port of destination], Incoterms® 2020')
+  assert.ok(text(C.build(deal({ term: 'CIF', place: 'Haifa port' }), 'contract')).includes('CIF Haifa port, Incoterms® 2020'))
+  for (const place of ['CIF Haifa', 'Haifa, Incoterms 2020', 'fob Shanghai']) assert.ok(errors(deal({ term: 'CIF', place })).some(e => /place only/.test(e)), place)
+  for (const place of ['Fobbing', 'Cifuentes']) assert.ok(!errors(deal({ place })).some(e => /place only/.test(e)), place)
+})
+
+test('sea rules do not suit containers or other transport', () => {
+  assert.equal(C.unfit('FOB', deal({ mode: 'sea', container: '' })), '')
+  assert.match(C.unfit('FOB', deal({ mode: 'sea', container: 'ABCU1234567' })), /containers/)
+  assert.match(C.unfit('CIF', deal({ mode: 'road', container: '' })), /Only for sea/)
+  assert.equal(C.unfit('FCA', deal({ mode: 'road', container: 'X' })), '')
+})
+
+test('the rule is checked against the route, the freight and the clearance', () => {
+  const notes = v => C.problems(deal({ mode: 'sea', container: '', loading: 'Shanghai', discharge: 'Haifa port', freight: '', ...v })).filter(p => p.level === 'note').map(p => p.text).join('\n')
+  assert.match(notes({ term: 'CIF', place: 'Shanghai' }), /is your place of loading/)
+  assert.match(notes({ term: 'FOB', place: 'Haifa' }), /is your place of discharge/)
+  assert.match(notes({ term: 'CIF', place: 'Hamburg' }), /place of discharge is “Haifa port”/)
+  for (const v of [{ term: 'CIF', place: 'Haifa' }, { term: 'FOB', place: 'Port of Shanghai' }, { term: 'DAP', place: '5 Example St, Tel Aviv' }, { term: 'FCA', place: 'Suzhou' }]) assert.doesNotMatch(notes(v), /place of (loading|discharge)/, v.term)
+  assert.match(notes({ term: 'CIF', place: 'Haifa', loading: '' }), /contract names it/)
+  assert.match(notes({ term: 'FOB', place: 'Shanghai', freight: '100' }), /pay twice/)
+  assert.doesNotMatch(notes({ term: 'FOB', place: 'Shanghai', freight: '0' }), /pay twice/)
+  assert.doesNotMatch(notes({ term: 'CIF', place: 'Haifa', freight: '100' }), /pay twice/)
+  assert.match(notes({ term: 'EXW', place: 'Suzhou' }), /clears the goods for export/)
+  assert.ok(text(C.build(deal({ term: 'CIF', place: 'Haifa', loading: 'Shanghai' }), 'contract')).includes('The port of loading is Shanghai.'))
+  assert.ok(!text(C.build(deal({ term: 'CIP', place: 'Haifa', loading: 'Shanghai' }), 'contract')).includes('The port of loading is'))
+})
+
 test('a final version needs a full, agreed, unchanged draft that is ours to issue', () => {
   const d = deal()
   assert.equal(C.stateOf(d, 'invoice').final, false)
