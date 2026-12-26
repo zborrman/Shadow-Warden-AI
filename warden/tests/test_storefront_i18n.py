@@ -94,3 +94,8 @@ def test_the_storefront_components_hold_no_english_copy_of_their_own():
                      "does not ship to that country", "could not be reached", ">Verified specs<",
                      "2-letter code", "days. Duty"):
         assert leftover not in text, leftover
+
+
+def test_picked_filters_are_cleared_when_the_language_changes():
+    catalog = (ROOT / "portal" / "src" / "app" / "s" / "[store]" / "_components" / "Catalog.tsx").read_text(encoding="utf-8")
+    assert "useEffect(() => { setPicked({}) }, [locale])" in catalog  # translated Yes/No labels are the stored values

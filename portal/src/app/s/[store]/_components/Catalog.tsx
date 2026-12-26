@@ -103,7 +103,7 @@ export function ProductCard({ product, onQuickView, open }: {
 }
 
 export function Catalog({ feed }: { feed: Feed }) {
-  const { t, store, nameOf, descriptionOf } = useStorefront()
+  const { t, locale, store, nameOf, descriptionOf } = useStorefront()
   const params = useSearchParams()
   const categoryId = params.get('c') ?? ''
   const [query, setQuery] = useState('')
@@ -114,6 +114,8 @@ export function Catalog({ feed }: { feed: Feed }) {
   const closeView = useCallback(() => setOpenId(null), [])
   // Filters and an open preview belong to the category they were set in.
   useEffect(() => { setPicked({}); setOpenId(null) }, [categoryId])
+  // A picked value is the label shown (Yes/No are translated): a new language starts the filters afresh.
+  useEffect(() => { setPicked({}) }, [locale])
 
   const trees = useMemo(() => subtrees(feed.categories), [feed.categories])
   const category = categoryId ? findCategory(feed.categories, categoryId) : null
