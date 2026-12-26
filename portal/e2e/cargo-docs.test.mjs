@@ -1,0 +1,198 @@
+// The trade documents behind the Cargo Documents screen.
+// Run: node --test e2e/cargo-docs.test.mjs   (the TypeScript modules are transpiled on the fly)
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { test } from 'node:test'
+import ts from 'typescript'
+
+const compile = f => ts.transpileModule(readFileSync(new URL(f, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
+const load = js => import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`)
+const C = await load(compile('../src/lib/cargoDocs.ts'))
+const PDF = await load(compile('../src/lib/cargoDocsPdf.ts').replace(/(['"])jspdf\1/, JSON.stringify(import.meta.resolve('jspdf'))))
+
+/** A complete, consistent shipment. */
+export function deal(over = {}) {
+  const d = C.blankDeal()
+  const a = { ...C.blankLine(), name: 'Steel water bottle, 500 ml', sku: 'WB-500', hs: '7323.93', origin: 'China', qty: '1200', price: '3.4555' }
+  const b = { ...C.blankLine(), name: 'Bottle brush', hs: '960390', origin: 'China', qty: '1200', price: '0.25' }
+  const pack = o => ({ ...C.blankPack(), ...o })
+  return Object.assign(d, {
+    seller: { ...C.blankParty(), name: 'Ningbo Example Co.', address: '1 Harbour Road\nNingbo', country: 'China' },
+    buyer: { ...C.blankParty(), name: 'Example Trading GmbH', address: 'Hafenstr. 2\n20457 Hamburg', country: 'Germany', taxId: 'DE000000000' },
+    contractNo: 'C-7', contractDate: '2026-11-02', poNo: 'PO-9', poDate: '2026-11-01', proformaNo: 'PF-3', proformaDate: '2026-11-03', proformaValid: '2026-12-03',
+    invoiceNo: 'INV-12', invoiceDate: '2026-12-01', place: 'Ningbo', loading: 'Ningbo', discharge: 'Hamburg', shipDate: '2026-12-10', exportCountry: 'China', importCountry: 'Germany',
+    bankName: 'Example Bank', bankAccount: 'XX00 0000', law: 'Germany', forum: 'the courts of Hamburg', cisg: 'applies', blKind: C.BL_KINDS[1][0], risks: 'Institute Cargo Clauses (A)', inspectScope: 'Quantity\nFinish', papers: [C.PRODUCT_PAPERS[0]],
+    lines: [a, b],
+    packs: [pack({ line: a.id, count: '50', each: '24', net: '6', gross: '7.25', l: '40', w: '30', h: '25.5' }), pack({ line: b.id, shared: true, each: '24', net: '0.5' })],
+  }, over)
+}
+const all = C.DOCS.filter(e => e.gives !== 'none').map(e => e.id)
+const text = doc => JSON.stringify(doc)
+const errors = d => C.problems(d).filter(p => p.level === 'error').map(p => p.text)
+
+test('numbers are exact, and a comma is never guessed', () => {
+  assert.equal(C.scaled('1.25', 3), 1250n)
+  for (const bad of ['1,250', '1.2345', '-1', '', '1e3', '1 000', '.5']) assert.equal(C.scaled(bad, 3), null, bad)
+  const d = deal()
+  assert.equal(C.lineTotal(d.lines[0], d), 414660n)            // 1200 x 3.4555 = 4146.60
+  assert.equal(C.money(C.totals(d).total, d), '4,446.60')
+  assert.equal(C.lineTotal({ ...d.lines[0], qty: '1', price: '0.005' }, d), 1n)   // half a cent rounds up
+  assert.equal(C.lineTotal({ ...d.lines[0], qty: '3', price: '100.5' }, { ...d, currency: 'JPY' }), 302n)
+  assert.equal(C.money(C.totals(deal({ discount: '46.60', freight: '100', insurance: '10.05' })).total, d), '4,510.05')
+})
+
+test('goods sharing a package count its weight and size once', () => {
+  const p = C.packing(deal())
+  assert.equal(p.packages, 50n)
+  assert.equal(C.kilos(p.net), '325')
+  assert.equal(C.kilos(p.gross), '362.5')
+  assert.equal(C.cubic(p.volume), '1.530')
+  assert.deepEqual(p.rows.map(r => r.range), ['1-50', '1-50'])
+  assert.equal(C.kilos(C.packing(deal({ pallets: '2', palletKg: '20.5' })).gross), '403.5')
+  assert.equal(C.packing(deal({ pallets: '2' })).gross, null, 'pallets without a weight must not read as a total')
+})
+
+test('a complete shipment has no errors and every document is complete', () => {
+  assert.deepEqual(errors(deal()), [])
+  for (const id of all) assert.deepEqual(C.build(deal(), id).missing, [], id)
+})
+
+test('every document tells the same story', () => {
+  for (const id of all) {
+    const doc = C.build(deal(), id), t = text(doc)
+    assert.ok(t.includes('Steel water bottle, 500 ml'), id)
+    if (doc.sums.some(s => s[0].startsWith('Gross weight'))) assert.ok(t.includes('362.5 kg'), id)
+    if (doc.tables.some(x => x.head.some(h => h.startsWith('Amount')))) assert.ok(t.includes('4,446.60'), id)
+  }
+})
+
+test('the packing list and the carrier never see a price', () => {
+  for (const id of ['packing', 'bl', 'swb', 'awb', 'cmr', 'railnote', 'origin', 'inspection', 'papers']) {
+    const t = text(C.build(deal({ currency: 'EUR' }), id))
+    for (const secret of ['3.4555', '4,446.60', 'EUR', 'XX00']) assert.ok(!t.includes(secret), `${id} shows ${secret}`)
+  }
+})
+
+test('papers that others issue are never named as if we issued them', () => {
+  for (const e of C.DOCS.filter(x => x.gives === 'data')) {
+    const doc = C.build(deal(), e.id)
+    assert.match(doc.title, /^(Shipping instructions|Data for|Request for)/, e.id)
+    assert.match(doc.notice, /not a|A request/, e.id)
+  }
+  for (const e of C.DOCS.filter(x => x.gives === 'none')) assert.equal(C.build(deal(), e.id), null)
+})
+
+test('an empty shipment names its gaps and shows them in the text', () => {
+  const d = C.blankDeal()
+  for (const id of all) {
+    const doc = C.build(d, id)
+    assert.ok(doc.missing.length > 0, id)
+    const s = text({ ...doc, missing: [] })
+    // "packing" gaps are about a missing row, so there is no place in the text to show them.
+    for (const m of doc.missing.filter(x => !x.endsWith(': packing'))) assert.ok(s.includes(`[${m}]`), `${id}: ${m}`)
+    assert.ok(!/undefined|null|NaN/.test(s), id)
+  }
+  const c = C.build(deal({ law: '', forum: '', cisg: '' }), 'contract')
+  assert.deepEqual(c.missing, ['governing law', 'whether the CISG applies', 'court or arbitration'])
+})
+
+test('an item that is in no package is a gap in the packing list', () => {
+  const d = deal()
+  d.packs.pop()
+  assert.deepEqual(C.build(d, 'packing').missing, ['item 2: packing'])
+})
+
+test('contradictions are found', () => {
+  const has = (d, re) => assert.ok(errors(d).some(e => re.test(e)), `${re} not in ${errors(d)}`)
+  const row = (k, v, i = 0) => { const d = deal(); d.packs[i] = { ...d.packs[i], [k]: v }; return d }
+  has(row('each', '23'), /invoice has 1,200, the packing list has 1,150/)
+  has(row('net', '7'), /net weight \(7\.5 kg\) is more than the gross weight/)
+  has(row('shared', true), /no package above it/)
+  has(deal({ term: 'FOB', mode: 'air' }), /only for sea/)
+  has(deal({ discount: '5000' }), /discount is larger/)
+  has(deal({ freight: '1,000' }), /not a number we can read/)
+  has(deal({ pallets: '2' }), /empty pallet/)
+  has(deal({ advancePct: '130' }), /at most 100/)
+  has(deal({ invoiceDate: '2026-02-30' }), /not a date/)
+  has(deal({ proformaValid: '2026-11-01' }), /expires before/)
+  const hs = deal(); hs.lines[0].hs = '73239'; has(hs, /HS code has 6 digits/)
+  assert.deepEqual(errors(deal({ term: 'FOB' })), [])
+})
+
+test('eleven Incoterms 2020 rules, four of them for sea only', () => {
+  assert.equal(Object.keys(C.TERMS).length, 11)
+  assert.deepEqual(Object.keys(C.TERMS).filter(k => C.TERMS[k].seaOnly), ['FAS', 'FOB', 'CFR', 'CIF'])
+  assert.deepEqual(Object.entries(C.TERMS).filter(([, v]) => v.insures).map(([k, v]) => k + v.insures), ['CIPA', 'CIFC'])
+})
+
+test('a final version needs a full, agreed, unchanged draft that is ours to issue', () => {
+  const d = deal()
+  assert.equal(C.stateOf(d, 'invoice').final, false)
+  d.agreed = { invoice: C.fingerprint(C.build(d, 'invoice')) }
+  assert.equal(C.stateOf(d, 'invoice').final, true)
+  const later = { ...d, lines: d.lines.map((l, i) => (i ? l : { ...l, price: '3.46' })) }
+  assert.equal(C.stateOf(later, 'invoice').agreed, 'changed')
+  assert.equal(C.stateOf(later, 'invoice').final, false)
+  const broken = { ...d, term: 'FOB', mode: 'air' }
+  broken.agreed = { invoice: C.fingerprint(C.build(broken, 'invoice')) }
+  assert.equal(C.stateOf(broken, 'invoice').final, false)
+  const buyer = { ...d, role: 'buyer' }
+  assert.equal(C.stateOf(buyer, 'invoice').theirs, true)
+  assert.equal(C.stateOf(buyer, 'invoice').final, false, 'a buyer must not issue the seller\'s invoice')
+})
+
+test('the set holds one sea document, never both', () => {
+  const set = blKind => C.DOCS.filter(e => C.wanted(e, deal({ blKind }))).map(e => e.id).filter(id => id === 'bl' || id === 'swb')
+  assert.deepEqual(set(''), ['bl'])
+  assert.deepEqual(set(C.BL_KINDS[2][0]), ['bl'])
+  assert.deepEqual(set('Sea waybill'), ['swb'])
+  assert.deepEqual(C.build(deal({ blKind: 'Sea waybill' }), 'bl').missing, ['type of bill of lading'])
+})
+
+test('the insured amount is the share of the price', () => {
+  const doc = C.build(deal({ term: 'CIF', place: 'Hamburg', risks: '' }), 'cover')
+  assert.ok(text(doc).includes('4,891.26 USD'))                  // 4446.60 x 110%
+  assert.ok(text(doc).includes('Institute Cargo Clauses (C)'))
+})
+
+test('a draft from the carrier is compared field by field', () => {
+  const got = received => Object.fromEntries(C.compare(deal({ container: 'ABCU 123456-7', received: { ...C.blankDeal().received, ...received } })).map(r => [r.label, r.result]))
+  assert.deepEqual(got({}), {})
+  assert.deepEqual(got({ packages: '50', gross: '362.500', container: 'ABCU1234567', consignee: 'EXAMPLE TRADING GMBH', hs: '960390; 7323.93' }),
+    { Consignee: 'case', 'HS codes': 'same', Packages: 'same', 'Gross weight, kg': 'same', 'Container no.': 'same' })
+  assert.deepEqual(got({ packages: '49', gross: '362,5', amount: '4446.6', currency: 'eur', invoiceNo: 'INV-21' }),
+    { Packages: 'differs', 'Gross weight, kg': 'unread', 'Total amount': 'same', Currency: 'differs', 'Invoice no.': 'differs' })
+})
+
+test('a saved shipment opens unchanged, and anything else is refused', () => {
+  const d = deal({ papers: [C.PRODUCT_PAPERS[1]] })
+  d.agreed = { contract: C.fingerprint(C.build(d, 'contract')) }
+  const back = C.readDeal(JSON.parse(JSON.stringify(d)))
+  for (const id of all) assert.deepEqual(C.build(back, id), C.build(d, id), id)
+  assert.equal(C.stateOf(back, 'contract').agreed, 'yes')
+  for (const bad of [null, [], 'x', {}, { seller: {}, buyer: {}, lines: 1, packs: [] }]) assert.equal(C.readDeal(bad), null)
+  const odd = C.readDeal({ ...d, term: 'constructor', mode: 'x', currency: '__proto__', lines: [null, 5], packs: [{ line: 'zz', count: {} }], agreed: { contract: 5 } })
+  assert.equal(odd.term, 'FCA'); assert.equal(odd.currency, 'USD'); assert.equal(odd.lines.length, 2); assert.deepEqual(odd.agreed, {})
+  for (const id of all) C.build(odd, id)
+})
+
+test('long documents run over numbered pages with nothing cut', () => {
+  const d = deal()
+  const long = 'Vacuum insulated stainless steel bottle with bamboo lid, powder coated, for hot and cold drinks '.repeat(3).trim()
+  d.lines = Array.from({ length: 60 }, (_, i) => ({ ...d.lines[0], id: `l${i}`, name: `${long} model ${i}`, qty: '24' }))
+  d.packs = d.lines.map(l => ({ ...d.packs[0], line: l.id, count: '1', each: '24' }))
+  assert.deepEqual(errors(d), [])
+  const pdf = PDF.cargoPdf([{ doc: C.build(d, 'invoice'), draft: true }, { doc: C.build(d, 'contract'), draft: false }, { doc: C.build(d, 'packing'), draft: false }], '2026-12-26')
+  assert.ok(pdf.getNumberOfPages() > 8)
+  const raw = PDF.cargoPdf([{ doc: C.build(d, 'invoice'), draft: true }], '2026-12-26').output()
+  assert.ok(raw.startsWith('%PDF'))
+  if (process.env.CARGO_PDF) writeFileSync(process.env.CARGO_PDF, Buffer.from(pdf.output('arraybuffer')))
+})
+
+test('table columns always add up to the page, and numbers keep one line', () => {
+  for (const id of all) for (const t of C.build(deal(), id).tables) {
+    const w = PDF.columns(t, s => s.length * 1.6, 180)
+    assert.ok(Math.abs(w.reduce((a, b) => a + b, 0) - 180) < 1e-6, id)
+    assert.ok(w.every(x => x > 0), id)
+  }
+})
