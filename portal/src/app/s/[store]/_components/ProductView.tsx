@@ -2,7 +2,7 @@
 import { useRef, useState } from 'react'
 import Link from 'next/link'
 import { Check, ChevronRight, Package, Plus, Truck } from 'lucide-react'
-import { CARD_COPY, humanize, specText } from '@/lib/storefront/card'
+import { humanize, specText } from '@/lib/storefront/card'
 import { MAX_QTY, useCart } from '@/lib/storefront/cart'
 import { fmt } from '@/lib/storefront/i18n'
 import type { FeedProduct, PublicCategory, ShippingQuote } from '@/lib/storefront/types'
@@ -26,9 +26,9 @@ export function ProductView({ product }: { product: FeedProduct }) {
 
   return (
     <div className="space-y-5">
-      <nav aria-label="Breadcrumb">
+      <nav aria-label={t.breadcrumb}>
         <ol className="flex flex-wrap items-center gap-1 text-sm text-slate-400">
-          <li><Link href={`${base}/`} className="hover:text-slate-100">{CARD_COPY.breadcrumbHome}</Link></li>
+          <li><Link href={`${base}/`} className="hover:text-slate-100">{t.allProducts}</Link></li>
           {trail.map(c => (
             <li key={c.id} className="flex items-center gap-1">
               <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden />
@@ -165,13 +165,14 @@ function categoryTrail(tree: PublicCategory[], id: string): PublicCategory[] {
 
 /** Verified specs only: the gateway sends a spec when the seller supplied or confirmed it. */
 function SpecTable({ specs }: { specs?: Record<string, unknown> }) {
+  const { t } = useStorefront()
   const rows = Object.entries(specs ?? {})
-    .map(([k, v]) => [humanize(k), specText(v)] as const)
+    .map(([k, v]) => [humanize(k), specText(v, t)] as const)
     .filter((r): r is readonly [string, string] => r[1] !== null)
   if (rows.length === 0) return null
   return (
-    <section aria-label={CARD_COPY.techSpecs} className="space-y-1.5">
-      <h2 className="text-sm font-semibold text-slate-100">{CARD_COPY.techSpecs}</h2>
+    <section aria-label={t.cardTechSpecs} className="space-y-1.5">
+      <h2 className="text-sm font-semibold text-slate-100">{t.cardTechSpecs}</h2>
       <table className="w-full text-sm">
         <tbody>
           {rows.map(([k, v]) => (
@@ -188,7 +189,7 @@ function SpecTable({ specs }: { specs?: Record<string, unknown> }) {
 
 /** Real delivery time for one country, from the seller's own shipping zones (the cart's quote route). */
 function DeliveryCheck({ slug, product }: { slug: string; product: FeedProduct }) {
-  const { priceOf } = useStorefront()
+  const { priceOf, t, locale } = useStorefront()
   const [country, setCountry] = useState('')
   const [state, setState] = useState<'idle' | 'loading' | 'none' | 'error' | ShippingQuote>('idle')
   const price = priceOf(product)
@@ -211,23 +212,24 @@ function DeliveryCheck({ slug, product }: { slug: string; product: FeedProduct }
   }
   return (
     <div className="space-y-2 rounded-lg border border-white/10 p-3 text-sm">
-      <p className="flex items-center gap-1.5 font-medium text-slate-200"><Truck className="h-4 w-4" aria-hidden />{CARD_COPY.checkDelivery}</p>
+      <p className="flex items-center gap-1.5 font-medium text-slate-200"><Truck className="h-4 w-4" aria-hidden />{t.cardCheckDelivery}</p>
       <form className="flex items-end gap-2" onSubmit={e => { e.preventDefault(); void check() }}>
         <label className="text-xs text-slate-400">
-          <span className="mb-1 block">{CARD_COPY.shipTo} (2-letter code)</span>
+          <span className="mb-1 block">{t.shipToCode}</span>
           <input value={country} onChange={e => { seq.current++; setCountry(e.target.value.slice(0, 2)); setState('idle') }} maxLength={2}
                  className="h-9 w-20 rounded-lg border border-white/10 bg-dark-800 px-2 font-mono text-sm uppercase text-slate-100
                             focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400" />
         </label>
         <button type="submit" disabled={!ok || state === 'loading'}
                 className="h-9 rounded-lg border border-white/15 px-3 text-xs font-semibold text-slate-100 hover:bg-white/10 disabled:opacity-40">
-          {CARD_COPY.checkDelivery}
+          {t.cardCheckDelivery}
         </button>
       </form>
       <div aria-live="polite" className="text-xs text-slate-300">
-        {state === 'none' && 'This store does not ship to that country.'}
-        {state === 'error' && 'Could not check delivery. Try again later.'}
-        {typeof state === 'object' && `${state.zone}: ${state.min_days}\u2013${state.max_days} days. Duty is an estimate set by customs, not included here.`}
+        {state === 'none' && t.deliveryNone}
+        {state === 'error' && t.deliveryError}
+        {typeof state === 'object' && [fmt(t.deliveryDays, { zone: state.zone, min: state.min_days, max: state.max_days }), t.deliveryDutyNote]
+          .join(locale === 'zh' || locale === 'ja' ? '' : ' ')}
       </div>
     </div>
   )

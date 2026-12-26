@@ -148,3 +148,6 @@ site/i18n/missing.json
 
 # Server-side secret files (Prometheus scrape token); never committed
 /secrets/
+
+# Local PayPlus sandbox captures (scripts/payplus_capture.py) - raw callback bodies, never committed
+payplus-captures/

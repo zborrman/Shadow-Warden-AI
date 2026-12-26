@@ -14,6 +14,14 @@ name, card detail, ID number and e-mail replaced) and fix the parser, never the 
 callback bodies are never stored by the platform, so a capture is copied by hand from the PayPlus
 dashboard or a request log you control.
 
+`scripts/payplus_capture.py` is such a log, for the owner's own computer: it receives a callback
+through a temporary tunnel (`cloudflared tunnel --url http://127.0.0.1:8787`), writes the raw body
+bytes and the `hash`, `user-agent` and `content-type` headers to `~/payplus-captures` (mode 0600;
+a folder inside the repository is refused unless it is the git-ignored `payplus-captures/`), forwards
+the same bytes with only those headers to the store's webhook URL, and answers with the gateway's
+own status and body. Point the terminal's callback URL (System Settings) at the tunnel; the payment
+page's own callback still goes to the gateway directly.
+
 | # | Case | What to confirm |
 |---|------|-----------------|
 | S1 | Charge (J4) on a page made by `generateLink` | `transaction.payment_request_uid` equals the `page_request_uid` `generateLink` returned; `more_info` and `more_info_2` carry the order id; amount and currency as charged. |
@@ -22,7 +30,7 @@ dashboard or a request log you control.
 | S4 | The same callback delivered twice (retry, or page and terminal callback both set) | The second delivery has the same `transaction.uid` and is ignored. |
 | S5 | Final refund of the remaining amount | The order turns `REFUNDED` once the refunds add up to the total. |
 | S6a | A callback for a page this store did not make (no `cs_` order id, unknown page reference) | A refund: counted as unread (`sw_native_checkout_orders{status="unread"}`), nothing applied. A charge: answered `applied: false`, not counted. |
-| S6a2 | A charge whose `cs_` order id is ours but whose `payment_request_uid` is another page | Refused with 409 `session_mismatch` before any change; not counted. (A refund does not check the page reference; whether it should is an open question for the owner.) |
+| S6a2 | A charge or refund whose `cs_` order id is ours but whose `payment_request_uid` is another page | A charge: refused with 409 `session_mismatch` before any change; not counted. A refund: not applied, logged as a warning and counted as unread. A refund with no page reference (dashboard, or by transaction uid) is placed by its order id within this store (owner, 2026-12-26; to be confirmed against the S1-S5 captures). |
 | S6b | A callback signed with a previous secret, kept while an unfinished order opened with it exists (up to 3 days after that order's `expires_at`) | Confirms only an order that secret opened. For another order: a refund or dispute is counted as unread; a charge is answered `applied: false`, not counted. |
 | S6c | A callback signed with a secret this store never had | Refused with 401; not counted as unread. |
 | S7 | Declined card | Non-`000` status, nothing applied, the buyer can retry. |
