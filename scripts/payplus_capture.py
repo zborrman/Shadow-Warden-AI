@@ -31,7 +31,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -45,20 +44,17 @@ FORWARDED = ("hash", "user-agent", "content-type")
 IGNORED_IN_REPO = "payplus-captures"  # listed in .gitignore, the only folder name allowed inside the repo
 
 
-def _repo_root() -> Path | None:
-    try:
-        out = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                             cwd=Path(__file__).resolve().parent, timeout=5, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return Path(out.stdout.strip()).resolve() if out.returncode == 0 and out.stdout.strip() else None
+def _repo_root() -> Path:
+    """The repository this script sits in (scripts/ is one level below it): no git call, so the
+    in-repo refusal below cannot be skipped when git is missing or slow."""
+    return Path(__file__).resolve().parents[1]
 
 
 def check_out_dir(out: Path) -> Path:
     """The dump folder, refused inside the repository unless it is the git-ignored payplus-captures."""
     out = out.expanduser().resolve()
     root = _repo_root()
-    if root is not None and (out == root or root in out.parents):
+    if out == root or root in out.parents:
         rel = out.relative_to(root)
         if not rel.parts or rel.parts[0] != IGNORED_IN_REPO:
             raise SystemExit(f"Refusing to write captures inside the repository ({out}). Use a folder "
@@ -83,11 +79,22 @@ def _write(path: Path, data: bytes) -> None:
         fh.write(data)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx is the gateway's answer, passed back as it is: following it could turn the POST into a
+    GET or send the callback somewhere else."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def forward(target: str, raw: bytes, headers: dict[str, str], timeout: float) -> tuple[int, bytes, str]:
     """POST the exact bytes on; the gateway's status, body and content type come back unchanged."""
     req = urllib.request.Request(target, data=raw, method="POST", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _OPENER.open(req, timeout=timeout) as resp:
             return resp.status, resp.read(MAX_BODY), resp.headers.get("content-type", "application/json")
     except urllib.error.HTTPError as exc:  # a 4xx/5xx is an answer to pass back, not a failure here
         return exc.code, exc.read(MAX_BODY), exc.headers.get("content-type", "application/json")
@@ -98,14 +105,26 @@ def make_handler(target: str, out: Path, timeout: float) -> type[BaseHTTPRequest
         server_version = "payplus-capture"
 
         def do_POST(self) -> None:
-            length = int(self.headers.get("content-length") or 0)
+            if "chunked" in (self.headers.get("transfer-encoding") or "").lower():
+                self.send_error(411, "Send a Content-Length body")  # never capture a chunked body as empty
+                return
+            try:
+                length = int(self.headers.get("content-length") or "")
+            except ValueError:
+                self.send_error(411, "Content-Length required")
+                return
             if length < 0 or length > MAX_BODY:
                 self.send_error(413, "Body too large")
                 return
             raw = self.rfile.read(length)
             kept = {h: self.headers[h] for h in FORWARDED if self.headers.get(h) is not None}
             stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
-            _write(out / f"{stamp}.body", raw)
+            try:
+                _write(out / f"{stamp}.body", raw)
+            except OSError as exc:  # nothing forwarded without its capture: PayPlus retries a 5xx
+                print(f"{stamp}  could not save the body: {exc}", file=sys.stderr, flush=True)
+                self.send_error(500, "Capture could not be saved")
+                return
             try:
                 status, body, ctype = forward(target, raw, kept, timeout)
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -113,7 +132,10 @@ def make_handler(target: str, out: Path, timeout: float) -> type[BaseHTTPRequest
             meta = {"received_at": stamp, "path": self.path, "headers": kept, "body_bytes": len(raw),
                     "forwarded_to": target, "upstream_status": status,
                     "upstream_body": body[:4000].decode("utf-8", "replace")}
-            _write(out / f"{stamp}.json", json.dumps(meta, indent=2, ensure_ascii=False).encode())
+            try:
+                _write(out / f"{stamp}.json", json.dumps(meta, indent=2, ensure_ascii=False).encode())
+            except OSError as exc:  # the gateway already answered: its answer still goes back
+                print(f"{stamp}  could not save the metadata: {exc}", file=sys.stderr, flush=True)
             print(f"{stamp}  {len(raw)} bytes  -> {status}", flush=True)
             self.send_response(status)
             self.send_header("content-type", ctype)

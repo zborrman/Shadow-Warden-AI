@@ -80,3 +80,71 @@ def test_a_dump_folder_inside_the_repository_is_refused_unless_it_is_the_ignored
 def test_the_target_must_be_https_or_local(url):
     with pytest.raises(SystemExit):
         cap.check_target(url)
+
+
+def test_a_redirect_is_passed_back_not_followed(tmp_path):
+    hits: list[str] = []
+
+    class Gateway(BaseHTTPRequestHandler):
+        def do_POST(self):
+            hits.append(self.path)
+            self.rfile.read(int(self.headers["content-length"]))
+            self.send_response(302)
+            self.send_header("location", "/elsewhere")
+            self.send_header("content-length", "0")
+            self.end_headers()
+
+        def do_GET(self):
+            hits.append("GET " + self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            return
+
+    gw, gw_url = _serve(Gateway)
+    try:
+        status, _, _ = cap.forward(gw_url + "/hook", b"{}", {"content-type": "application/json"}, 5)
+    finally:
+        gw.shutdown()
+    assert status == 302 and hits == ["/hook"]
+
+
+def test_a_chunked_or_lengthless_callback_is_refused_and_nothing_is_written(tmp_path):
+    import http.client
+
+    capsrv, cap_url = _serve(cap.make_handler("http://127.0.0.1:9/unused", tmp_path, 1))
+    try:
+        port = capsrv.server_address[1]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.putrequest("POST", "/")
+        conn.putheader("transfer-encoding", "chunked")
+        conn.endheaders()
+        conn.send(b"2\r\n{}\r\n0\r\n\r\n")
+        assert conn.getresponse().status == 411
+        conn.close()
+    finally:
+        capsrv.shutdown()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_repository_is_known_without_git():
+    assert cap._repo_root() == ROOT
+
+
+def test_a_body_that_cannot_be_saved_is_not_forwarded(tmp_path, monkeypatch):
+    sent: list[bytes] = []
+    monkeypatch.setattr(cap, "forward", lambda *a, **k: sent.append(a[1]) or (200, b"{}", "application/json"))
+
+    def broken(path, data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cap, "_write", broken)
+    capsrv, cap_url = _serve(cap.make_handler("http://127.0.0.1:9/unused", tmp_path, 1))
+    try:
+        req = urllib.request.Request(cap_url + "/", data=b"{}", method="POST", headers={"content-type": "application/json"})
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(req, timeout=5)
+    finally:
+        capsrv.shutdown()
+    assert err.value.code == 500 and sent == []
