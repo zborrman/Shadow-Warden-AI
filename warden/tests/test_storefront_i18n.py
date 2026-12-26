@@ -100,6 +100,6 @@ def test_picked_filters_survive_a_language_change_and_ci_proves_it():
     # Facet values are language-neutral and only their labels are translated; the behaviour itself is
     # exercised in portal/e2e/storefront-card.test.mjs, which CI runs.
     catalog = (ROOT / "portal" / "src" / "app" / "s" / "[store]" / "_components" / "Catalog.tsx").read_text(encoding="utf-8")
-    assert "buildFacets(inCategory)" in catalog and "facetLabel(t, v)" in catalog
+    assert "buildFacets(inCategory)" in catalog and "facetLabels(t, f.values)" in catalog
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "node --test e2e/storefront-card.test.mjs" in ci

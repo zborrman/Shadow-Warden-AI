@@ -34,20 +34,20 @@ test('a picked boolean filter keeps matching when the buyer changes language', (
   assert.deepEqual(C.productFacetValues({ id: 'x', specs: { organic: C.FACET_TRUE } }, 'organic'), [])   // no seller text poses as a boolean
 })
 
-test('a seller\'s "Yes" joins the boolean option in a boolean spec and stays text elsewhere', () => {
+test('a seller value that reads like the boolean answer is shown in quotes, never translated', () => {
+  const fr = I.dict('fr')
   const mixed = [
-    { id: 'a', specs: { organic: true, finish: 'Yes' } },
-    { id: 'b', specs: { organic: ' yes ', finish: 'No' } },
-    { id: 'c', specs: { organic: false, finish: 'Matte' } },
+    { id: 'a', specs: { organic: true } },
+    { id: 'b', specs: { organic: fr.yes } },
+    { id: 'c', specs: { organic: false } },
   ]
-  const facets = Object.fromEntries(C.buildFacets(mixed).map(f => [f.key, f]))
-  assert.deepEqual(facets.organic.values, [C.FACET_FALSE, C.FACET_TRUE])   // one "Yes", not two
-  assert.equal(facets.organic.boolean, true)
-  const shown = mixed.filter(p => C.productFacetValues(p, 'organic', true).includes(C.FACET_TRUE))
-  assert.deepEqual(shown.map(p => p.id), ['a', 'b'])
-  assert.deepEqual(facets.finish.values, ['Matte', 'No', 'Yes'])           // no boolean here: seller text
-  assert.equal(facets.finish.boolean, false)
-  assert.equal(C.facetLabel(I.dict('ru'), 'Yes'), 'Yes')
+  const [organic] = C.buildFacets(mixed)
+  assert.deepEqual(organic.values, [C.FACET_FALSE, C.FACET_TRUE, fr.yes])
+  const labels = C.facetLabels(fr, organic.values)
+  assert.equal(labels.get(C.FACET_TRUE), fr.yes)
+  assert.equal(labels.get(fr.yes), '\u201c' + fr.yes + '\u201d')       // the seller's own word, quoted
+  assert.notEqual(labels.get(C.FACET_TRUE), labels.get(fr.yes))
+  assert.equal(C.facetLabels(I.dict('en'), organic.values).get(fr.yes), fr.yes)   // no clash in English: as written
 })
 
 test('spec tables read booleans in the buyer\'s words', () => {

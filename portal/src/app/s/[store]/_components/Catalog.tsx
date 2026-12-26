@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Package, Plus, Search, SlidersHorizontal } from 'lucide-react'
-import { buildFacets, facetLabel, productFacetValues, useColumns } from '@/lib/storefront/card'
+import { buildFacets, facetLabels, productFacetValues, useColumns } from '@/lib/storefront/card'
 import { useCart } from '@/lib/storefront/cart'
 import { fmt } from '@/lib/storefront/i18n'
 import { cn } from '@/lib/utils'
@@ -123,17 +123,26 @@ export function Catalog({ feed }: { feed: Feed }) {
     return feed.products.filter(p => !allowed || allowed.has(p.category_id) || (p.category_ids ?? []).some(id => allowed.has(id)))
   }, [feed.products, category, trees])
   const facets = useMemo(() => buildFacets(inCategory), [inCategory])
-  const booleanFacets = useMemo(() => new Set(facets.filter(f => f.boolean).map(f => f.key)), [facets])
-  const activeFilters = Object.values(picked).reduce((n, v) => n + v.length, 0)
+  // A choice counts only while the current feed still offers it, so a refreshed feed never keeps a
+  // stale choice that hides every product.
+  const active = useMemo(() => {
+    const out: Record<string, string[]> = {}
+    for (const f of facets) {
+      const vals = (picked[f.key] ?? []).filter(v => f.values.includes(v))
+      if (vals.length) out[f.key] = vals
+    }
+    return out
+  }, [facets, picked])
+  const activeFilters = Object.values(active).reduce((n, v) => n + v.length, 0)
 
   const shown = useMemo(() => {
     const q = query.trim().toLocaleLowerCase()
     return inCategory.filter(p =>
       (!inStock || p.available > 0)
       && (!q || `${nameOf(p)} ${descriptionOf(p)} ${p.name}`.toLocaleLowerCase().includes(q))
-      && Object.entries(picked).every(([k, vals]) =>
-        vals.length === 0 || productFacetValues(p, k, booleanFacets.has(k)).some(v => vals.includes(v))))
-  }, [inCategory, inStock, query, picked, nameOf, descriptionOf, booleanFacets])
+      && Object.entries(active).every(([k, vals]) =>
+        vals.length === 0 || productFacetValues(p, k).some(v => vals.includes(v))))
+  }, [inCategory, inStock, query, active, nameOf, descriptionOf])
 
   return (
     <div className="space-y-5">
@@ -170,23 +179,23 @@ export function Catalog({ feed }: { feed: Feed }) {
               {activeFilters > 0 && <span className="rounded-full bg-brand-500 px-1.5 text-xs text-dark-950">{activeFilters}</span>}
             </summary>
             <div className="mt-3 space-y-4">
-              {facets.map(f => (
+              {facets.map(f => { const labels = facetLabels(t, f.values); return (
                 <fieldset key={f.key} className="space-y-1.5">
                   <legend className="text-xs font-semibold uppercase tracking-wide text-slate-400">{f.label}</legend>
                   {f.values.map(v => (
                     <label key={v} className="flex items-center gap-2 text-sm text-slate-300">
                       <input type="checkbox" className="h-4 w-4 accent-sky-500"
-                             checked={(picked[f.key] ?? []).includes(v)}
+                             checked={(active[f.key] ?? []).includes(v)}
                              onChange={e => setPicked(prev => {
                                const cur = new Set(prev[f.key] ?? [])
                                if (e.target.checked) cur.add(v); else cur.delete(v)
                                return { ...prev, [f.key]: [...cur] }
                              })} />
-                      <span className="truncate">{facetLabel(t, v)}</span>
+                      <span className="truncate">{labels.get(v) ?? v}</span>
                     </label>
                   ))}
                 </fieldset>
-              ))}
+              ) })}
               {activeFilters > 0 && (
                 <button type="button" onClick={() => setPicked({})} className="text-xs text-brand-300 hover:underline">
                   {t.cardClearFilters}
