@@ -13,6 +13,8 @@ SCREEN = PORTAL / "app/cargo-documents"
 LIB = (PORTAL / "lib/cargoDocs.ts").read_text(encoding="utf-8")
 SYNC = (PORTAL / "lib/cargoSync.ts").read_text(encoding="utf-8")
 STORE = (PORTAL / "lib/cargoStore.ts").read_text(encoding="utf-8")
+WORDS = (PORTAL / "lib/tradeTerms.ts").read_text(encoding="utf-8")
+RISK = (PORTAL / "lib/dealRisk.ts").read_text(encoding="utf-8")
 PDF = (PORTAL / "lib/cargoDocsPdf.ts").read_text(encoding="utf-8")
 FILES = {p.name: p.read_text(encoding="utf-8") for p in sorted(SCREEN.rglob("*.ts*"))}
 UI = "\n".join(FILES.values())
@@ -36,7 +38,7 @@ def test_the_menu_label_sits_in_the_same_place_in_every_language():
 
 def test_the_shipment_goes_to_the_sellers_own_account_and_nowhere_else():
     sends = re.compile(r"\bfetch\(|axios|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|\bapi\b|\.(?:post|put|patch|delete)\(")
-    for name, src in {**FILES, "lib": LIB, "pdf": PDF, "sync": SYNC.replace("this.listeners.delete(", "")}.items():
+    for name, src in {**FILES, "lib": LIB, "words": WORDS, "risk": RISK, "pdf": PDF, "sync": SYNC.replace("this.listeners.delete(", "")}.items():
         assert not sends.search(src), name
         if name != "store.tsx":
             assert "storeApi" not in src, name
@@ -63,7 +65,7 @@ def test_the_screen_and_the_server_have_the_same_limits():
 
 def test_no_promise_is_made():
     banned = re.compile(r"guarantee[sd]\b|compliant|legally (?:valid|binding|checked)|accepted by customs|customs[- ]approved|certified", re.I)
-    for src in (UI, LIB, PDF):
+    for src in (UI, LIB, PDF, WORDS, RISK):
         assert not banned.search(src), banned.search(src)
     assert "not legal or customs advice" in UI
     assert "Have a lawyer check it before you sign" in LIB
@@ -73,6 +75,25 @@ def test_facts_carry_their_check_date():
     date = re.search(r"CHECKED = '(\d{4}-\d{2}-\d{2})'", LIB).group(1)
     assert f"checked {date}" in DOC
     assert "checked on {CHECKED}" in UI
+
+
+def test_the_fraud_check_gives_signals_not_verdicts():
+    screen = FILES["risk.tsx"]
+    assert "not a finding that anybody is dishonest" in screen and "does not mean that a deal is safe" in screen
+    assert "onChange={e => setText" in screen and "change(" not in screen  # pasted text never enters the shipment
+    assert not re.search(r"is (?:a )?(?:fraud|scam|fraudster)\b|safe to pay|\d+ ?% (?:of fraud|accura)", RISK + screen, re.I)
+
+
+def test_the_help_assistant_reads_shipments_in_the_browser_only():
+    manage = PORTAL / "app/store/manage/_components"
+    panel = (manage / "HelpCargoPanel.tsx").read_text(encoding="utf-8")
+    assert not re.search(r"storeApi|fetch\(|axios|lib/api'|cargo\.edit|Storage|useQuery|useMutation", panel)
+    assert "adviceOf" in panel and "not legal or customs advice" in panel
+    guidance = (manage / "HelpGuidancePanel.tsx").read_text(encoding="utf-8")
+    assert "enabled: view !== 'cargo'" in guidance  # the assistant's routes are not asked about it
+    server = (ROOT / "warden/m2m_store").glob("*assist*.py")
+    assert not any("cargo" in p.read_text(encoding="utf-8").lower() for p in server)
+    assert "/store/manage/?tab=help&view=cargo" in FILES["page.tsx"]
 
 
 def test_ci_runs_the_document_tests():

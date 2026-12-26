@@ -8,6 +8,13 @@ export type Status =
   | 'loading' | 'failed' | 'forbidden' | 'unreadable'            // there is no book to show
   | 'saved' | 'waiting' | 'saving' | 'offline'                   // edits reach the server by themselves
   | 'refused' | 'conflict'                                       // edits stay on the screen until the seller acts
+/** Why there is no book, in the words both screens use. */
+export const NO_BOOK: Partial<Record<Status, string>> = {
+  loading: 'Loading…',
+  failed: 'Your saved shipments did not load, so nothing can be changed yet.',
+  forbidden: 'Your shipments hold company and bank details, so only an owner or admin of the account can open them.',
+  unreadable: 'Your saved shipments could not be read. They have not been changed. Contact support.',
+}
 export type Snapshot = { book: Book | null; status: Status; dirty: boolean }
 type Kept = { owner: string; revision: number; book: unknown }
 export type Wire = {

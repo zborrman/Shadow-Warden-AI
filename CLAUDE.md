@@ -187,6 +187,12 @@ Nothing goes to anyone but the seller's own account.
 We make PDFs of the papers the parties write (contract, specification, order, invoices, packing list). For papers
 that others issue (bill of lading, waybills, declarations, certificates, insurance, letter of credit) we make a
 request or a data sheet, never a look-alike. A document that the other side issues stays a draft.
+**Help Assistant link (owner, the same day):** "Explain a screen" has a read-only Cargo Documents view
+(`HelpCargoPanel.tsx`): what each shipment still needs, from `adviceOf()` in the browser. No route, table or
+model is involved, and shipment text never goes to an assistant route. **Dictionary (owner, the same day):**
+`lib/tradeTerms.ts`, trade terms in our own words with an offline search; no model, no request.
+**Fraud check (owner, the same day):** `lib/dealRisk.ts`, fixed rules over the shipment and a pasted message, in the
+browser only. Signals to check, never a verdict or a score, no detection rate; store orders and buyers are not scored.
 
 **Executive Agent exemption (owner, 2026-12-15).** A seller-facing operations assistant, in four
 stages only: (1) a deterministic daily pulse, read-only, no model (`warden/m2m_store/executive_pulse.py`,

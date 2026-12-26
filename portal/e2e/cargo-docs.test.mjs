@@ -524,3 +524,133 @@ test('long payment terms and long signature names are printed to the last line',
     for (const w of [...words(n), 'signature']) assert.ok(signed.includes(w), `${n}: ${w}`)
   }
 })
+
+test('the assistant names one next step for a shipment, in the order to act on it', () => {
+  assert.equal(C.adviceOf(C.blankDeal()).step, 'start')
+  assert.equal(C.adviceOf({ ...C.blankDeal(), invoiceNo: 'INV-1' }).step === 'start', false)
+  const bad = C.adviceOf(deal({ mode: 'air', term: 'FOB', bankName: '' }))   // a contradiction comes before a gap
+  assert.equal(bad.step, 'correct')
+  assert.deepEqual(bad.errors, errors(deal({ mode: 'air', term: 'FOB', bankName: '' })))
+  const gap = C.adviceOf(deal({ bankName: '' }))
+  assert.equal(gap.step, 'fill')
+  assert.ok(gap.missing.length && gap.missing.every(([, n], i) => n > 0 && (!i || n <= gap.missing[i - 1][1])))
+  const d = deal(), full = C.adviceOf(d)
+  assert.equal(full.step, 'agree')
+  assert.equal(full.documents, C.documentsOf(d).length)
+  for (const { entry, state } of C.documentsOf(d)) d.agreed[entry.id] = C.fingerprint(state.doc)
+  const done = C.adviceOf(d)
+  assert.deepEqual([done.step, done.agree.length], ['done', 0])
+  assert.equal(done.ready, C.documentsOf(d).filter(x => !x.state.theirs).length)
+})
+
+const W = await load(compile('../src/lib/tradeTerms.ts'))
+const ALL = W.dictionary(C.TERMS, C.DOCS)
+const first = q => W.look(ALL, q).found[0]?.name
+
+test('the dictionary explains every rule and document once, and its links lead somewhere', () => {
+  const names = ALL.map(x => x.name)
+  assert.equal(new Set(names).size, names.length)
+  for (const n of [...Object.keys(C.TERMS), ...C.DOCS.map(d => d.name)]) assert.ok(names.includes(n), n)
+  for (const x of ALL) {
+    assert.ok(W.TOPICS.includes(x.topic) && x.text.length > 30 && /[.]$/.test(x.text), x.name)
+    for (const s of x.see) assert.ok(names.includes(s) && s !== x.name, `${x.name} -> ${s}`)
+    assert.equal(first(x.name), x.name)                        // a related link shows its own term first
+  }
+  assert.ok(W.TOPICS.every(t => ALL.some(x => x.topic === t)))
+})
+
+test('the search takes short forms, plain words and a typo', () => {
+  for (const [q, name] of [['b/l', 'Bill of lading (B/L)'], ['BL', 'Bill of lading (B/L)'], ['bill of lad', 'Bill of lading (B/L)'], ['d/p', 'Documentary collection'], ['lc', 'Letter of credit'],
+    ['hs', 'HS code'], ['tariff code', 'HS code'], ['free on board', 'FOB'], ['iban', 'SWIFT code and IBAN'], ['  Force  MAJEURE ', 'Force majeure'], ['eur1', 'Preferential origin']]) assert.equal(first(q), name, q)
+  assert.deepEqual(W.look(ALL, 'POD').found.slice(0, 2).map(x => x.name).sort(), ['Port of discharge', 'Proof of delivery'])
+  assert.ok(W.look(ALL, 'perfume').found.some(x => x.name === 'Dangerous goods'))   // a word from the explanation
+  for (const q of ['demurage', 'demurrgae', 'demurrages']) assert.deepEqual([first(q), W.look(ALL, q).typo], ['Demurrage', true], q)
+  assert.equal(W.look(ALL, '').found.length, ALL.length)
+  assert.deepEqual(W.look(ALL, 'qwertyuiop'), { found: [], typo: false })
+  assert.equal(W.look(ALL, 'demurrage').typo, false)
+  assert.ok(!W.look(ALL, 'b/l').found.some(x => x.name === 'Dangerous goods'))
+})
+
+test('a shipment keeps its id when the book is loaded again, and an opened file gets new ones', () => {
+  const b = C.addShipment(C.editShipment(C.blankBook(), '', x => x)), again = C.readBook(JSON.parse(JSON.stringify(b)))
+  assert.deepEqual(again.shipments.map(s => s.id), b.shipments.map(s => s.id))
+  assert.equal(again.current, b.current)
+  const twice = C.readBook({ ...b, shipments: [b.shipments[0], b.shipments[0], { ...b.shipments[1], id: '../x' }] })
+  assert.equal(new Set(twice.shipments.map(s => s.id)).size, 3)
+  const full = { projects: [], shipments: [{ id: 'aa', project: '', deal: deal() }], current: 'aa' }, both = C.joinBooks(full, full)
+  assert.equal(new Set(both.shipments.map(s => s.id)).size, 2)
+  assert.equal(both.current, both.shipments[1].id)
+})
+
+const cargoUrl = `data:text/javascript;base64,${Buffer.from(compile('../src/lib/cargoDocs.ts')).toString('base64')}`
+const R = await load(compile('../src/lib/dealRisk.ts').replace(/(['"])\.\/cargoDocs\1/, JSON.stringify(cargoUrl)))
+const ids = list => list.map(s => s.id)
+const DE = 'DE89 3704 0044 0532 0130 00', GB = 'GB29 NWBK 6016 1331 9268 19'
+const calm = over => deal({ payment: 'advance', advancePct: '30', balance: 'against copies of the shipping documents', bankAccount: DE, bankSwift: 'COBADEFFXXX',
+  seller: { ...deal().seller, country: 'Germany', email: 'sales@acme-trading.de', taxId: '1' }, buyer: { ...deal().buyer, email: 'buy@example-shop.com' }, ...over })
+
+test('account, container and country facts are checked by arithmetic', () => {
+  assert.deepEqual(R.readIban(DE), { iban: 'DE89370400440532013000', country: 'DE', valid: true, rest: 1 })
+  assert.equal(R.readIban(`${DE} BIC COBADEFF`).valid, true)          // what follows is not part of it
+  assert.equal(R.readIban('DE88370400440532013000').valid, false)
+  assert.equal(R.readIban('XX00 0000'), null)
+  assert.equal(R.containerFits('CSQU3054383'), true)                  // the example of the standard
+  assert.equal(R.containerFits('CSQU 305438-4'), false)
+  assert.equal(R.containerFits('to follow'), null)
+  assert.deepEqual(['Germany', 'usa', 'UK', 'Türkiye', 'cn', 'Atlantis', ''].map(R.countryCode), ['DE', 'US', 'GB', 'TR', 'CN', '', ''])
+})
+
+test('an ordinary deal is quiet, and each risky one names who can lose', () => {
+  assert.deepEqual(R.dealSignals(C.blankDeal()), [])
+  assert.deepEqual(R.dealSignals(calm()), [])
+  const has = (over, id, hurts, level) => { const s = R.dealSignals(calm(over)).find(x => x.id === id); assert.ok(s, id); assert.deepEqual([s.hurts, s.level], [hurts, level], id) }
+  has({ advancePct: '100', inspectScope: '' }, 'all-first', 'buyer', 'high')
+  has({ balance: 'before shipment' }, 'all-first', 'buyer', 'check')
+  has({ payment: 'collection', mode: 'air' }, 'collection-control', 'seller', 'high')
+  has({ payment: 'open' }, 'open-account', 'seller', 'check')
+  has({ bankAccount: GB, bankSwift: '' }, 'bank-abroad', 'buyer', 'high')
+  has({ bankAccount: GB }, 'bank-mixed', 'buyer', 'high')
+  has({ bankAccount: 'DE88370400440532013000' }, 'iban-wrong', 'buyer', 'high')
+  has({ container: 'CSQU3054384' }, 'container-wrong', 'buyer', 'check')
+  has({ received: { ...calm().received, consignee: 'Somebody Else Ltd' } }, 'draft-differs', 'both', 'high')
+  has({ buyer: { ...calm().buyer, email: 'boss@gmail.com' } }, 'free-mail-buyer', 'seller', 'check')
+  assert.ok(!ids(R.dealSignals(calm({ payment: 'collection' }))).includes('collection-control'))   // to order: the bank holds the goods
+})
+
+test('a pasted message is compared with the shipment', () => {
+  const d = calm(), see = t => ids(R.textSignals(d, t))
+  assert.deepEqual(see(''), [])
+  assert.deepEqual(see(`From: sales@acme-trading.de\nPlease find invoice INV-12 attached. Total EUR 100. Our account is ${DE}, unchanged. We will never change our bank details by email.`), [])
+  const bad = see(`From: Sales <sales@acrne-trading.de>\nDear friend, our bank account is under audit. Please pay today to ${GB}. This is urgent, do not call the office.`)
+  for (const id of ['bank-change', 'silence', 'hurry', 'text-account-GB29NWBK60161331926819', 'mail-like-acrne-trading.de']) assert.ok(bad.includes(id), id)
+  assert.ok(see('We have updated our banking details').includes('bank-change'))
+  assert.ok(see('You overpaid, please refund the difference').includes('overpaid'))
+  assert.ok(see('Pay in USDT to this wallet address').includes('unusual-payment'))
+  assert.ok(see('Please pay the customs clearance fee first').includes('fee-first'))
+  assert.ok(see('Kontonummer: DE88 3704 0044 0532 0130 00').some(x => x.startsWith('text-iban-wrong')))
+  assert.ok(see('sales@аcme-trading.de').some(x => x.startsWith('mail-')))                 // the first letter is Cyrillic
+  assert.ok(see('Please remit USD 9.999,50').includes('more-than-total'))
+  assert.ok(!see('Total USD 4,446.60 and 1.000 USD').includes('more-than-total'))
+  for (const [a, b, same] of [['acme-trading.com', 'acme-trading.de', true], ['mail.acme.de', 'acme.de', false], ['gmail.com', 'gmall.com', false], ['other.de', 'acme-trading.de', false]]) assert.equal(R.looksLike(a, b), same, a)
+})
+
+test('a finding comes with its proof and its place in the text', () => {
+  const d = calm(), text = `Our bank details\nhave changed. New account ${GB} (NatWest).`, list = R.textSignals(d, text)
+  const other = list.find(s => s.id.startsWith('text-account'))
+  assert.deepEqual([other.seen, other.against], [GB, ['The shipment says', DE]])
+  const parts = R.marked(text, list)
+  assert.equal(parts.map(x => x.text).join(''), text)                       // the document is shown whole
+  assert.ok(parts.some(x => x.text === GB && list[x.signal] === other))
+  assert.ok(parts.some(x => /bank details\nhave changed/.test(x.text)))     // found across a line break
+  assert.equal(R.weight(list), 'strong')
+  assert.equal(list[0], other)                                              // facts come before phrases
+  assert.equal(R.weight(R.textSignals(d, 'Our bank details have changed')), 'some')   // a phrase alone proves nothing
+  assert.equal(R.weight([]), 'none')
+  for (const s of [...list, ...R.textSignals(d, 'sales@acrne-trading.de USD 99,000 CSQU3054384 DE88 3704 0044 0532 0130 00')]) if (s.fact) assert.ok(s.seen && s.against?.[1], s.id)
+})
+
+test('long hostile text is checked quickly', () => {
+  const t0 = performance.now()
+  for (const x of ['DE12 ', 'a@', 'pay ', '1,', 'account ', 'AB12CD', 'bank account ']) { const all = x.repeat(R.MAX_PASTE / x.length); R.marked(all, R.textSignals(calm(), all)) }
+  assert.ok(performance.now() - t0 < 5000, `${performance.now() - t0} ms`)
+})

@@ -18,23 +18,29 @@ export default function StoreManagePage() {
   const [creating, setCreating] = useState(false)
   const [initialTab, setInitialTab] = useState<TabId>('products')
   const [initialProduct, setInitialProduct] = useState('')
+  const [cargoHelp, setCargoHelp] = useState(false)  // Cargo Documents linked to its view in the Help Assistant
   // /store/manage/?store=…&tab=… is how Shop Productivity links to a store screen.
   useEffect(() => {
     const query = new URLSearchParams(window.location.search)
     const tab = query.get('tab')
     if (tab === 'products' || tab === 'categories') setInitialTab(tab)
+    if (tab === 'help') { setInitialTab('help'); setCargoHelp(query.get('view') === 'cargo') }
     setInitialProduct(query.get('product') ?? '')
     if (query.get('store')) setSelected(query.get('store'))
   }, [])
   const stores = useQuery({ queryKey: ['m2m-stores'], queryFn: storeApi.listStores })
   const { t } = useUi()
+  // Shipments belong to the account, so that link names no store: with one store there is nothing to choose.
+  const only = cargoHelp && !selected && stores.data?.length === 1 ? stores.data[0].id : ''
+  useEffect(() => { if (only) setSelected(only) }, [only])
 
   const current = stores.data?.find(s => s.id === selected)
   if (current) {
     return (
       <>
         <TopBar title={`Store · ${current.name}`} />
-        <StoreEditor store={current} initialTab={initialTab} initialProduct={initialProduct} onBack={() => { setSelected(null); setInitialTab('products') }} />
+        <StoreEditor store={current} initialTab={initialTab} initialProduct={initialProduct} initialHelp={cargoHelp ? 'cargo' : undefined}
+                     onBack={() => { setSelected(null); setInitialTab('products'); setCargoHelp(false) }} />
       </>
     )
   }
@@ -62,6 +68,11 @@ export default function StoreManagePage() {
           />
         )}
 
+        {cargoHelp && (stores.data?.length ?? 0) !== 1 && !!stores.data && (
+          <p className="text-sm text-slate-300">
+            {stores.data.length ? 'Choose a store to open the Help Assistant. Your shipments are the same in all of them.' : 'The Help Assistant is part of a store. Create one to open it.'}
+          </p>
+        )}
         {stores.isLoading && <p className="text-sm text-slate-500">{t('Loading stores…')}</p>}
         {stores.isError && (
           <p className="text-sm text-red-400" role="alert">{errorMessage(stores.error)}</p>

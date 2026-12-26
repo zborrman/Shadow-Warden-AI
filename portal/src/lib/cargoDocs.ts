@@ -754,6 +754,31 @@ export function documentsOf(d: Deal): { entry: Entry; state: State }[] {
   return DOCS.flatMap(entry => { const state = wanted(entry, d) ? stateOf(d, entry.id, list) : null; return state ? [{ entry, state }] : [] })
 }
 
+export type Advice = {
+  /** What to do next: fill in a first field, resolve contradictions, fill gaps, agree the drafts, or nothing. */
+  step: 'start' | 'correct' | 'fill' | 'agree' | 'done'
+  ready: number; documents: number; errors: string[]; notes: string[]
+  /** Empty fields with the number of documents that wait for each, the most needed first. */
+  missing: [string, number][]
+  /** Complete documents whose draft still has to be agreed. */
+  agree: string[]
+}
+/** What the Help Assistant says about a shipment: the screen's own checks in the order to act on them.
+ *  A document the other side issues is only ever a draft here, so it never holds a shipment back. */
+export function adviceOf(d: Deal): Advice {
+  const plain = (x: Deal) => JSON.stringify(x, (k, v) => (k === 'id' || k === 'line' ? undefined : v))
+  const docs = documentsOf(d), ours = docs.filter(x => !x.state.theirs), list = problems(d), gaps = new Map<string, number>()
+  for (const x of ours) for (const m of new Set(x.state.doc.missing)) gaps.set(m, (gaps.get(m) ?? 0) + 1)
+  const errors = list.filter(p => p.level === 'error').map(p => p.text)
+  const agree = ours.filter(x => !x.state.final && !x.state.errors.length && !x.state.doc.missing.length).map(x => x.entry.name)
+  return {
+    step: plain(d) === plain(blankDeal()) ? 'start' : errors.length ? 'correct' : gaps.size ? 'fill' : agree.length ? 'agree' : 'done',
+    ready: docs.filter(x => x.state.final).length, documents: docs.length,
+    errors, notes: list.filter(p => p.level === 'note').map(p => p.text),
+    missing: [...gaps].sort((a, b) => b[1] - a[1]), agree,
+  }
+}
+
 /** The limit a file goes over, in words, or ''. Reading it would cut something off. */
 export function overLimit(raw: unknown): string {
   if (!isRecord(raw) || !Array.isArray(raw.projects) || !Array.isArray(raw.shipments)) return ''
@@ -768,7 +793,8 @@ export function overLimit(raw: unknown): string {
   return raw.shipments.some(s => isRecord(s) && long(s.deal, 3)) ? `a text longer than ${LIMITS.text} characters` : ''
 }
 
-/** Turns saved data into projects and shipments, with new ids. Null when any part is something else:
+/** Turns saved data into projects and shipments. A shipment keeps its id, so a link to it still works after
+ *  the book is loaded again; a missing or repeated id is replaced. Null when any part is something else:
  *  a file is opened whole or not at all, so nothing in it is lost without a word. */
 export function readBook(raw: unknown): Book | null {
   if (!isRecord(raw) || !Array.isArray(raw.projects) || !Array.isArray(raw.shipments)) return null
@@ -786,7 +812,7 @@ export function readBook(raw: unknown): Book | null {
   for (const s of raw.shipments) {
     const deal = isRecord(s) ? readDeal(s.deal) : null
     if (!isRecord(s) || !deal) return null
-    const id = newId()
+    const id = typeof s.id === 'string' && /^[a-z0-9]{1,40}$/.test(s.id) && !shipments.some(x => x.id === s.id) ? s.id : newId()
     if (s.id === raw.current) current = id
     shipments.push({ id, project: typeof s.project === 'string' ? ids.get(s.project) ?? '' : '', deal })
   }
@@ -806,5 +832,7 @@ export function joinBooks(b: Book, more: Book): Book | null {
     ids.set(p.id, (same ?? p).id)
   }
   if (projects.length > BOOK.projects || kept.length + more.shipments.length > BOOK.shipments) return null
-  return { projects, shipments: [...kept, ...more.shipments.map(s => ({ ...s, project: ids.get(s.project) ?? '' }))], current: more.current }
+  // The same file may be opened twice, so what is added gets new ids.
+  const added = more.shipments.map(s => ({ ...s, id: newId(), project: ids.get(s.project) ?? '' }))
+  return { projects, shipments: [...kept, ...added], current: added[Math.max(0, more.shipments.findIndex(s => s.id === more.current))].id }
 }

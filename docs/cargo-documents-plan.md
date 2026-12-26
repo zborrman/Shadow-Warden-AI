@@ -30,6 +30,27 @@ quantities and sums cannot differ between them.
    named place that contradicts the route, freight on the invoice when the buyer pays the carriage,
    EXW export clearance and DDP import clearance. Advice only, except a sea rule with other transport
    and a place typed together with the rule, which are errors.
+7. **Help Assistant** (owner request, 2026-12-26). The store's Help Assistant has a Cargo Documents view under
+   "Explain a screen": for each shipment the next step (correct, fill in, agree) and a link that opens it.
+   It uses the same checks as this screen, in the browser, and changes nothing. Ask the Assistant (the chat)
+   knows that the screen exists but cannot see shipments.
+8. **Dictionary** (owner request, 2026-12-26). About 120 trade terms with short explanations, a search that takes
+   short forms (B/L, D/P, HS), words from the explanations and a one-letter typo, a topic filter and related
+   terms. It is part of the page (`portal/src/lib/tradeTerms.ts`) and a search is sent nowhere. Rules and
+   documents are explained by the same text as the rest of the screen. The other explanations are our own words
+   from general trade knowledge: no expert has reviewed them.
+9. **Fraud check** (owner request, 2026-12-26). Fixed rules, for the buyer and for the seller, in
+   `portal/src/lib/dealRisk.ts`. From the shipment: how it is paid and who controls the goods, IBAN check
+   digits, the country of the bank against the seller's, the container check digit (ISO 6346), free mail
+   addresses, another receiver, a received draft that differs. From a pasted message: another account than in
+   the shipment, a look-alike mail domain, an amount above the total, and known phrases (changed bank details,
+   silence, fees first, overpayment). Each signal says who can lose, why and what to do. A suspicious text is
+   shown in a red frame with the places marked, and under it the proof: what the document says against what the
+   shipment or the arithmetic says. The frame says “Strong signs of fraud” only for a contradiction in facts or
+   two serious signs, and never states that it is fraud.
+   Limits: only pasted text, no PDF or picture; phrases in English only; no register, sanctions list, carrier or
+   bank is asked, and store orders are not scored. The rules are our own reading of common schemes and have not
+   been measured against real cases, so no detection rate may be stated. Pasted text is not saved or sent.
 
 ## Data
 

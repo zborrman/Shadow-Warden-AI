@@ -19,7 +19,7 @@ import {
   type HelpProvenance, type HelpRubric, type HelpTableRubric, type Store,
 } from '@/lib/storeApi'
 import { HelpTablesPanel, type TablePreset } from './BulkTablePreviewGrid'
-import { HelpGuidancePanel } from './HelpGuidancePanel'
+import { HelpGuidancePanel, type HelpView } from './HelpGuidancePanel'
 import type { TabId } from './StoreEditor'
 
 const BOX = 'rounded-xl border border-white/10 bg-dark-800 p-4'
@@ -99,7 +99,7 @@ function newKey() {
   return `ha-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
 
-export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab: (tab: TabId) => void }) {
+export function HelpAssistantTab({ store, onOpenTab, initialView }: { store: Store; onOpenTab: (tab: TabId) => void; initialView?: HelpView }) {
   const qc = useQueryClient()
   const me = useMe()
   const storageKey = me.data ? `help-assistant:${me.data.tenant_id}:${store.id}` : ''
@@ -120,6 +120,11 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
   }, [storageKey, loaded, draft])
 
   const audit = useQuery({ queryKey: ['help-audit', store.id], queryFn: () => storeApi.helpAudit(store.id) })
+  // A link to one view goes there once the checklist above has its height, so the page does not jump away.
+  const ready = !audit.isPending
+  useEffect(() => {
+    if (initialView && ready) document.getElementById('guidance')?.scrollIntoView({ block: 'start' })
+  }, [initialView, ready])
   const products = useQuery({ queryKey: ['m2m-products', store.id], queryFn: () => storeApi.products(store.id) })
   const cats = useQuery({ queryKey: ['m2m-categories', store.id], queryFn: () => storeApi.categories(store.id) })
   const catOptions = useMemo(() => flatten(cats.data ?? []), [cats.data])
@@ -416,7 +421,7 @@ export function HelpAssistantTab({ store, onOpenTab }: { store: Store; onOpenTab
       </section>
 
       <HelpTablesPanel store={store} storageKey={storageKey} preset={tablePreset} />
-      <HelpGuidancePanel store={store} onOpenTab={onOpenTab} />
+      <HelpGuidancePanel store={store} onOpenTab={onOpenTab} initialView={initialView} />
     </div>
   )
 }

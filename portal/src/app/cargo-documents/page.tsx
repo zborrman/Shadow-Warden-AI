@@ -3,28 +3,25 @@
 // project. The work is saved to the seller's account by lib/cargoSync.ts and nowhere else. Only
 // _components/store.tsx reads the seller's store. Facts and sources: docs/cargo-documents-plan.md.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { AlertTriangle, FolderOpen, Save } from 'lucide-react'
+import Link from 'next/link'
+import { AlertTriangle, FolderOpen, LifeBuoy, Save } from 'lucide-react'
 import { TopBar } from '@/components/layout/TopBar'
 import { Panel } from '@/components/ui/settings'
 import { cargo } from '@/lib/cargoStore'
-import type { Status } from '@/lib/cargoSync'
+import { NO_BOOK, type Status } from '@/lib/cargoSync'
 import { BOOK, CHECKED, addShipment, count, cubic, editShipment, joinBooks, kilos, money, moveShipment, overLimit, packing, problems, readBook, shipmentName, shipmentOf, totals, type Book, type Deal } from '@/lib/cargoDocs'
 import { Details } from './_components/details'
 import { Documents } from './_components/documents'
 import { Compare } from './_components/compare'
+import { Dictionary } from './_components/dictionary'
 import { Pick } from './_components/fields'
 import { Projects } from './_components/projects'
+import { Risk } from './_components/risk'
 import { FromStore } from './_components/store'
 
-const VIEWS = [['projects', 'Projects'], ['details', 'Shipment details'], ['documents', 'Documents'], ['check', 'Check a received draft']] as const
+const VIEWS = [['projects', 'Projects'], ['details', 'Shipment details'], ['documents', 'Documents'], ['check', 'Check a received draft'], ['risk', 'Fraud check'], ['dictionary', 'Dictionary']] as const
 const MAX_FILE = 20_000_000
 const SAID: Partial<Record<Status, string>> = { saved: 'All changes saved', waiting: 'Saving…', saving: 'Saving…', offline: 'Not saved yet', refused: 'Not saved', conflict: 'Not saved' }
-const NO_BOOK: Partial<Record<Status, string>> = {
-  loading: 'Loading…',
-  failed: 'Your saved shipments did not load, so nothing can be changed yet.',
-  forbidden: 'Your shipments hold company and bank details, so only an owner or admin of the account can open them.',
-  unreadable: 'Your saved shipments could not be read. They have not been changed. Contact support.',
-}
 
 function Alert({ text, button, act }: { text: string; button?: string; act?: () => void }) {
   return (
@@ -48,6 +45,22 @@ export default function CargoDocumentsPage() {
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
+
+  // ?shipment=…&view=… is how the Help Assistant opens a shipment. Used once, on the book as it is now:
+  // opening the screen drops the one the assistant showed and loads it again.
+  const linked = useRef(false)
+  useEffect(() => { if (new URLSearchParams(window.location.search).get('view') === 'dictionary') setView('dictionary') }, [])
+  useEffect(() => {
+    const now = cargo.get().book
+    if (!now || linked.current) return
+    linked.current = true
+    const query = new URLSearchParams(window.location.search), to = query.get('shipment'), v = query.get('view')
+    if (!to) return
+    window.history.replaceState(window.history.state, '', window.location.pathname)
+    if (!now.shipments.some(s => s.id === to)) { setView('projects'); setSaid('That shipment is no longer here. It may have been deleted.'); return }
+    cargo.edit(b => ({ ...b, current: to }))
+    if (v === 'documents' || v === 'risk') setView(v)
+  }, [book])
 
   const shipment = book && shipmentOf(book), deal = shipment && shipment.deal, id = shipment?.id ?? ''
   const changeBook = cargo.edit
@@ -81,6 +94,7 @@ export default function CargoDocumentsPage() {
     setSaid('All projects and shipments are saved to your downloads. The file holds company and bank details, so keep it safe.')
   }
 
+  const onShipment = view !== 'projects' && view !== 'dictionary'
   const sums = deal && totals(deal), work = deal && packing(deal)
   const errors = list.filter(p => p.level === 'error'), notes = list.filter(p => p.level === 'note')
   return (
@@ -95,6 +109,7 @@ export default function CargoDocumentsPage() {
             {VIEWS.map(([v, t]) => <button key={v} type="button" className={view === v ? 'btn-primary' : 'btn-secondary'} aria-pressed={view === v} onClick={() => setView(v)}>{t}</button>)}
           </div>
           <div className="flex flex-wrap gap-1">
+            <Link href="/store/manage/?tab=help&view=cargo" className="btn-secondary"><LifeBuoy className="h-4 w-4" aria-hidden />Help Assistant</Link>
             <button type="button" className="btn-secondary" disabled={!deal} onClick={saveFile}><Save className="h-4 w-4" aria-hidden />Save all to a file</button>
             <button type="button" className="btn-secondary" disabled={!deal} onClick={() => file.current?.click()}><FolderOpen className="h-4 w-4" aria-hidden />Open a file</button>
             <button type="button" className="btn-secondary" disabled={!book || book.shipments.length >= BOOK.shipments} onClick={() => { changeBook(b => addShipment(b, shipment?.project)); open('') }}>New shipment</button>
@@ -111,19 +126,21 @@ export default function CargoDocumentsPage() {
         {!book && (status === 'loading' || status === 'forbidden'
           ? <p className="text-sm text-slate-300">{NO_BOOK[status]}</p>
           : <Alert text={NO_BOOK[status] ?? ''} button="Try again" act={() => void cargo.load()} />)}
+        {view === 'dictionary' && <Dictionary />}
         {book && view === 'projects' && <Projects book={book} change={changeBook} open={open} />}
-        {book && shipment && deal && view !== 'projects' && (
+        {book && shipment && deal && onShipment && (
           <div className="flex flex-wrap items-end justify-between gap-3">
             <h2 className="min-w-0 break-words text-base font-semibold text-slate-100">{shipmentName(deal)}</h2>
             {!!book.projects.length && <div className="w-full sm:w-64"><Pick label="Project" value={shipment.project} options={[['', 'No project'], ...book.projects.map(p => [p.id, p.name] as const)]} onChange={v => changeBook(b => moveShipment(b, id, v))} /></div>}
           </div>
         )}
-        {deal && view !== 'projects' && (
+        {deal && onShipment && (
           <div key={id} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
             <div className="min-w-0">
               {view === 'details' && <div className="space-y-5"><FromStore deal={deal} change={change} /><Details deal={deal} change={change} /></div>}
               {view === 'documents' && <Documents deal={deal} change={change} list={list} />}
               {view === 'check' && <Compare deal={deal} change={change} />}
+              {view === 'risk' && <Risk deal={deal} />}
             </div>
             <aside className="space-y-5 lg:sticky lg:top-20" aria-label="Summary">
               <Panel title="Totals in every document">
