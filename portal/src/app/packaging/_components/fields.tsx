@@ -25,6 +25,8 @@ export const mass = (kg: number, u: Units) => {
   const v = u === 'us' ? kg / LB : kg
   return `${v.toLocaleString('en-US', { maximumFractionDigits: v < 1000 ? 1 : 0 })} ${u === 'us' ? 'lb' : 'kg'}`
 }
+/** Weight of a light thing, in grams or ounces. */
+export const light = (g: number, u: Units) => (u === 'us' ? `${(g / 28.3495).toFixed(g < 283 ? 2 : 1)} oz` : `${g.toFixed(g < 10 ? 1 : 0)} g`)
 export const dims = (d: { l: number; w: number; h: number }, u: Units) =>
   [d.l, d.w, d.h].map(v => (u === 'us' ? +(v / IN).toFixed(2) : Math.round(v))).join(' × ') + (u === 'us' ? ' in' : ' mm')
 

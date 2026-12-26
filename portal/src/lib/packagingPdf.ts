@@ -3,8 +3,10 @@
 // numbers and checks, the flat blank, the pallet layer with the container floor.
 import { jsPDF } from 'jspdf'
 import { forDrawing, type Dieline, type Rect } from '@/lib/packaging'
-import type { Placed } from '@/lib/packMarks'
-import { PDF_HEAD, PDF_MARGIN, fitsPdf, type Flat } from '@/lib/packStyles'
+import { FONTS, fontCss } from '@/lib/packArt'
+import type { Placed, Shape } from '@/lib/packMarks'
+import { inkOn, needsPrint, lookAt, patternShapes, pitchOn, rgb, type Look, type Rgb } from '@/lib/packLook'
+import { PDF_HEAD, PDF_MARGIN, fitsPdf, type Flat, type Pt } from '@/lib/packStyles'
 
 export type PlanPdf = {
   title: string; made: string; note: string
@@ -19,8 +21,26 @@ const M = PDF_MARGIN, W = 210, H = 297
 // jsPDF's built-in fonts are WinAnsi only.
 const ascii = (s: string) => s.replace(/[^\x20-\xff“”’–—•]/g, '?')
 
+/** Other alphabets are not in those fonts, so such a line goes in as a sharp picture. */
+function asPicture(s: Extract<Shape, { k: 'text' }>, mmHigh: number, ink: string): { src: string; w: number; left: number; top: number; h: number } | null {
+  if (ascii(s.text) === s.text || typeof document === 'undefined') return null
+  const canvas = document.createElement('canvas'), pen = canvas.getContext('2d')
+  if (!pen) return null
+  pen.font = fontCss(s)
+  // Room around the letters for slanted and accented ones. 400 dots per inch, within what a canvas can hold.
+  const pad = s.size * 0.3, w = pen.measureText(s.text).width + 2 * pad, h = s.size * 1.6
+  const k = Math.min(((mmHigh * h) / 100 / 25.4) * 400 / h, 6000 / w)
+  canvas.width = Math.max(1, Math.ceil(w * k)); canvas.height = Math.max(1, Math.ceil(h * k))
+  pen.scale(k, k)
+  pen.font = fontCss(s); pen.textAlign = 'center'; pen.fillStyle = s.colour ?? ink
+  pen.fillText(s.text, w / 2, s.size * 1.15)
+  return { src: canvas.toDataURL('image/png'), w, h, left: s.x - w / 2, top: s.y - s.size * 1.15 }
+}
+
 /** One blank per page at full size, to print, cut out and fold. */
-export function blankPdf(title: string, note: string, blanks: { name: string; flat: Flat; marks: Placed[] }[]): jsPDF {
+export function blankPdf(title: string, note: string, blanks: { name: string; flat: Flat; marks: Placed[]; look: Look; board: Rgb; outline: Pt[][]
+  /** Sides with a look of their own, outlined as seen from the outside. */
+  sides: { region: Pt[][]; look: Look }[] }[]): jsPDF {
   if (!blanks.every(b => fitsPdf(b.flat))) throw new Error('This blank is larger than a PDF page can be.')
   const size = (f: Flat): [number, number] => [Math.max(f.width + 2 * M, 150), f.height + 2 * M + PDF_HEAD]
   const turn = ([w, h]: [number, number]) => (w > h ? 'landscape' as const : 'portrait' as const)
@@ -36,24 +56,64 @@ export function blankPdf(title: string, note: string, blanks: { name: string; fl
     doc.setLineDashPattern([2, 1.5], 0).setLineWidth(0.2)
     for (const s of flat.crease) doc.line(M + s[0], y + s[1], M + s[2], y + s[3])
   })
-  for (const { name, flat, marks } of blanks.filter(b => b.marks.length)) {
+  // Print on the inside covers the whole sheet in one colour, so it needs no artwork, only its page.
+  for (const { name, flat, look, outline } of blanks) {
+    if (!look.inside) continue
+    const s = size(flat), y = M + PDF_HEAD
+    doc.addPage(s, turn(s))
+    doc.setTextColor(0).setFont('helvetica', 'bold').setFontSize(10).text(ascii(`${title}: ${name}, inside`), M, M)
+    doc.setFont('helvetica', 'normal').setFontSize(7).text('Full size, seen from the inside, not mirrored. Agree the colour with the printer and leave the glue areas free of ink.', M, M + 5)
+    for (const l of outline) { l.forEach(([a, b], i) => (i ? doc.lineTo(M + a, y + b) : doc.moveTo(M + a, y + b))); doc.close() }
+    doc.setFillColor(...rgb(look.inside)).fillEvenOdd()
+    doc.setDrawColor(170).setLineDashPattern([], 0).setLineWidth(0.2)
+    for (const c of flat.cut) doc.line(M + c[0], y + c[1], M + c[2], y + c[3])
+    doc.setLineDashPattern([2, 1.5], 0)
+    for (const c of flat.crease) doc.line(M + c[0], y + c[1], M + c[2], y + c[3])
+    doc.setLineDashPattern([], 0)
+  }
+  const names = new Map<string, string>()
+  for (const { name, flat, marks, look, board, outline, sides } of blanks.filter(b => needsPrint(b.look, b.sides, b.marks.length))) {
     const s = size(flat)
     doc.addPage(s, turn(s))
     doc.setTextColor(0).setFont('helvetica', 'bold').setFontSize(10).text(ascii(`${title}: ${name}, print side`), M, M)
-    doc.setFont('helvetica', 'normal').setFontSize(7).text('Full size, seen from the outside, so the blank is mirrored. Replace the marks with official artwork before printing.', M, M + 5)
+    doc.setFont('helvetica', 'normal').setFontSize(7).text('Full size, seen from the outside, so the blank is mirrored. Agree the colours with the printer, replace the marks with official artwork and send logos as separate files.', M, M + 5)
     const y = M + PDF_HEAD, flip = (x: number) => M + flat.width - x
+    const trace = (loops: Pt[][]) => loops.forEach(l => { l.forEach(([a, b], i) => (i ? doc.lineTo(flip(a), y + b) : doc.moveTo(flip(a), y + b))); doc.close() })
+    // The whole blank first, then the sides that differ, over it.
+    for (const { loops, look: l, own } of [{ loops: outline, look, own: false }, ...sides.map(s => ({ loops: s.region.map(r => r.map(([x, v]): Pt => [flat.width - x, v])), look: s.look, own: true }))]) {
+      // Bare board is not printed: an unprinted side is left white.
+      if (l.outside || own) { doc.setFillColor(...rgb(l.outside ?? '#ffffff')); trace(loops); doc.fillEvenOdd() }
+      if (l.pattern === 'none') continue
+      doc.saveGraphicsState()
+      trace(loops); doc.clip('evenodd'); doc.discardPath()
+      doc.setFillColor(...rgb(l.accent))
+      for (const s of patternShapes(l.pattern, flat, pitchOn(l, flat))) { trace([s]); doc.fill() }
+      doc.restoreGraphicsState()
+    }
     doc.setDrawColor(170).setLineDashPattern([], 0).setLineWidth(0.2)
     for (const c of flat.cut) doc.line(flip(c[0]), y + c[1], flip(c[2]), y + c[3])
     doc.setLineDashPattern([2, 1.5], 0)
     for (const c of flat.crease) doc.line(flip(c[0]), y + c[1], flip(c[2]), y + c[3])
-    doc.setLineDashPattern([], 0).setDrawColor(0).setFillColor(0, 0, 0)
+    doc.setLineDashPattern([], 0)
     for (const m of marks) for (const shape of m.shapes) {
-      const k = m.mm / 100
+      const under = lookAt(look, m.side).outside, inkHex = inkOn(under ? rgb(under) : board), ink = rgb(inkHex)
+      doc.setDrawColor(...ink).setFillColor(...(shape.k === 'fill' && shape.colour ? rgb(shape.colour) : ink))
+      const k = m.mm / 100, deg = (-m.angle * 180) / Math.PI
+      const picture = (src: string, left: number, top: number, w: number, h: number) => {
+        // jsPDF turns a picture around its lower left corner.
+        const [a, b] = m.at([left, top + h])
+        if (!names.has(src)) names.set(src, `print${names.size}`)
+        doc.addImage(src, src.startsWith('data:image/png') ? 'PNG' : 'JPEG', M + a, y + b - h * k, w * k, h * k, names.get(src), 'FAST', deg)
+      }
+      if (shape.k === 'image') { picture(shape.src, 0, 0, shape.w, shape.h); continue }
       if (shape.k === 'text') {
+        const drawn = asPicture(shape, m.mm, inkHex)
+        if (drawn) { picture(drawn.src, drawn.left, drawn.top, drawn.w, drawn.h); continue }
         const pt = (shape.size * k * 72) / 25.4, text = ascii(shape.text)
-        doc.setFont('helvetica', 'bold').setFontSize(pt)
+        const heavy = shape.bold !== false, style = shape.italic ? (heavy ? 'bolditalic' : 'italic') : heavy ? 'bold' : 'normal'
+        doc.setFont(FONTS[shape.font ?? 'sans'].pdf, style).setFontSize(pt).setTextColor(shape.colour ?? inkHex)
         const [a, b] = m.at([shape.x - doc.getTextWidth(text) / 2 / k, shape.y])
-        doc.text(text, M + a, y + b, { angle: (-m.angle * 180) / Math.PI })
+        doc.text(text, M + a, y + b, { angle: deg })
         continue
       }
       const p = shape.pts.map(m.at), closed = shape.k === 'fill' || !!shape.closed

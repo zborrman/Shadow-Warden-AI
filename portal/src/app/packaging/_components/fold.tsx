@@ -1,36 +1,57 @@
 'use client'
 // Draws folded packages on a canvas with a small depth buffer: flat panels only, so every
 // pixel row of a panel is filled between its edges and compared with what is already there.
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import type { Placed } from '@/lib/packMarks'
-import { foldParts, type Face, type Part, type Pt, type V3, type Zone } from '@/lib/packStyles'
+import { drawShapes } from './shapes'
+import { PLAIN, accentAt, inkOn, rgb, type Look, type Rgb } from '@/lib/packLook'
+import { dress, type SceneFace } from '@/lib/packSets'
+import { foldParts, printOn, type Part, type Pt, type V3 } from '@/lib/packStyles'
 
 type P3 = [number, number, number]
+const FRAME: Rgb = [37, 99, 235]
 
-function paint(ctx: CanvasRenderingContext2D, W: number, H: number, faces: Face[], color: [number, number, number], yaw: number, marks: Placed[], zones: Zone[]) {
+function paint(ctx: CanvasRenderingContext2D, W: number, H: number, faces: SceneFace[], yaw: number, picked?: string): Int32Array | null {
+  if (!faces.length) { ctx.clearRect(0, 0, W, H); return null }
   const a = (yaw * Math.PI) / 180, e = (28 * Math.PI) / 180
   // Camera in front (-y) and above. Depth grows away from the viewer.
   const cam = ([x, y, z]: V3): P3 => {
     const u = x * Math.cos(a) + y * Math.sin(a), v = -x * Math.sin(a) + y * Math.cos(a)
     return [u, -(z * Math.cos(e) + v * Math.sin(e)), v * Math.cos(e) - z * Math.sin(e)]
   }
-  const flatAll = faces.flatMap(f => f.pts), span = Math.max(...[0, 1, 2].map(i => Math.max(...flatAll.map(p => p[i])) - Math.min(...flatAll.map(p => p[i]))))
   // Hidden tabs move a little inwards, or their edges would show through the wall in front.
-  const sink = (f: Face) => {
+  const sink = (f: SceneFace) => {
     if (!f.inner || !f.frame) return cam
-    const { x, y } = f.frame, d = span * 0.012
+    const { x, y } = f.frame, d = f.span * 0.012
     const n = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
     return (p: V3) => cam([p[0] + n[0] * d, p[1] + n[1] * d, p[2] + n[2] * d])
   }
-  const seen = faces.map(f => ({ loops: [f.pts, ...f.holes].map(l => l.map(sink(f))), edges: f.edges }))
+  const seen = faces.map(f => ({ loops: [f.pts, ...f.holes].map(l => l.map(sink(f))), edges: f.edges, src: f, plane: null as { z: number; dx: number; dy: number; light: number } | null }))
   const all = seen.flatMap(f => f.loops[0])
-  const lo = [0, 1].map(k => Math.min(...all.map(p => p[k]))), hi = [0, 1].map(k => Math.max(...all.map(p => p[k])))
+  const ends = (k: number, pick: (a: number, b: number) => number) => all.reduce((a, p) => pick(a, p[k]), all[0][k])
+  const lo = [0, 1].map(k => ends(k, Math.min)), hi = [0, 1].map(k => ends(k, Math.max))
   const k = Math.min((W * 0.9) / Math.max(hi[0] - lo[0], 1), (H * 0.9) / Math.max(hi[1] - lo[1], 1))
   const ox = W / 2 - (k * (lo[0] + hi[0])) / 2, oy = H / 2 - (k * (lo[1] + hi[1])) / 2
-  const img = ctx.createImageData(W, H), depth = new Float32Array(W * H).fill(Infinity)
-  const put = (i: number, c: number) => { for (let j = 0; j < 3; j++) img.data[4 * i + j] = color[j] * c; img.data[4 * i + 3] = 255 }
+  const img = ctx.createImageData(W, H), depth = new Float32Array(W * H).fill(Infinity), owner = new Int32Array(W * H).fill(-1)
+  const put = (i: number, color: Rgb, c: number) => { for (let j = 0; j < 3; j++) img.data[4 * i + j] = color[j] * c; img.data[4 * i + 3] = 255 }
 
-  for (const f of seen) {
+  /** Colour of a face at a pixel: the board, the print, or the pattern read from its place on the blank. */
+  const colourOf = ({ color, look, pitch, frame, ink }: SceneFace): Rgb | ((sx: number, sy: number) => Rgb) => {
+    const plain = look.outside ? rgb(look.outside) : color
+    if (!frame) return plain
+    const o = cam(frame.o), x = cam(frame.x), y = cam(frame.y), det = (x[0] * y[1] - x[1] * y[0]) * k
+    // A mirrored map means we look at the inside of the panel.
+    if (det < 0) return look.inside ? rgb(look.inside) : color
+    if (look.pattern === 'none' || !ink || det < 1e-6) return plain
+    const accent = rgb(look.accent)
+    return (sx, sy) => {
+      const u = sx - o[0] * k - ox, v = sy - o[1] * k - oy, a = (u * y[1] - v * y[0]) / det, b = (v * x[0] - u * x[1]) / det
+      return accentAt(look.pattern, ink.o[0] + a * ink.x[0] + b * ink.y[0], ink.o[1] + a * ink.x[1] + b * ink.y[1], pitch) ? accent : plain
+    }
+  }
+
+  for (const [face, f] of seen.entries()) {
+    const tint = colourOf(f.src)
     const loops = f.loops.map(l => l.map(([x, y, z]): P3 => [x * k + ox, y * k + oy, z * k]))
     // Newell normal: works for any flat polygon.
     let nx = 0, ny = 0, nz = 0
@@ -39,6 +60,7 @@ function paint(ctx: CanvasRenderingContext2D, W: number, H: number, faces: Face[
     if (n > 1e-6 && Math.abs(nz) / n > 1e-3) {
       const [px, py, pz] = loops[0][0], dx = -nx / nz, dy = -ny / nz
       const light = 0.3 + (0.05 * Math.abs(nx) + 0.7 * Math.abs(ny) + 0.45 * Math.abs(nz)) / n
+      f.plane = { z: pz - dx * px - dy * py, dx, dy, light }
       const ys = loops[0].map(p => p[1])
       for (let y = Math.max(0, Math.ceil(Math.min(...ys) - 0.5)); y <= Math.min(H - 1, Math.max(...ys)); y++) {
         const cy = y + 0.5, xs: number[] = []
@@ -46,69 +68,112 @@ function paint(ctx: CanvasRenderingContext2D, W: number, H: number, faces: Face[
         xs.sort((u, v) => u - v)
         for (let s = 0; s + 1 < xs.length; s += 2) for (let x = Math.max(0, Math.ceil(xs[s] - 0.5)); x + 0.5 <= xs[s + 1] && x < W; x++) {
           const z = pz + dx * (x + 0.5 - px) + dy * (cy - py), i = y * W + x
-          if (z < depth[i]) { depth[i] = z; put(i, light) }
+          if (z < depth[i]) { depth[i] = z; owner[i] = face; put(i, typeof tint === 'function' ? tint(x + 0.5, cy) : tint, light) }
         }
       }
     }
   }
   // Edges after the faces, nudged towards the viewer so they win on their own panel.
+  // Dark print gets light edges, or the panels would run together.
+  const edgeOf = ({ look, color }: SceneFace): Rgb => (look.outside && inkOn(rgb(look.outside)) === '#ffffff' ? [420, 420, 420] : color)
   const nudge = 0.003 * Math.max(W, H)
   for (const f of seen) if (f.edges) for (const l of f.loops) l.forEach((p, i) => {
+    const edge = edgeOf(f.src)
     const q = l[(i + 1) % l.length], m = Math.ceil(Math.max(Math.abs(q[0] - p[0]), Math.abs(q[1] - p[1])) * k) || 1
     for (let j = 0; j <= m; j++) {
       const t = j / m, x = Math.round((p[0] + t * (q[0] - p[0])) * k + ox), y = Math.round((p[1] + t * (q[1] - p[1])) * k + oy)
       if (x < 0 || y < 0 || x >= W || y >= H) continue
-      if ((p[2] + t * (q[2] - p[2])) * k - nudge <= depth[y * W + x]) put(y * W + x, 0.38)
+      if ((p[2] + t * (q[2] - p[2])) * k - nudge <= depth[y * W + x]) put(y * W + x, edge, 0.38)
     }
   })
-  ctx.putImageData(img, 0, 0)
 
-  // Print on the outside: each mark is a flat drawing, so one affine map puts it on its panel.
-  for (const m of marks) {
-    const z = zones[m.zone], face = z?.toPanel && faces.find(f => f.part === z.part && f.panel === z.panel)
-    if (!face || !face.frame || !z.toPanel) continue
-    const { o, x, y } = face.frame, toPanel = z.toPanel
-    const show = (p: Pt): P3 => {
-      const [a, b] = toPanel(m.at(p)), c = cam([o[0] + a * x[0] + b * y[0], o[1] + a * x[1] + b * y[1], o[2] + a * x[2] + b * y[2]])
-      return [c[0] * k + ox, c[1] * k + oy, c[2] * k]
-    }
-    const p = show([0, 0]), u = show([1, 0]), v = show([0, 1])
-    const t = [u[0] - p[0], u[1] - p[1], v[0] - p[0], v[1] - p[1]] as const
+  // Print on the outside. Each piece is a flat drawing, so one affine map puts it on a panel. It is
+  // drawn aside, cut to the panel, and only the pixels where that panel is in view are taken over.
+  const layer = document.createElement('canvas')
+  layer.width = W; layer.height = H
+  const pen = layer.getContext('2d', { willReadFrequently: true })
+  if (pen) for (const [face, f] of seen.entries()) {
+    const { src, plane } = f
+    if (!plane || src.inner || !src.prints.length) continue
+    const on = printOn(src, src.blank)
+    if (!on) continue
+    const flat = (p: Pt): Pt => { const c = cam(on(p)); return [c[0] * k + ox, c[1] * k + oy] }
+    const o = flat([0, 0]), u = flat([1, 0]), v = flat([0, 1])
     // A mirrored map means we look at the inside of the panel.
-    if (t[0] * t[3] - t[1] * t[2] <= 0) continue
-    const seenAt = ([[20, 20], [50, 50], [20, 80]] as Pt[]).filter(q => {
-      const [sx, sy, sz] = show(q), i = Math.round(sy) * W + Math.round(sx)
-      return sx >= 0 && sy >= 0 && sx < W && sy < H && sz - nudge <= depth[i]
-    }).length
-    if (seenAt < 2) continue
-    ctx.save()
-    ctx.setTransform(t[0], t[1], t[2], t[3], p[0], p[1])
-    ctx.fillStyle = ctx.strokeStyle = '#1c1917'
-    ctx.textAlign = 'center'
-    for (const s of m.shapes) {
-      if (s.k === 'text') { ctx.font = `600 ${s.size}px Arial, sans-serif`; ctx.fillText(s.text, s.x, s.y); continue }
-      ctx.beginPath()
-      s.pts.forEach(([a, b], i) => (i ? ctx.lineTo(a, b) : ctx.moveTo(a, b)))
-      if (s.k === 'fill') ctx.fill()
-      else { if (s.closed) ctx.closePath(); ctx.lineWidth = s.w; ctx.stroke() }
+    if ((u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0]) <= 1e-9) continue
+    const loops = f.loops.map(l => l.map(([x, y]): Pt => [x * k + ox, y * k + oy])), xs = loops[0].map(p => p[0]), ys = loops[0].map(p => p[1])
+    const x0 = Math.max(0, Math.floor(Math.min(...xs))), y0 = Math.max(0, Math.floor(Math.min(...ys)))
+    const w = Math.min(W, Math.ceil(Math.max(...xs))) - x0, h = Math.min(H, Math.ceil(Math.max(...ys))) - y0
+    if (w < 1 || h < 1) continue
+    pen.clearRect(x0, y0, w, h)
+    pen.save()
+    pen.beginPath()
+    for (const l of loops) { l.forEach(([x, y], i) => (i ? pen.lineTo(x, y) : pen.moveTo(x, y))); pen.closePath() }
+    pen.clip('evenodd')
+    const ink = inkOn(src.look.outside ? rgb(src.look.outside) : src.color)
+    for (const m of src.prints) {
+      const p = flat(m.at([0, 0])), a = flat(m.at([1, 0])), b = flat(m.at([0, 1]))
+      pen.setTransform(a[0] - p[0], a[1] - p[1], b[0] - p[0], b[1] - p[1], p[0], p[1])
+      drawShapes(pen, m.shapes, ink)
     }
-    ctx.restore()
+    pen.restore()
+    const { data } = pen.getImageData(x0, y0, w, h)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const j = 4 * (y * w + x), alpha = data[j + 3] / 255
+      if (!alpha) continue
+      const i = (y0 + y) * W + x0 + x
+      if (owner[i] !== face) continue
+      for (let c = 0; c < 3; c++) img.data[4 * i + c] = img.data[4 * i + c] * (1 - alpha) + data[j + c] * plane.light * alpha
+    }
   }
+  // The chosen side gets a frame, three pixels wide, on whatever part of it is in view.
+  if (picked) seen.forEach((f, n) => {
+    if (f.src.id !== picked) return
+    for (const l of f.loops.slice(0, 1)) l.forEach((p, i) => {
+      const q = l[(i + 1) % l.length], m = Math.ceil(Math.max(Math.abs(q[0] - p[0]), Math.abs(q[1] - p[1])) * k) || 1
+      for (let j = 0; j <= m; j++) for (let a = -3; a <= 3; a++) for (let b = -3; b <= 3; b++) {
+        const t = j / m, x = Math.round((p[0] + t * (q[0] - p[0])) * k + ox) + a, y = Math.round((p[1] + t * (q[1] - p[1])) * k + oy) + b
+        if (x >= 0 && y >= 0 && x < W && y < H && owner[y * W + x] === n) put(y * W + x, FRAME, 1)
+      }
+    })
+  })
+  ctx.putImageData(img, 0, 0)
+  return owner
 }
 
 const NONE: never[] = []
 
-export function FoldView({ parts, color, fold = 1, open = true, yaw = 32, width, height, label, marks = NONE, zones = NONE }: {
-  parts: Part[]; color: [number, number, number]; fold?: number; open?: boolean; yaw?: number
+export function FoldView({ parts, color, look = PLAIN, fold = 1, open = true, yaw = 32, width, height, label, prints = NONE, picked, onPick }: {
+  parts: Part[]; color: Rgb; look?: Look; fold?: number; open?: boolean; yaw?: number
   width: number; height: number
   /** Leave out when the text next to the picture already names it. */
   label?: string
-  marks?: Placed[]; zones?: Zone[]
+  prints?: Placed[]
+  picked?: string; onPick?: (id: string) => void
 }) {
-  const ref = useRef<HTMLCanvasElement>(null)
+  const faces = useMemo(() => {
+    const f = foldParts(parts, fold, open), all = f.flatMap(x => x.pts)
+    const span = Math.max(...[0, 1, 2].map(i => Math.max(...all.map(p => p[i])) - Math.min(...all.map(p => p[i]))))
+    return dress(f, parts, color, look, span, prints)
+  }, [parts, color, look, fold, open, prints])
+  return <SceneView faces={faces} yaw={yaw} width={width} height={height} label={label} picked={picked} onPick={onPick} />
+}
+
+/** Any faces that already know their board and design. */
+export function SceneView({ faces, yaw = 32, width, height, label, picked, onPick }: {
+  faces: SceneFace[]; yaw?: number; width: number; height: number; label?: string
+  /** Face id of the framed side, and what a click on a side does. The keyboard way is the list of sides. */
+  picked?: string; onPick?: (id: string) => void
+}) {
+  const ref = useRef<HTMLCanvasElement>(null), owner = useRef<Int32Array | null>(null)
   useEffect(() => {
     const ctx = ref.current?.getContext('2d')
-    if (ctx) paint(ctx, width, height, foldParts(parts, fold, open), color, yaw, marks, zones)
-  }, [parts, color, fold, open, yaw, width, height, marks, zones])
-  return <canvas ref={ref} width={width} height={height} className="h-auto w-full" {...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true })} />
+    if (ctx) owner.current = paint(ctx, width, height, faces, yaw, picked)
+  }, [faces, yaw, width, height, picked])
+  const click = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    const x = Math.floor(((e.clientX - r.left) / r.width) * width), y = Math.floor(((e.clientY - r.top) / r.height) * height), n = owner.current?.[y * width + x] ?? -1
+    if (n >= 0) onPick?.(faces[n].id)
+  }
+  return <canvas ref={ref} width={width} height={height} className={`h-auto w-full ${onPick ? 'cursor-pointer' : ''}`} onClick={onPick && click} {...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true })} />
 }

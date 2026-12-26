@@ -10,6 +10,10 @@ SCREEN = ROOT / "portal/src/app/packaging"
 LIB = (ROOT / "portal/src/lib/packaging.ts").read_text(encoding="utf-8")
 STYLES = (ROOT / "portal/src/lib/packStyles.ts").read_text(encoding="utf-8")
 MARKS = (ROOT / "portal/src/lib/packMarks.ts").read_text(encoding="utf-8")
+SETS = (ROOT / "portal/src/lib/packSets.ts").read_text(encoding="utf-8")
+LOOK = (ROOT / "portal/src/lib/packLook.ts").read_text(encoding="utf-8")
+ART = (ROOT / "portal/src/lib/packArt.ts").read_text(encoding="utf-8")
+CODE = (ROOT / "portal/src/lib/packBarcode.ts").read_text(encoding="utf-8")
 PDF = (ROOT / "portal/src/lib/packagingPdf.ts").read_text(encoding="utf-8")
 UI = "\n".join(p.read_text(encoding="utf-8") for p in sorted(SCREEN.rglob("*.tsx")))
 SIDEBAR = (ROOT / "portal/src/components/layout/Sidebar.tsx").read_text(encoding="utf-8")
@@ -21,7 +25,7 @@ def test_the_menu_links_the_screen():
 
 
 def test_nothing_the_seller_types_leaves_the_browser():
-    for src in (UI, LIB, PDF, STYLES, MARKS):
+    for src in (UI, LIB, PDF, STYLES, MARKS, SETS, LOOK, ART, CODE):
         assert not re.search(
             r"\bfetch\(|axios|XMLHttpRequest|sendBeacon|@/lib/api|storeApi|localStorage|sessionStorage", src
         )
@@ -52,13 +56,13 @@ def test_the_screen_says_it_is_an_estimate():
 
 def test_no_promise_is_made():
     banned = re.compile(r"certified|guarante|compliant|amazon[- ]approved|safe to stack|will not collapse|free to print|anyone may print", re.I)
-    for src in (UI, LIB, PDF, STYLES, MARKS):
+    for src in (UI, LIB, PDF, STYLES, MARKS, SETS, LOOK, ART, CODE):
         assert not banned.search(src), banned.search(src)
 
 
 def test_ci_runs_the_number_tests():
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert "node --test e2e/packaging.test.mjs e2e/pack-styles.test.mjs" in ci
+    assert "node --test e2e/packaging.test.mjs e2e/pack-styles.test.mjs e2e/pack-sets.test.mjs" in ci
 
 
 def test_marks_leave_the_decision_to_the_seller():
@@ -68,4 +72,26 @@ def test_marks_leave_the_decision_to_the_seller():
     # Licensed logos are only a frame with their name, never artwork of our own.
     licensed = re.findall(r"^  frame\('(\w+)'", MARKS, re.M)
     assert set(licensed) == {"fsc", "dot", "h2r", "triman", "ukca"}
-    assert "most used" not in UI + STYLES
+    assert "most used" not in UI + STYLES + SETS
+
+
+def test_print_colours_stay_a_matter_for_the_printer():
+    assert "Agree a Pantone or CMYK colour and a proof with the printer" in UI
+
+
+def test_a_picture_is_redrawn_and_stays_in_the_tab():
+    assert "Files stay in this browser tab" in UI
+    assert "you have the right to print" in UI
+    # Only the pixels are kept: an SVG or a photo with its data is never shown or exported as it came.
+    assert "canvas.toDataURL" in ART and "FileReader" not in ART
+    assert "createObjectURL" in ART and "revokeObjectURL" in ART
+    assert "dangerouslySetInnerHTML" not in UI and "innerHTML" not in UI
+
+
+def test_a_barcode_number_is_never_vouched_for():
+    assert "Only the check digit is tested: use a number that GS1 gave you" in UI
+    assert "scan a printed sample before you order" in UI
+
+
+def test_a_printed_inside_reaches_the_pdf():
+    assert "if (!look.inside) continue" in PDF and "rgb(look.inside)" in PDF

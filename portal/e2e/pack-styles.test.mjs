@@ -153,9 +153,9 @@ test('marks stand upright and outside on every style', () => {
     for (const p of placed) {
       const z = zones[p.zone]
       if (s.id !== 'pillow') assert.ok(p.fits || z.holes.length, `${s.id} panel ${p.zone + 1}`)
-      if (!z.toPanel) continue
-      const { o, x, y } = faces.find(f => f.part === z.part && f.panel === z.panel).frame
-      const at = q => { const [a, b] = z.toPanel(p.at(q)); return [0, 1, 2].map(i => o[i] + a * x[i] + b * y[i]) }
+      if (parts[z.part].flat) continue
+      const face = faces.find(f => f.part === z.part && f.panel === z.panel), { x, y } = face.frame
+      const on = P.printOn(face, flats[z.part]), at = q => on(p.at(q))
       const c = at([0, 0]), right = at([1, 0]).map((v, i) => v - c[i]), down = at([0, 1]).map((v, i) => v - c[i])
       near(Math.hypot(...right), 0.05, 1e-9, s.id)
       // Seen from outside, right x down points into the package, which is the panel's inside normal.

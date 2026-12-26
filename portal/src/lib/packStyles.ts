@@ -11,8 +11,10 @@ export type Seg = [number, number, number, number]
  *  coordinates that segment runs along x from 0 and the panel lies at y > 0. */
 export type Kid = { at: [Pt, Pt]; fold: number; p: Panel; lid?: boolean }
 export type Panel = { poly: Pt[]; holes?: Pt[][]; kids?: Kid[]; /** Tucked or glued out of sight: no print. */ inner?: boolean }
+/** Where a panel lies on the blank: its corner and its two directions, for print that runs across creases. */
+export type Ink = { o: Pt; x: Pt; y: Pt }
 type Frame = { o: V3; x: V3; y: V3 }
-export type Face = { pts: V3[]; holes: V3[][]; edges: boolean; inner?: boolean; frame?: Frame; part?: number; panel?: number }
+export type Face = { pts: V3[]; holes: V3[][]; edges: boolean; inner?: boolean; frame?: Frame; part?: number; panel?: number; ink?: Ink }
 export type Part = {
   name: string
   root: Panel
@@ -21,10 +23,14 @@ export type Part = {
   /** Turn the flat drawing a quarter so a tube reads left to right. */
   turn?: boolean
   /** Blanks that a rigid fold tree cannot describe: curved creases, folded gussets. */
-  flat?: { cut: Seg[]; crease: Seg[]; area: number }
+  flat?: { cut: Seg[]; crease: Seg[]; area: number; outline: Pt[] }
+  /** How far the panels of `root` lie from their place on a `flat` blank. */
+  inkAt?: number
   mesh?: (fold: number) => Face[]
   /** Printable areas of a `flat` blank, in its own coordinates, upright as drawn. */
   areas?: Pt[][]
+  /** The whole side around each of those areas. */
+  regions?: Pt[][]
 }
 export type Size = { l: number; w: number; h: number }
 export type Group = 'Shipping' | 'Cartons' | 'Drawer boxes' | 'Many-sided' | 'Kraft and gift'
@@ -48,6 +54,7 @@ export const MATERIALS: Material[] = [
   { id: 'kraft', name: 'Kraft card, 350 g/m²', t: 0.5, gsm: 350, color: KRAFT },
   { id: 'white', name: 'White card, 350 g/m²', t: 0.45, gsm: 350, color: WHITE },
   { id: 'e', name: 'Kraft corrugated, E flute', t: 1.6, gsm: 450, color: KRAFT },
+  { id: 'we', name: 'White corrugated, E flute', t: 1.6, gsm: 450, color: WHITE },
   { id: 'b', name: 'Kraft corrugated, B flute', t: 3, gsm: 550, color: KRAFT },
   { id: 'c', name: 'Kraft corrugated, C flute', t: 4, gsm: 600, color: KRAFT },
 ]
@@ -235,16 +242,29 @@ function pillow(s: Size, t: number): Part[] {
   cut.push([d, 0, d + l, 0], [d, 2 * arcW, d + 5, 2 * arcW + g], [d + 5, 2 * arcW + g, d + l - 5, 2 * arcW + g], [d + l - 5, 2 * arcW + g, d + l, 2 * arcW])
   // Two panels with bowed ends (a parabola covers two thirds of its box) and the glue flap.
   const area = 2 * arcW * (l + (4 / 3) * d) + g * (l - 5)
+  const curve = (x: number, dir: number, y0: number) => bow(x, dir, y0).map(([a, b]): Pt => [a, b])
+  const outline: Pt[] = [...curve(d + l, 1, 0), ...curve(d + l, 1, arcW), [d + l, 2 * arcW], [d + l - 5, 2 * arcW + g], [d + 5, 2 * arcW + g],
+    ...[...curve(d, -1, 0), ...curve(d, -1, arcW), [d, 2 * arcW] as Pt].reverse()]
   const mesh = (f: number): Face[] => {
     const faces: Face[] = [], q = (j: number) => 4 * (j / N) * (1 - j / N)
     const pt = (j: number, end: number, up: number): V3 => [end ? l - d * q(j) : d * q(j), (s.w * j) / N, k + up * k * f * q(j)]
+    // Print follows the curve: each strip knows its place on the blank.
+    const skin = (j: number, up: number): Pick<Face, 'frame' | 'ink' | 'panel'> => {
+      const a = pt(j, 0, up), b = pt(j + 1, 0, up), n = Math.hypot(b[1] - a[1], b[2] - a[2])
+      // The bottom hangs on the far edge of the top, so there the blank runs back towards the front.
+      const from = up > 0 ? a : b, dir = up / n
+      return { panel: up > 0 ? 0 : 1, frame: { o: [0, from[1], from[2]], x: [-1, 0, 0], y: [0, (b[1] - a[1]) * dir, (b[2] - a[2]) * dir] },
+        ink: { o: [d, up > 0 ? (arcW * j) / N : arcW + (arcW * (N - 1 - j)) / N], x: [-1, 0], y: [0, arcW / N / n] } }
+    }
     for (let j = 0; j < N; j++) {
-      for (const up of [1, -1]) faces.push({ pts: [pt(j, 0, up), pt(j, 1, up), pt(j + 1, 1, up), pt(j + 1, 0, up)], holes: [], edges: false })
+      for (const up of [1, -1]) faces.push({ pts: [pt(j, 0, up), pt(j, 1, up), pt(j + 1, 1, up), pt(j + 1, 0, up)], holes: [], edges: false, ...skin(j, up) })
       for (const end of [0, 1]) faces.push({ pts: [pt(j, end, 1), pt(j, end, -1), pt(j + 1, end, -1), pt(j + 1, end, 1)], holes: [], edges: false })
     }
     return faces
   }
-  return [{ name: 'Box', root: { poly: rect(l, 2 * arcW) }, frame: LYING, flat: { cut, crease, area }, mesh, areas: [0, 1].map(i => rect(l - 2 * d, arcW * 0.8).map(([x, y]) => [x + 2 * d, y + arcW * (i + 0.1)] as Pt)) }]
+  return [{ name: 'Box', root: { poly: rect(l, 2 * arcW) }, frame: LYING, flat: { cut, crease, area, outline }, mesh,
+    regions: [0, arcW].map(y => [...curve(d + l, 1, y), [d + l, y + arcW], [d, y + arcW], ...curve(d, -1, y).reverse()] as Pt[]),
+    areas: [0, 1].map(i => rect(l - 2 * d, arcW * 0.8).map(([x, y]) => [x + 2 * d, y + arcW * (i + 0.1)] as Pt)) }]
 }
 
 function bag(s: Size, t: number): Part[] {
@@ -262,15 +282,16 @@ function bag(s: Size, t: number): Part[] {
   const root = tube(four(l + t, w + t), h, 90, i => ({
     holes: i % 2 ? undefined : holes, bottom: { poly: rect((i % 2 ? w : l) + t, Math.min((w + t) / 2, i % 2 ? l : Infinity)) },
   }))
-  return [{ name: 'Bag', root, frame: STANDING, turn: true, flat: { cut, crease, area: xs[4] * sheet - 4 * polyArea(circle(0, 0, 3)) },
+  return [{ name: 'Bag', root, frame: STANDING, turn: true, inkAt: g, flat: { cut, crease, area: xs[4] * sheet - 4 * polyArea(circle(0, 0, 3)), outline: rect(xs[4], sheet) },
+    regions: [0, 1, 2, 3].map(i => [[xs[i], 0], [xs[i + 1], 0], [xs[i + 1], h], [xs[i], h]] as Pt[]),
     areas: [0, 1, 2, 3].map(i => [[xs[i], 40], [xs[i + 1], 40], [xs[i + 1], h], [xs[i], h]] as Pt[]) }]
 }
 
 // ---------------------------------------------------------------- the styles
 
 const LWH = { l: 'Inside length', w: 'Inside width', h: 'Inside height' }
-const CARD = ['kraft', 'white', 'e']
-const BOX = ['b', 'c', 'e']
+const CARD = ['kraft', 'white', 'e', 'we']
+const BOX = ['b', 'c', 'e', 'we']
 const def = (id: string, group: Group, name: string, note: string, start: [number, number, number], materials: string[],
   build: PackStyle['build'], fields: PackStyle['fields'] = LWH, problem?: PackStyle['problem']): PackStyle =>
   ({ id, group, name, note, start: { l: start[0], w: start[1], h: start[2] }, materials, build, fields, problem })
@@ -284,7 +305,7 @@ export const PACK_STYLES: PackStyle[] = [
     (s, t) => slotted(s, t, false, true, 0.5, s.h + t)),
   def('telescope', 'Shipping', 'Telescope box', 'Two trays, the lid as deep as the base. Good for flat, heavy goods.', [300, 220, 60], BOX,
     (s, t) => lidAndBase(s, t, s.h)),
-  def('mailer', 'Shipping', 'Mailer box', 'Rolled double side walls and a front tuck. Needs no tape or glue.', [250, 180, 70], ['e', 'b'], (s, t) => {
+  def('mailer', 'Shipping', 'Mailer box', 'Rolled double side walls and a front tuck. Needs no tape or glue.', [250, 180, 70], ['e', 'we', 'b'], (s, t) => {
     const r = 2 * t, l = s.l + 2 * r + t, w = s.w + t, h = s.h + t, a = w - 2 * t, d = h - t
     const inner: Pt[] = [[0, 0], [a, 0], [a, d], [a * 0.75, d], [a * 0.75, d + t], [a * 0.6, d + t], [a * 0.6, d], [a * 0.4, d], [a * 0.4, d + t], [a * 0.25, d + t], [a * 0.25, d], [0, d]]
     const slot = (x: number, y0: number, y1: number): Pt[] => [[x, y0], [x + t * 1.2, y0], [x + t * 1.2, y1], [x, y1]]
@@ -298,7 +319,7 @@ export const PACK_STYLES: PackStyle[] = [
       kid(edge(l, w, 'left'), 90, rolled(w, h, r, t, t, [], inner)), kid(edge(l, w, 'right'), 90, rolled(w, h, r, t, t, [], inner)),
     ] } }]
   }),
-  def('wrap', 'Shipping', 'Cross wrap folder', 'One piece folds around a book, a frame or a flat product.', [300, 220, 30], ['e', 'b'], (s, t) => {
+  def('wrap', 'Shipping', 'Cross wrap folder', 'One piece folds around a book, a frame or a flat product.', [300, 220, 30], ['e', 'we', 'b'], (s, t) => {
     const l = s.l + t, w = s.w + t, h = s.h + t
     const arm = (a: number, d: number, lid: boolean): Panel => ({ poly: rect(a, h), kids: [kid(edge(a, h, 'top'), 90, { poly: rect(a, d) }, lid)] })
     return [{ name: 'Folder', frame: LYING, root: { poly: rect(l, w), kids: [
@@ -329,7 +350,7 @@ export const PACK_STYLES: PackStyle[] = [
     const len = s.h + 2 * t, l = s.l + t, m = clamp(Math.min(l, len) * 0.18, 5, 25)
     return tuck(s, t, 2, 2, { holes: [[[m, m], [len - m, m], [len - m, l - m], [m, l - m]]] })
   }),
-  def('display', 'Cartons', 'Counter display', 'Low front, sloping sides and a header for your print.', [160, 120, 100], ['kraft', 'white', 'e'], (s, t) => {
+  def('display', 'Cartons', 'Counter display', 'Low front, sloping sides and a header for your print.', [160, 120, 100], ['kraft', 'white', 'e', 'we'], (s, t) => {
     const l = s.l + t, w = s.w + t, h = s.h + t, lo = h * 0.4, up = h + clamp(h * 0.6, 20, 120)
     const g = Math.min(glue(lo), w * 0.3), drop = (g * (h - lo)) / w + 1
     const front: Panel = { poly: rect(l, lo), kids: [kid(edge(l, lo, 'left'), 90, tab(lo, g)), kid(edge(l, lo, 'right'), 90, tab(lo, g))] }
@@ -427,6 +448,13 @@ function walk(p: Panel, f: Frame, turn: (k: Kid) => number, face: (f: Face) => v
   }
 }
 
+const drawn = (part: Part) => ([x, y]: V3 | Pt): Pt => (part.turn ? [y, x] : [x, -y])
+const lyingFaces = (part: Part): Face[] => { const out: Face[] = []; walk(part.root, LYING, () => 0, f => out.push(f), () => {}); return out }
+const inks = (part: Part): Ink[] => {
+  const put = drawn(part), { inkAt = 0 } = part
+  return lyingFaces(part).map(f => { const { o, x, y } = f.frame!, [a, b] = put(o); return { o: [a + inkAt, b], x: put(x), y: put(y) } })
+}
+
 /** Faces of the assembled package. fold runs from 0 (flat) to 1; open lifts lids and pulls drawers. */
 export function foldParts(parts: Part[], fold = 1, open = false): Face[] {
   const out: Face[] = []
@@ -435,12 +463,13 @@ export function foldParts(parts: Part[], fold = 1, open = false): Face[] {
     const shift: V3 = open && part.open ? part.open : [0, 0, 0]
     const faces: Face[] = part.mesh ? part.mesh(fold) : []
     if (!part.mesh) walk(part.root, part.frame, k => k.fold * fold * (open && k.lid ? 0.45 : 1), f => faces.push(f), () => {})
+    if (!part.mesh) inks(part).forEach((ink, i) => { faces[i].ink = ink })
     const xs = faces.flatMap(f => f.pts.map(p => p[0])), lo = Math.min(...xs), hi = Math.max(...xs)
     // Half-folded parts would pass through each other, so they stand side by side until folded.
     const spread = parts.length > 1 ? (aside - lo) * (1 - fold) : 0
     aside += hi - lo + 20
     const move = (p: V3): V3 => add(add(p, shift, fold), [spread, 0, 0])
-    out.push(...faces.map((f, panel) => ({ ...f, pts: f.pts.map(move), holes: f.holes.map(h => h.map(move)), frame: f.frame && { ...f.frame, o: move(f.frame.o) }, part: i, panel })))
+    out.push(...faces.map((f, panel) => ({ ...f, pts: f.pts.map(move), holes: f.holes.map(h => h.map(move)), frame: f.frame && { ...f.frame, o: move(f.frame.o) }, part: i, panel: f.panel ?? panel })))
   }
   return out
 }
@@ -493,6 +522,16 @@ export function flatten(part: Part): Flat {
   return { width, height, cut: cut.map(move), crease: crease.map(move), x0, y0, area: part.flat ? part.flat.area : panelArea(part.root) }
 }
 
+const flats = new WeakMap<Part, Flat>()
+/** `flatten`, worked out once per part. */
+export const flatOf = (part: Part): Flat => { let f = flats.get(part); if (!f) flats.set(part, f = flatten(part)); return f }
+/** Outlines and holes of all panels on the blank, to fill with colour (even-odd). */
+export function outlines(part: Part): Pt[][] {
+  const { x0 = 0, y0 = 0 } = flatOf(part), put = drawn(part)
+  const loops: Pt[][] = part.flat ? [part.flat.outline] : lyingFaces(part).flatMap(f => [f.pts, ...f.holes].map(l => l.map(put)))
+  return loops.map(l => l.map(([x, y]): Pt => [x - x0, y - y0]))
+}
+
 /** jsPDF cuts a page off at 14,400 pt without a word, so a larger blank must not be exported. */
 export const PDF_MAX = 5080
 export const PDF_MARGIN = 15, PDF_HEAD = 14
@@ -515,24 +554,49 @@ export function sheet(flats: Flat[], gap = 10): Flat {
 /** A panel that can carry print, on the outside of the blank: the flat drawing mirrored. */
 export type Zone = {
   part: number; panel: number; poly: Pt[]; holes: Pt[][]
+  /** The whole side with its holes, to fill with colour. */
+  region: Pt[][]
+  /** Where the side ends up: Front, Top, Back left. `name` adds the piece when there are several. */
+  side: string; name: string
   /** Turn, clockwise in radians, that makes print stand upright on the finished package. */
   angle: number
-  /** From the mirrored drawing to the panel's own coordinates. Missing when it has no 3D twin. */
-  toPanel?: (p: Pt) => Pt
   /** Higher is a better place for print: large, outside and in view. */
   score: number
+}
+
+/** From the mirrored drawing to a folded panel. Null for a panel that carries no print. */
+export function printOn({ ink, frame }: Pick<Face, 'ink' | 'frame'>, { width, x0 = 0, y0 = 0 }: Flat): ((p: Pt) => V3) | null {
+  if (!ink || !frame) return null
+  const { o, x, y } = ink, det = x[0] * y[1] - x[1] * y[0]
+  return ([X, Y]) => {
+    const u = width - X + x0 - o[0], v = Y + y0 - o[1], a = (u * y[1] - v * y[0]) / det, b = (v * x[0] - u * x[1]) / det
+    return [0, 1, 2].map(i => frame.o[i] + a * frame.x[i] + b * frame.y[i]) as V3
+  }
 }
 
 /** Names a panel whatever its place in the list, which changes with the size. */
 export const zoneKey = (z: Zone) => `${z.part}:${z.panel}`
 
+/** Names a side by the way its outside looks on the closed package. */
+function sideName({ x, y }: Frame): string {
+  const [a, b, c] = cross(x, y).map(v => -v)
+  if (Math.abs(c) > 0.8) return c > 0 ? 'Top' : 'Bottom'
+  const n = Math.hypot(a, b) || 1, words = [b < -0.2 * n ? 'Front' : b > 0.2 * n ? 'Back' : '', a < -0.2 * n ? 'left' : a > 0.2 * n ? 'right' : ''].filter(Boolean).join(' ')
+  return words[0].toUpperCase() + words.slice(1)
+}
+
 export function zones(parts: Part[], flats: Flat[]): Zone[] {
-  const out: Zone[] = []
+  const out: Omit<Zone, 'name'>[] = []
   parts.forEach((part, i) => {
     const { width, x0 = 0, y0 = 0 } = flats[i]
     const mirror = ([x, y]: Pt): Pt => [width - (x - x0), y - y0]
     if (part.flat) {
-      part.areas?.forEach((a, panel) => out.push({ part: i, panel, poly: a.map(mirror), holes: [], angle: 0, score: polyArea(a) * (panel ? 0.9 : 1) }))
+      const stood: Face[] = []
+      walk(part.root, part.frame, k => k.fold, f => stood.push(f), () => {})
+      part.areas?.forEach((a, panel) => out.push({ part: i, panel, region: [part.regions![panel].map(mirror)],
+        side: part.mesh ? ['Top', 'Bottom'][panel] : sideName(stood[panel].frame!), poly: a.map(mirror), holes: [],
+        // The top of a pillow box starts at the front, so its print is turned to read from there.
+        angle: part.mesh && !panel ? Math.PI : 0, score: polyArea(a) * (panel ? 0.9 : 1) }))
       return
     }
     const put = ([x, y]: V3 | Pt): Pt => (part.turn ? [y, x] : [x, -y])
@@ -548,20 +612,20 @@ export function zones(parts: Part[], flats: Flat[]): Zone[] {
       const o = put(a.o), tip = put([a.o[0] + ux * a.x[0] + uy * a.y[0], a.o[1] + ux * a.x[1] + uy * a.y[1]])
       // The inside of a panel faces its z axis, so print looks up when z points down.
       const top = cross(b.x, b.y)[2] < -0.5
+      const holes = f.holes.map(h => h.map(p => mirror(put(p))))
       out.push({
-        part: i, panel, poly, holes: f.holes.map(h => h.map(p => mirror(put(p)))),
+        part: i, panel, poly, holes, region: [poly, ...holes], side: sideName(b),
         angle: Math.atan2(-(tip[0] - o[0]), -(tip[1] - o[1])),
         score: polyArea(poly) * (upright ? 1 : top ? 0.95 : 0.2),
-        toPanel: ([x, y]) => {
-          const fx = width - x + x0, fy = y + y0
-          const [X, Y] = part.turn ? [fy, fx] : [fx, -fy]
-          const dx = X - a.o[0], dy = Y - a.o[1]
-          return [dx * a.x[0] + dy * a.x[1], dx * a.y[0] + dy * a.y[1]]
-        },
       })
     })
   })
-  const wide = (z: Zone) => { const xs = z.poly.map(p => p[0]), ys = z.poly.map(p => p[1]); return Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) }
+  const wide = (z: Omit<Zone, 'name'>) => { const xs = z.poly.map(p => p[0]), ys = z.poly.map(p => p[1]); return Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) }
   const most = Math.max(...out.map(z => polyArea(z.poly)))
-  return out.filter(z => wide(z) >= 12 && polyArea(z.poly) >= most * 0.08)
+  const seen = new Map<string, number>()
+  return out.filter(z => wide(z) >= 12 && polyArea(z.poly) >= most * 0.08).map(z => {
+    const full = parts.length > 1 ? `${parts[z.part].name}: ${z.side}` : z.side, n = (seen.get(full) ?? 0) + 1
+    seen.set(full, n)
+    return { ...z, side: n > 1 ? `${z.side} ${n}` : z.side, name: n > 1 ? `${full} ${n}` : full }
+  })
 }

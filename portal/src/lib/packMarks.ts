@@ -3,13 +3,17 @@
 // Our own simplified drawings: final print uses the official artwork. Marks that belong to
 // someone (FSC, Green Dot and others) are only reserved as a frame, never drawn.
 // Sources: docs/packaging-planner-plan.md.
+import type { Font } from './packArt'
 import type { Pt, Zone } from './packStyles'
 
 export const MARKS_CHECKED = '2026-12-24'
 export type Shape =
-  | { k: 'fill'; pts: Pt[] }
+  | { k: 'fill'; pts: Pt[]; colour?: string }
   | { k: 'line'; pts: Pt[]; w: number; closed?: boolean }
-  | { k: 'text'; text: string; x: number; y: number; size: number }
+  /** Centred on x. Marks are bold and plain; the seller's own text sets the rest. */
+  | { k: 'text'; text: string; x: number; y: number; size: number; font?: Font; bold?: boolean; italic?: boolean; colour?: string }
+  /** From 0, 0. `src` is a data URL. */
+  | { k: 'image'; src: string; el?: HTMLImageElement; w: number; h: number }
 export type MarkGroup = 'Handling' | 'Recycling' | 'Regulatory' | 'Seller data' | 'Licensed logos'
 /** info: general handling or product data. applies: only when the statement is true. licence: ask the owner first. */
 export type Rule = 'info' | 'applies' | 'licence'
@@ -100,7 +104,7 @@ export const MARKS: Mark[] = [
 
   { id: 'origin', group: 'Seller data', name: 'Country of origin', note: 'US Customs asks for it in English on imported goods (19 U.S.C. 1304).', rule: 'applies', w: 260, mm: 8, text: ['Country', 'China'],
     art: v => [T('MADE IN', 130, 42, 40, 250), T(v.toUpperCase(), 130, 92, 44, 250)] },
-  { id: 'barcode', group: 'Seller data', name: 'Barcode area', note: 'Room for an EAN-13 or UPC-A at full size, 37.3 × 25.9 mm with quiet zones. Put a real barcode here.', rule: 'info', w: 144, mm: 25.93, min: 20.7,
+  { id: 'barcode', group: 'Seller data', name: 'Barcode area', note: 'Room for an EAN-13 or UPC-A at full size, 37.3 × 25.9 mm with quiet zones. For a real one, use Add barcode under Text, logo and pictures.', rule: 'info', w: 144, mm: 25.93, min: 20.7,
     art: () => [C(2, ...box(1, 1, 143, 99)), T('Barcode', 72, 50, 20, 120), T('EAN-13 or UPC-A', 72, 72, 13, 120)] },
   { id: 'lot', group: 'Seller data', name: 'Batch and date area', note: 'Empty field for a printer or a stamp.', rule: 'info', w: 240, mm: 14, text: ['Heading', 'LOT / EXP'],
     art: v => [C(2.5, ...box(2, 2, 238, 98)), T(v, 120, 28, 20, 220)] },
@@ -125,7 +129,9 @@ export const MM_MAX = 300
 export const minMm = (m: Mark) => m.min ?? MM_MIN
 export const sizeOk = (c: Chosen): c is Chosen & { mm: number } => c.mm !== null && c.mm >= minMm(MARKS.find(m => m.id === c.id)!) && c.mm <= MM_MAX
 export type Placed = {
-  key: number; shapes: Shape[]; mm: number
+  key: number; shapes: Shape[]; mm: number; part: number
+  /** `zoneKey` of its side, and the width and height of the drawing. */
+  side: string; w: number; h: number
   /** Maps the drawing to millimetres on the mirrored blank. */
   at: (p: Pt) => Pt
   zone: number; angle: number; fits: boolean
@@ -144,6 +150,14 @@ const crosses = ([ax, ay]: Pt, [bx, by]: Pt, x0: number, y0: number, x1: number,
     from = Math.max(from, Math.min((lo - a) / d, (hi - a) / d)); to = Math.min(to, Math.max((lo - a) / d, (hi - a) / d))
   }
   return from < to
+}
+/** Is this box, upright on the panel, clear of its edges and holes? */
+export function clearOn(z: Zone, left: number, top: number, w: number, h: number): boolean {
+  const cos = Math.cos(z.angle), sin = Math.sin(z.angle), x = left + w / 2, y = top + h / 2
+  const centre: Pt = [x * cos - y * sin, x * sin + y * cos]
+  // Inside when the centre is, and no edge of the panel or of a hole runs through the box.
+  const clear = (loop: Pt[]) => { const q = loop.map(([a, b]): Pt => [a * cos + b * sin, -a * sin + b * cos]); return !q.some((a, i) => crosses(a, q[(i + 1) % q.length], left, top, left + w, top + h)) }
+  return inPoly(centre, z.poly) && !z.holes.some(l => inPoly(centre, l)) && [z.poly, ...z.holes].every(clear)
 }
 /** The first of equal panels wins: it is the front one. */
 export const bestZone = (z: Zone[]) => z.reduce((b, v, i) => (v.score > z[b].score * 1.02 ? i : b), 0)
@@ -172,13 +186,10 @@ export function placeMarks(chosen: Chosen[], zones: Zone[], where: 'top' | 'midd
       let x = (x0 + x1 - r.w) / 2
       for (const { o, w } of r.items) {
         const left = x, top = y + (r.h - o.c.mm) / 2, k = o.c.mm / 100
-        // Inside when the centre is, and no edge of the panel or of a hole runs through the mark.
-        const centre = turn([left + w / 2, top + o.c.mm / 2])
-        const clear = (loop: Pt[]) => { const q = loop.map(back); return !q.some((a, i) => crosses(a, q[(i + 1) % q.length], left, top, left + w, top + o.c.mm)) }
         out.push({
-          key: o.c.key, mm: o.c.mm, zone: zi, angle: z.angle, shapes: o.m.art(o.c.value),
+          key: o.c.key, mm: o.c.mm, zone: zi, part: z.part, side: `${z.part}:${z.panel}`, w: o.m.w, h: 100, angle: z.angle, shapes: o.m.art(o.c.value),
           at: ([a, b]) => turn([left + a * k, top + b * k]),
-          fits: inPoly(centre, z.poly) && !z.holes.some(h => inPoly(centre, h)) && [z.poly, ...z.holes].every(clear),
+          fits: clearOn(z, left, top, w, o.c.mm),
         })
         x += w + gap
       }

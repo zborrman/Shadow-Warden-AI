@@ -169,6 +169,12 @@ always the seller's own; never add a default rate, there is no public source for
 Extended again the same day with a package designer (30 parametric styles, `lib/packStyles.ts`) and a
 catalogue of package marks (`lib/packMarks.ts`), still browser only and on the same screen. Never draw a
 licensed logo (FSC, Green Dot, How2Recycle, Triman, UKCA), and never say that a seller may use a mark.
+Extended on 2026-12-25 with nested sets (`lib/packSets.ts`: packages inside packages, each sized from its
+contents) and print colours and patterns (`lib/packLook.ts`), same screen, same limits. Screen colours are
+never presented as print colours. The seller's own text, logo and pictures (`lib/packArt.ts`) are re-encoded in
+the browser and kept only in the open tab: never uploaded, never stored. Each side can have its own look, and
+`lib/packBarcode.ts` draws real EAN-13, UPC-A and Code 128. Never say that a number belongs to the seller or that
+a barcode will scan.
 
 **Executive Agent exemption (owner, 2026-12-15).** A seller-facing operations assistant, in four
 stages only: (1) a deterministic daily pulse, read-only, no model (`warden/m2m_store/executive_pulse.py`,
