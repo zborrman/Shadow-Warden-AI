@@ -479,6 +479,24 @@ test('a removed packing row hands its package to the next row that shares it', (
   assert.deepEqual(C.dropPacks([a, b, other], k => k.id === b.id), [a, other])
 })
 
+test('joined marks are saved and loaded again, up to the limit', async () => {
+  const d = deal(), rows = Array.from({ length: 15 }, (_, i) => ({ ...d.packs[i ? 1 : 0], id: `r${i}`, marks: String.fromCharCode(97 + i).repeat(200) }))
+  const book = C.blankBook(), id = book.shipments[0].id, s = server(book), c = await opened(s), packs = () => C.shipmentOf(c.get().book).deal.packs
+  c.edit(b => C.editShipment(b, id, x => ({ ...x, ...d, packs: rows })))
+  // Removes the first row as the screen does, until the next marks no longer fit.
+  for (let next = C.dropPacks(packs(), k => k.id === packs()[0].id); next; next = C.dropPacks(packs(), k => k.id === packs()[0].id)) {
+    c.edit(b => C.editShipment(b, id, x => ({ ...x, packs: next })))
+    await c.flush()
+    assert.equal(c.get().status, 'saved')
+  }
+  const kept = packs()
+  assert.ok(kept.length > 1 && kept[0].marks.length > 1500 && kept[0].marks.length <= C.LIMITS.text)
+  const again = await opened(s)
+  assert.equal(again.get().status, 'saved')
+  const say = list => list.map(({ id, line, ...rest }) => rest)   // rows get new ids when a book is read
+  assert.deepEqual(say(C.shipmentOf(again.get().book).deal.packs), say(kept))
+})
+
 test('products from the store replace only rows nobody has typed in', () => {
   const add = d => C.addGoods(d, [{ ...C.blankLine(), name: 'New' }])
   const fresh = add(C.blankDeal())
@@ -794,6 +812,7 @@ test('numbers are found in small letters and side by side, and only like is comp
   // The national number inside the IBAN is the same account; another one proves nothing; two IBANs do.
   assert.deepEqual(see('Account: 532013000'), [])
   assert.deepEqual(see('Account no. 0532013000'), [])
+  assert.deepEqual(ids(see('Account: 37040044')), ['text-account-form-37040044'])   // the bank code from the same IBAN
   const other = see('Account: 987654321')
   assert.deepEqual([other[0].id, other[0].fact, R.weight(other)], ['text-account-form-987654321', undefined, 'some'])
   assert.equal(R.weight(see('GB29 NWBK 6016 1331 9268 19')), 'strong')

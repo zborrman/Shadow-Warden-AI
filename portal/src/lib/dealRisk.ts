@@ -147,13 +147,14 @@ const accounts = (text: string): Account[] => {
   return [...out.values()]
 }
 
-/** An IBAN holds the national account number, so one against the other proves nothing unless it is in there. */
+/** An IBAN holds the national account number, so one against the other proves nothing unless the IBAN ends in it.
+ *  Digits from its middle may be the bank code, and in some countries check digits come last: then it is unclear. */
 function sameAccount(a: string, b: string): 'same' | 'other' | 'unclear' {
   const iban = (s: string) => /^[A-Z]{2}\d{2}[A-Z0-9]{10,}$/.test(s), short = (s: string) => s.replace(/^0+/, '')
   if (a === b) return 'same'
   if (iban(a) === iban(b)) return !iban(a) && short(a) === short(b) ? 'same' : 'other'
   const [long, own] = iban(a) ? [a, short(b)] : [b, short(a)]
-  return own.length > 4 && (long.endsWith(own) || (own.length > 7 && long.slice(4).includes(own))) ? 'same' : 'unclear'
+  return own.length > 5 && long.endsWith(own) ? 'same' : 'unclear'
 }
 
 // ── The check ────────────────────────────────────────────────────────────────
