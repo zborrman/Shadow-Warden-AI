@@ -27,12 +27,21 @@ quantities and sums cannot differ between them.
 
 ## Data
 
-Nothing about the shipments is sent. The projects sit in the tab's session storage under the account's tenant
-id, `logout()` removes them, and the seller can save them to a file.
-Closing the tab clears them too. Opening a file adds to what is on the screen and replaces nothing;
-projects with the same name become one. The screen warns when browser storage is full or blocked. The store is read through existing
-GET routes. Prices are never converted: a product without a price in the deal's currency comes
-without one.
+**On the server, encrypted** (owner decision, 2026-12-26). All projects and shipments of an account are one
+record in `m2m_cargo_documents`: AES-256-GCM, key derived from `VAULT_MASTER_KEY`, bound to the tenant.
+Without the key the routes answer 503 and nothing is stored. They hold partners' details and bank accounts,
+so only an owner or admin can open them, the content is never logged, and no model reads it. They are kept
+until the seller deletes them or closes the account, and are part of the account export.
+
+**Saving.** The screen saves by itself about a second after an edit. A save names the revision it started
+from; when another tab or colleague saved in between, it is refused and the edits stay on the screen until
+the seller loads the saved version. The whole record is saved at once, so two people working at the same
+time will meet this. Nothing is sent before a load has succeeded, so a failed load cannot erase the saved
+copy. The record is limited to 4 MB.
+
+**Files.** Everything can also be saved to a file. Opening one adds to what is there and replaces nothing;
+projects with the same name become one. Browser storage is not used. The store is read through existing
+GET routes. Prices are never converted: a product without a price in the deal's currency comes without one.
 
 ## Known limits
 

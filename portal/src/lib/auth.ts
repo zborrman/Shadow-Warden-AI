@@ -1,9 +1,5 @@
 import { queryClient } from '@/lib/queryClient'
-import { removeStored } from '@/lib/sessionDraft'
 import { api, setAccessToken } from './api'
-
-/** Session storage key of the Cargo Documents draft. */
-export const CARGO_DRAFT = 'cargo-documents'
 
 export interface LoginResult {
   access_token: string
@@ -57,15 +53,18 @@ export async function register(email: string, password: string, display_name?: s
   return data
 }
 
+const leaving = new Set<() => Promise<void>>()
+/** Work to finish while the session still holds, such as a last save. It must end by itself. */
+export const onSignOut = (f: () => Promise<void>) => { leaving.add(f) }
+
 export async function logout() {
+  await Promise.allSettled([...leaving].map(f => f()))
   await api.post('/auth/logout').catch(() => {})
   setAccessToken(null)
   // Sign-out navigates inside the app, so the query cache would outlive the
   // session: the next account to sign in on this tab would first be shown the
   // previous seller's profile, stores and customers. Drop it with the token.
   queryClient.clear()
-  // The trade document draft holds the other company's details and a bank account.
-  removeStored(CARGO_DRAFT)
 }
 
 export async function refreshSession(): Promise<boolean> {

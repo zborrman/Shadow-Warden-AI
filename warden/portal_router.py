@@ -57,6 +57,7 @@ from warden.limiter import limiter as _limiter
 from warden.m2m_store import (
     ai_feeds,
     assist,
+    cargo_documents,
     catalog_io,
     categories,
     executive_explain,
@@ -2080,3 +2081,46 @@ async def executive_explain_pulse(
     except StoreInvalidError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"explanation": text, "basis": "estimate from your own store data"}
+
+
+# ── Cargo Documents: the seller's saved projects and shipments ────────────────
+
+async def _cargo(fn, me: _PortalUser, scope: str, per_minute: int, *args):
+    if me.role not in ("owner", "admin"):  # partners' details and bank accounts
+        raise HTTPException(status_code=403, detail="Cargo Documents needs an owner or admin.")
+    try:
+        await asyncio.to_thread(store_quota.enforce, f"cargo-{scope}", me.tenant_id, "-", ((60, per_minute),))
+        return await asyncio.to_thread(fn, me.tenant_id, *args)
+    except store_quota.StoreQuotaError as exc:
+        raise HTTPException(status_code=429, detail="Too many requests. Try again shortly.",
+                            headers={"Retry-After": str(exc.retry_after)}) from exc
+    except cargo_documents.CargoConflictError as exc:
+        raise HTTPException(status_code=409, detail={"error": "changed_elsewhere"}) from exc
+    except (cargo_documents.CargoSealError, InsecureKeyError) as exc:
+        log.error("portal: cargo documents unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Saved shipments are not available right now.") from exc
+
+
+@router.get("/cargo-documents")
+async def cargo_documents_load(response: Response, me: _PortalUser = Depends(require_portal_user)):
+    response.headers["Cache-Control"] = "no-store"
+    return await _cargo(cargo_documents.load, me, "read", 60)
+
+
+@router.put("/cargo-documents")
+async def cargo_documents_save(request: Request, me: _PortalUser = Depends(require_portal_user)):
+    """The whole book, on top of the revision it was loaded at."""
+    raw = bytearray()
+    async for chunk in request.stream():  # bounded as it arrives, not after
+        raw += chunk
+        if len(raw) > cargo_documents.MAX_BYTES:
+            raise HTTPException(status_code=413, detail="Too much to save.")
+    try:
+        owner, revision, book = await asyncio.to_thread(cargo_documents.parse, bytes(raw))
+    except cargo_documents.CargoInvalidError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # The portal replays a request after a silent refresh. If another account signed in meanwhile,
+    # this book belongs to the first one and must not land in the second.
+    if owner != me.tenant_id:
+        raise HTTPException(status_code=409, detail={"error": "other_account"})
+    return await _cargo(cargo_documents.save, me, "write", 60, revision, book)

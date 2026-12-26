@@ -257,3 +257,134 @@ test('table columns always add up to the page, and numbers keep one line', () =>
     assert.ok(w.every(x => x > 0), id)
   }
 })
+
+// ── Saving to the server (cargoSync.ts) ──────────────────────────────────────
+const { CargoSync } = await load(compile('../src/lib/cargoSync.ts'))
+const wait = ms => new Promise(r => setTimeout(r, ms))
+const refuse = (status, error) => Object.assign(new Error('refused'), { response: { status, data: { detail: { error } } } })
+
+/** A server that keeps one book the way warden/m2m_store/cargo_documents.py does. */
+function server(book = null) {
+  const s = { owner: 'a', revision: book ? 1 : 0, book, loads: 0, saves: 0, fail: null }
+  s.wire = {
+    blank: C.blankBook, read: C.readBook,
+    load: async () => { s.loads++; if (s.fail) throw s.fail; return { owner: s.owner, revision: s.revision, book: structuredClone(s.book) } },
+    save: async body => {
+      s.saves++
+      if (s.fail) throw s.fail
+      if (body.owner !== s.owner) throw refuse(409, 'other_account')
+      if (body.revision !== s.revision) throw refuse(409, 'changed_elsewhere')
+      s.book = structuredClone(body.book)
+      s.revision++
+      if (s.lose) { s.lose = false; throw new Error('the answer was lost') }
+      return { revision: s.revision }
+    },
+  }
+  return s
+}
+const opened = async (s, pause = 10, retry = 20) => { const c = new CargoSync(s.wire, pause, retry); await c.open(); return c }
+const named = name => b => C.addProject(b, name)
+const names = b => b.projects.map(p => p.name)
+
+test('nothing is sent before a load has succeeded', async () => {
+  const s = server(named('Kept')(C.blankBook()))
+  s.fail = refuse(503)
+  const c = await opened(s)
+  assert.deepEqual(c.get(), { book: null, status: 'failed', dirty: false })
+  c.edit(named('Lost'))
+  await c.flush()
+  s.fail = null
+  assert.equal(s.saves, 0)
+  await c.load()
+  assert.deepEqual(names(c.get().book), ['Kept'])
+  s.book = { projects: [], shipments: [{ deal: 'odd' }] }
+  await c.load()
+  assert.equal(c.get().status, 'unreadable')
+  await c.flush()
+  assert.equal(s.saves, 0)
+  s.fail = refuse(403)
+  await c.load()
+  assert.equal(c.get().status, 'forbidden')
+})
+
+test('edits are saved together, and only opening a shipment is not an edit', async () => {
+  const s = server(), c = await opened(s)
+  c.edit(b => ({ ...b, current: 'x' }))
+  await wait(30)
+  assert.equal(s.saves, 0)
+  c.edit(named('One')); c.edit(named('Two'))
+  assert.equal(c.get().dirty, true)
+  await wait(40)
+  assert.deepEqual([s.saves, c.get().status, c.get().dirty], [1, 'saved', false])
+  assert.deepEqual(names(s.book), ['One', 'Two'])
+})
+
+test('an edit made during a save is saved after it', async () => {
+  const s = server(), c = await opened(s)
+  c.edit(named('One'))
+  const first = c.flush()
+  c.edit(named('Two'))
+  await first
+  assert.equal(c.get().dirty, true)
+  await wait(40)
+  assert.deepEqual([names(s.book), s.saves, c.get().status], [['One', 'Two'], 2, 'saved'])
+})
+
+test('a copy changed elsewhere is not overwritten and the edits stay on the screen', async () => {
+  const s = server(), one = await opened(s), two = await opened(s)
+  one.edit(named('First tab')); await one.flush()
+  two.edit(named('Second tab')); await two.flush()
+  assert.equal(two.get().status, 'conflict')
+  two.edit(named('More')); await wait(40)
+  assert.deepEqual([s.saves, names(s.book), names(two.get().book)], [2, ['First tab'], ['Second tab', 'More']])
+  await two.load()
+  assert.deepEqual([two.get().status, two.get().dirty, names(two.get().book)], ['saved', false, ['First tab']])
+})
+
+test('a lost answer is not mistaken for a colleague', async () => {
+  const s = server(), c = await opened(s)
+  s.lose = true
+  c.edit(named('One')); await c.flush()
+  assert.equal(c.get().status, 'offline')
+  c.edit(named('Two'))
+  await wait(80)
+  assert.deepEqual([c.get().status, names(s.book)], ['saved', ['One', 'Two']])
+})
+
+test('an unreachable server is tried again; a refusal is not', async () => {
+  const s = server(), c = await opened(s)
+  s.fail = new Error('offline')
+  c.edit(named('One')); await c.flush()
+  assert.deepEqual([c.get().status, c.get().dirty], ['offline', true])
+  s.fail = null
+  await wait(60)
+  assert.equal(c.get().status, 'saved')
+  s.fail = refuse(413)
+  c.edit(named('Two')); await c.flush()
+  const saves = s.saves
+  await wait(60)
+  assert.deepEqual([c.get().status, s.saves], ['refused', saves])
+})
+
+test('signing out saves once more and leaves nothing for the next account', async () => {
+  const s = server(), c = await opened(s, 10_000)
+  c.edit(named('One'))
+  await c.leave()
+  assert.deepEqual([names(s.book), c.get().book, c.get().dirty], [['One'], null, false])
+  // Another account signed in on another tab: the first one's book goes, and is not saved there.
+  await c.open()
+  c.edit(named('Two'))
+  Object.assign(s, { owner: 'b', revision: 0, book: null })
+  await c.flush()
+  assert.deepEqual([names(c.get().book), s.book], [[], null])
+})
+
+test('signing out ends and drops the book even when the server never answers', async () => {
+  const s = server(), c = new CargoSync({ ...s.wire, save: () => new Promise(() => {}) }, 10, 20, 30)
+  await c.open()
+  c.edit(named('One'))
+  await c.leave()
+  assert.deepEqual([c.get().book, c.get().dirty], [null, false])
+  await c.open()
+  assert.deepEqual([names(c.get().book), c.get().status], [[], 'saved'])
+})

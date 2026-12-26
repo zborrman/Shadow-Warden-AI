@@ -1,14 +1,18 @@
-"""Cargo Documents keeps the shipment in the browser and never imitates a paper others issue.
+"""Cargo Documents sends the shipment only to the seller's account and never imitates a paper others issue.
 
 The arithmetic and the documents are tested by portal/e2e/cargo-docs.test.mjs in the portal-build job.
 """
 import re
 from pathlib import Path
 
+from warden.m2m_store.cargo_documents import MAX_PROJECTS, MAX_SHIPMENTS
+
 ROOT = Path(__file__).resolve().parents[2]
 PORTAL = ROOT / "portal/src"
 SCREEN = PORTAL / "app/cargo-documents"
 LIB = (PORTAL / "lib/cargoDocs.ts").read_text(encoding="utf-8")
+SYNC = (PORTAL / "lib/cargoSync.ts").read_text(encoding="utf-8")
+STORE = (PORTAL / "lib/cargoStore.ts").read_text(encoding="utf-8")
 PDF = (PORTAL / "lib/cargoDocsPdf.ts").read_text(encoding="utf-8")
 FILES = {p.name: p.read_text(encoding="utf-8") for p in sorted(SCREEN.rglob("*.ts*"))}
 UI = "\n".join(FILES.values())
@@ -30,22 +34,28 @@ def test_the_menu_label_sits_in_the_same_place_in_every_language():
         assert col[at] == label
 
 
-def test_the_shipment_never_leaves_the_browser():
-    sends = re.compile(r"\bfetch\(|axios|XMLHttpRequest|sendBeacon|localStorage|\.(?:post|put|patch|delete)\(")
-    for name, src in {**FILES, "lib": LIB, "pdf": PDF}.items():
+def test_the_shipment_goes_to_the_sellers_own_account_and_nowhere_else():
+    sends = re.compile(r"\bfetch\(|axios|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|\bapi\b|\.(?:post|put|patch|delete)\(")
+    for name, src in {**FILES, "lib": LIB, "pdf": PDF, "sync": SYNC.replace("this.listeners.delete(", "")}.items():
         assert not sends.search(src), name
         if name != "store.tsx":
             assert "storeApi" not in src, name
-    # The page asks only who is signed in; the store file only reads.
-    assert re.findall(r"\bapi\.\w+\([^)]*\)", UI) == ["api.get('/me')"]
+    # One file sends, to one address; the store file only reads.
+    assert re.findall(r"\bapi\.\w+\('[^']*'", STORE) == ["api.get('/cargo-documents'", "api.put('/cargo-documents'"]
+    assert sorted(sends.findall(STORE.replace("'./api'", ""))) == [".put(", "api", "api", "api"]  # the import and two calls
     assert set(re.findall(r"storeApi\.(\w+)", FILES["store.tsx"])) == {"listStores", "products", "storeSettings"}
     assert not re.search(r"^import ", LIB, re.M)
 
 
-def test_the_draft_is_removed_at_sign_out_and_tied_to_the_account():
-    auth = (PORTAL / "lib/auth.ts").read_text(encoding="utf-8")
-    assert "removeStored(CARGO_DRAFT)" in auth.split("export async function logout")[1].split("\n}\n")[0]
-    assert "raw?.owner === owner" in FILES["page.tsx"]
+def test_signing_out_saves_and_then_drops_the_book_while_the_session_still_holds():
+    out = (PORTAL / "lib/auth.ts").read_text(encoding="utf-8").split("export async function logout")[1].split("\n}\n")[0]
+    assert out.index("leaving") < out.index("/auth/logout")
+    assert "onSignOut(cargo.leave)" in STORE
+
+
+def test_the_screen_and_the_server_have_the_same_limits():
+    book = re.search(r"BOOK = \{ projects: (\d+), shipments: (\d+)", LIB)
+    assert (int(book[1]), int(book[2])) == (MAX_PROJECTS, MAX_SHIPMENTS)
 
 
 def test_no_promise_is_made():

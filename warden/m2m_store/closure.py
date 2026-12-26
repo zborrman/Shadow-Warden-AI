@@ -12,7 +12,8 @@ What ``purge_tenant`` removes, for one tenant:
 * order requests where the tenant is the seller, with the buyers' sealed
   contact details, the customer cards built from them, their links and the
   journal;
-* the tenant's own agent offers and orders, and its plan.
+* the tenant's own agent offers and orders, and its plan;
+* its Cargo Documents projects and shipments.
 
 What stays: each store row, with name and description blanked and marked
 deleted, so its slug stays reserved (no one may later trade under an address
@@ -31,6 +32,7 @@ from . import (
     ai_feed_diagnostics,
     ai_feeds,
     attribution,
+    cargo_documents,
     categories,
     fulfillment_3pl,
     help_assistant,
@@ -106,7 +108,8 @@ def export_tenant(tenant_id: str) -> dict[str, Any]:
         | doc_reg.export_store(sid, tenant_id)
         | help_assistant.export_store(sid, tenant_id))
     return {"tenant_id": tenant_id, "exported_at": _now(), "stores": stores,
-            **scoped.export_tenant(tenant_id), **slack_connect.export_tenant(tenant_id)}
+            **scoped.export_tenant(tenant_id), **slack_connect.export_tenant(tenant_id),
+            **cargo_documents.export_tenant(tenant_id)}
 
 
 def purge_tenant(tenant_id: str) -> dict[str, int]:
@@ -144,7 +147,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
                      | doc_reg.PURGE_SQL | scoped.PURGE_SQL
                      | slack_connect.PURGE_SQL | native_checkout.PURGE_SQL | variants.PURGE_SQL
                      | fulfillment_3pl.PURGE_SQL | shop_productivity.PURGE_SQL
-                     | help_assistant.PURGE_SQL).items():
+                     | help_assistant.PURGE_SQL | cargo_documents.PURGE_SQL).items():
             removed[kind] = con.execute(sql, (tenant_id,)).rowcount
 
         removed["stores"] = con.execute(
