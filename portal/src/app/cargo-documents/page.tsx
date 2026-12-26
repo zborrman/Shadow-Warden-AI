@@ -1,5 +1,6 @@
 'use client'
-// Cargo Documents: one form for a shipment, every trade document from it. The shipment stays in
+// Cargo Documents: one form for a shipment, every trade document from it, shipments grouped by
+// project. Everything stays in
 // this browser tab (session storage, cleared at sign-out) or in a file the seller saves. Only
 // _components/store.tsx reads the seller's store. Facts and sources: docs/cargo-documents-plan.md.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -10,17 +11,20 @@ import { Panel } from '@/components/ui/settings'
 import { api } from '@/lib/api'
 import { CARGO_DRAFT } from '@/lib/auth'
 import { readStored, writeStored } from '@/lib/sessionDraft'
-import { CHECKED, blankDeal, count, cubic, kilos, money, packing, problems, readDeal, totals, type Deal } from '@/lib/cargoDocs'
+import { BOOK, CHECKED, addShipment, blankBook, count, cubic, editShipment, joinBooks, kilos, money, moveShipment, packing, problems, readBook, shipmentName, shipmentOf, totals, type Book, type Deal } from '@/lib/cargoDocs'
 import { Details } from './_components/details'
 import { Documents } from './_components/documents'
 import { Compare } from './_components/compare'
+import { Pick } from './_components/fields'
+import { Projects } from './_components/projects'
 import { FromStore } from './_components/store'
 
-const VIEWS = [['details', 'Shipment details'], ['documents', 'Documents'], ['check', 'Check a received draft']] as const
-const MAX_FILE = 1_000_000
+const VIEWS = [['projects', 'Projects'], ['details', 'Shipment details'], ['documents', 'Documents'], ['check', 'Check a received draft']] as const
+const MAX_FILE = 20_000_000
 
 export default function CargoDocumentsPage() {
-  const [deal, setDeal] = useState<Deal | null>(null)
+  const [book, setBook] = useState<Book | null>(null)
+  const [stored, setStored] = useState(true)
   const [view, setView] = useState<(typeof VIEWS)[number][0]>('details')
   const [said, setSaid] = useState('')
   const file = useRef<HTMLInputElement>(null)
@@ -30,39 +34,45 @@ export default function CargoDocumentsPage() {
 
   useEffect(() => {
     if (!owner) return
-    let kept: Deal | null = null
+    let kept: Book | null = null
     try {
       const raw = JSON.parse(readStored(CARGO_DRAFT) ?? 'null')
-      if (raw?.owner === owner) kept = readDeal(raw.deal)
-    } catch { /* a broken entry starts a fresh shipment */ }
-    setDeal(kept ?? blankDeal())
+      if (raw?.owner === owner) kept = readBook(raw.book)
+    } catch { /* a broken entry starts afresh */ }
+    setBook(kept ?? blankBook())
   }, [owner])
   useEffect(() => {
-    if (!deal || !owner) return
-    const timer = setTimeout(() => writeStored(CARGO_DRAFT, { owner, deal }), 300)
+    if (!book || !owner) return
+    const timer = setTimeout(() => setStored(writeStored(CARGO_DRAFT, { owner, book })), 300)
     return () => clearTimeout(timer)
-  }, [deal, owner])
+  }, [book, owner])
 
-  const change = useCallback((f: (d: Deal) => Deal) => setDeal(d => (d ? f(d) : d)), [])
+  const shipment = book && shipmentOf(book), deal = shipment && shipment.deal, id = shipment?.id ?? ''
+  const changeBook = useCallback((f: (b: Book) => Book) => setBook(b => (b ? f(b) : b)), [])
+  // Tied to one shipment: products still loading for it cannot land in the next one opened.
+  const change = useCallback((f: (d: Deal) => Deal) => changeBook(b => editShipment(b, id, f)), [changeBook, id])
+  const open = useCallback((to: string) => { if (to) changeBook(b => ({ ...b, current: to })); setView('details'); setSaid('') }, [changeBook])
   const list = useMemo(() => (deal ? problems(deal) : []), [deal])
 
   async function openFile(f: File | undefined) {
-    if (!f) return
-    let next: Deal | null = null
-    try { if (f.size <= MAX_FILE) next = readDeal(JSON.parse(await f.text())) } catch { /* said below */ }
-    if (!next) { setSaid('This is not a shipment file from this screen. Nothing was changed.'); return }
-    if (!window.confirm('Replace the shipment on the screen with the one from the file?')) return
-    setDeal(next)
-    setSaid(`Opened ${f.name}.`)
+    if (!f || !book) return
+    let next: Book | null = null
+    try { if (f.size <= MAX_FILE) next = readBook(JSON.parse(await f.text())) } catch { /* said below */ }
+    if (!next) { setSaid('This is not a file saved from this screen. Nothing was changed.'); return }
+    const both = joinBooks(book, next)
+    if (!both) { setSaid(`The file does not fit: there is room for ${BOOK.shipments} shipments and ${BOOK.projects} projects. Nothing was changed.`); return }
+    setBook(both)
+    setView('projects')
+    setSaid(`Added from ${f.name}: ${next.shipments.length === 1 ? '1 shipment' : `${next.shipments.length} shipments`}.`)
   }
   function saveFile() {
-    if (!deal) return
-    const a = document.createElement('a'), url = URL.createObjectURL(new Blob([JSON.stringify(deal, null, 1)], { type: 'application/json' }))
+    if (!book) return
+    const a = document.createElement('a'), url = URL.createObjectURL(new Blob([JSON.stringify(book)], { type: 'application/json' }))
     a.href = url
-    a.download = `shipment-${(deal.invoiceNo || deal.contractNo).replace(/[^0-9A-Za-z]+/g, '-').replace(/^-|-$/g, '') || 'draft'}.json`
+    a.download = 'cargo-documents.json'
     a.click()
     URL.revokeObjectURL(url)
-    setSaid('Saved to your downloads. The file holds company and bank details, so keep it safe.')
+    setSaid('All projects and shipments are saved to your downloads. The file holds company and bank details, so keep it safe.')
   }
 
   const sums = deal && totals(deal), work = deal && packing(deal)
@@ -79,16 +89,24 @@ export default function CargoDocumentsPage() {
             {VIEWS.map(([v, t]) => <button key={v} type="button" className={view === v ? 'btn-primary' : 'btn-secondary'} aria-pressed={view === v} onClick={() => setView(v)}>{t}</button>)}
           </div>
           <div className="flex flex-wrap gap-1">
-            <button type="button" className="btn-secondary" disabled={!deal} onClick={saveFile}><Save className="h-4 w-4" aria-hidden />Save to a file</button>
+            <button type="button" className="btn-secondary" disabled={!deal} onClick={saveFile}><Save className="h-4 w-4" aria-hidden />Save all to a file</button>
             <button type="button" className="btn-secondary" disabled={!deal} onClick={() => file.current?.click()}><FolderOpen className="h-4 w-4" aria-hidden />Open a file</button>
-            <button type="button" className="btn-secondary" disabled={!deal} onClick={() => { if (window.confirm('Start a new shipment? The one on the screen will be cleared.')) { setDeal(blankDeal()); setView('details'); setSaid('') } }}>New shipment</button>
-            <input ref={file} type="file" accept="application/json,.json" className="hidden" aria-label="Shipment file" onChange={e => { void openFile(e.target.files?.[0]); e.target.value = '' }} />
+            <button type="button" className="btn-secondary" disabled={!book || book.shipments.length >= BOOK.shipments} onClick={() => { changeBook(b => addShipment(b, shipment?.project)); open('') }}>New shipment</button>
+            <input ref={file} type="file" accept="application/json,.json" className="hidden" aria-label="Saved file" onChange={e => { void openFile(e.target.files?.[0]); e.target.value = '' }} />
           </div>
         </div>
         <p className="text-sm text-slate-200" role="status">{said}</p>
+        {!stored && <p className="flex gap-2 text-sm text-amber-200" role="alert"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />This browser cannot keep your shipments: its storage is full or blocked. Save them to a file before you reload or close this tab.</p>}
         {!deal && <p className="text-sm text-slate-300">{me.isError ? 'Your account did not load. Reload the page to try again.' : 'Loading…'}</p>}
-        {deal && (
-          <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        {book && view === 'projects' && <Projects book={book} change={changeBook} open={open} />}
+        {book && shipment && deal && view !== 'projects' && (
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <h2 className="min-w-0 break-words text-base font-semibold text-slate-100">{shipmentName(deal)}</h2>
+            {!!book.projects.length && <div className="w-full sm:w-64"><Pick label="Project" value={shipment.project} options={[['', 'No project'], ...book.projects.map(p => [p.id, p.name] as const)]} onChange={v => changeBook(b => moveShipment(b, id, v))} /></div>}
+          </div>
+        )}
+        {deal && view !== 'projects' && (
+          <div key={id} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
             <div className="min-w-0">
               {view === 'details' && <div className="space-y-5"><FromStore deal={deal} change={change} /><Details deal={deal} change={change} /></div>}
               {view === 'documents' && <Documents deal={deal} change={change} list={list} />}
@@ -110,7 +128,7 @@ export default function CargoDocumentsPage() {
                 </div>
               </Panel>
               <p className="text-xs text-slate-400">
-                The shipment stays in this browser tab and is cleared when you sign out. Save it to a file to keep it. Trade rules were checked on {CHECKED}. Customs, banks and carriers may ask for more: confirm with your broker, and have a lawyer check the contract.
+                Your projects and shipments stay in this browser tab and are cleared when you close it or sign out. Save them to a file to keep them. Trade rules were checked on {CHECKED}. Customs, banks and carriers may ask for more: confirm with your broker, and have a lawyer check the contract.
               </p>
             </aside>
           </div>

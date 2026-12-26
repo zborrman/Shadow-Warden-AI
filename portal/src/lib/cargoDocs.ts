@@ -643,3 +643,97 @@ export function readDeal(raw: unknown): Deal | null {
   }
 }
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+// ── Projects ─────────────────────────────────────────────────────────────────
+
+export type Project = { id: string; name: string }
+/** `project` is empty for a shipment that is in no project. */
+export type Shipment = { id: string; project: string; deal: Deal }
+/** Everything on the screen. There is always at least one shipment, and `current` is one of them. */
+export type Book = { projects: Project[]; shipments: Shipment[]; current: string }
+
+export const BOOK = { projects: 50, shipments: 100, name: 80 }
+const blankShipment = (project = ''): Shipment => ({ id: newId(), project, deal: blankDeal() })
+export function blankBook(): Book {
+  const s = blankShipment()
+  return { projects: [], shipments: [s], current: s.id }
+}
+export const shipmentOf = (b: Book) => b.shipments.find(s => s.id === b.current) ?? b.shipments[0]
+/** A short name for a shipment: its number, or else its first goods, and the other company. */
+export function shipmentName(d: Deal): string {
+  const flatten = (s: string) => s.trim().replace(/\s+/g, ' ')
+  const what = [d.invoiceNo, d.contractNo, d.poNo, d.proformaNo, d.lines[0]?.name ?? ''].map(flatten).find(Boolean)
+  const who = flatten((d.role === 'seller' ? d.buyer : d.seller).name)
+  return [what, who].filter(Boolean).join(', ') || 'Shipment without a number'
+}
+const tidy = (name: string) => name.trim().replace(/\s+/g, ' ').slice(0, BOOK.name)
+/** Why a project cannot have this name, or '' when it can. `self` is the project being renamed. */
+export function nameProblem(b: Book, name: string, self = ''): string {
+  if (!tidy(name)) return 'Type a name for the project.'
+  if (b.projects.some(p => p.id !== self && p.name.toLowerCase() === tidy(name).toLowerCase())) return 'You already have a project with this name.'
+  return !self && b.projects.length >= BOOK.projects ? `There is room for ${BOOK.projects} projects.` : ''
+}
+export const addProject = (b: Book, name: string): Book => (nameProblem(b, name) ? b : { ...b, projects: [...b.projects, { id: newId(), name: tidy(name) }] })
+export const renameProject = (b: Book, id: string, name: string): Book =>
+  (nameProblem(b, name, id) ? b : { ...b, projects: b.projects.map(p => (p.id === id ? { ...p, name: tidy(name) } : p)) })
+/** The project goes, its shipments stay without a project. */
+export const removeProject = (b: Book, id: string): Book =>
+  ({ ...b, projects: b.projects.filter(p => p.id !== id), shipments: b.shipments.map(s => (s.project === id ? { ...s, project: '' } : s)) })
+export function addShipment(b: Book, project = ''): Book {
+  if (b.shipments.length >= BOOK.shipments) return b
+  const s = blankShipment(project)
+  return { ...b, shipments: [...b.shipments, s], current: s.id }
+}
+export const moveShipment = (b: Book, id: string, project: string): Book => ({ ...b, shipments: b.shipments.map(s => (s.id === id ? { ...s, project } : s)) })
+export const editShipment = (b: Book, id: string, f: (d: Deal) => Deal): Book => ({ ...b, shipments: b.shipments.map(s => (s.id === id ? { ...s, deal: f(s.deal) } : s)) })
+export function removeShipment(b: Book, id: string): Book {
+  const shipments = b.shipments.filter(s => s.id !== id)
+  if (!shipments.length) shipments.push(blankShipment())
+  return { ...b, shipments, current: shipments.some(s => s.id === b.current) ? b.current : shipments[0].id }
+}
+/** The documents that belong to a shipment, with the state of each. */
+export function documentsOf(d: Deal): { entry: Entry; state: State }[] {
+  const list = problems(d)
+  return DOCS.flatMap(entry => { const state = wanted(entry, d) ? stateOf(d, entry.id, list) : null; return state ? [{ entry, state }] : [] })
+}
+
+/** Turns saved data into projects and shipments, with new ids. Null when any part is something else:
+ *  a file is opened whole or not at all, so nothing in it is lost without a word. */
+export function readBook(raw: unknown): Book | null {
+  if (!isRecord(raw) || !Array.isArray(raw.projects) || !Array.isArray(raw.shipments)) return null
+  if (!raw.shipments.length || raw.shipments.length > BOOK.shipments || raw.projects.length > BOOK.projects) return null
+  const ids = new Map<string, string>(), projects: Project[] = []
+  for (const p of raw.projects) {
+    if (!isRecord(p) || typeof p.id !== 'string' || typeof p.name !== 'string' || !tidy(p.name)) return null
+    const same = projects.find(x => x.name.toLowerCase() === tidy(p.name as string).toLowerCase())
+    const mine = same ?? { id: newId(), name: tidy(p.name) }
+    if (!same) projects.push(mine)
+    ids.set(p.id, mine.id)
+  }
+  const shipments: Shipment[] = []
+  let current = ''
+  for (const s of raw.shipments) {
+    const deal = isRecord(s) ? readDeal(s.deal) : null
+    if (!isRecord(s) || !deal) return null
+    const id = newId()
+    if (s.id === raw.current) current = id
+    shipments.push({ id, project: typeof s.project === 'string' ? ids.get(s.project) ?? '' : '', deal })
+  }
+  return { projects, shipments, current: current || shipments[0].id }
+}
+const untouched = (d: Deal) => {
+  const plain = (x: Deal) => JSON.stringify({ ...x, lines: x.lines.map(l => ({ ...l, id: '' })), packs: x.packs.map(p => ({ ...p, id: '', line: '' })) })
+  return plain(d) === plain(blankDeal())
+}
+/** Adds an opened file to what is on the screen. Projects with the same name become one. Null when it does not fit. */
+export function joinBooks(b: Book, more: Book): Book | null {
+  const kept = b.shipments.filter(s => s.project || !untouched(s.deal))
+  const projects = [...b.projects], ids = new Map<string, string>()
+  for (const p of more.projects) {
+    const same = projects.find(x => x.name.toLowerCase() === p.name.toLowerCase())
+    if (!same) projects.push(p)
+    ids.set(p.id, (same ?? p).id)
+  }
+  if (projects.length > BOOK.projects || kept.length + more.shipments.length > BOOK.shipments) return null
+  return { projects, shipments: [...kept, ...more.shipments.map(s => ({ ...s, project: ids.get(s.project) ?? '' }))], current: more.current }
+}

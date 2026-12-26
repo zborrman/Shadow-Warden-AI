@@ -10,7 +10,7 @@ PORTAL = ROOT / "portal/src"
 SCREEN = PORTAL / "app/cargo-documents"
 LIB = (PORTAL / "lib/cargoDocs.ts").read_text(encoding="utf-8")
 PDF = (PORTAL / "lib/cargoDocsPdf.ts").read_text(encoding="utf-8")
-FILES = {p.name: p.read_text(encoding="utf-8") for p in sorted(SCREEN.rglob("*.tsx"))}
+FILES = {p.name: p.read_text(encoding="utf-8") for p in sorted(SCREEN.rglob("*.ts*"))}
 UI = "\n".join(FILES.values())
 DOC = (ROOT / "docs/cargo-documents-plan.md").read_text(encoding="utf-8")
 

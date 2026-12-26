@@ -20,10 +20,17 @@ quantities and sums cannot differ between them.
 4. **Check a received draft.** The seller types what the carrier's, chamber's or bank's draft says,
    and the screen shows each field that differs. Numbers we cannot read are reported, never guessed.
 
+5. **Projects** (owner request, 2026-12-26). A project is a name with shipments under it, and each
+   shipment lists its documents and their state. All drafts of a project come out as one PDF. Deleting
+   a project keeps its shipments under "No project". At most 50 projects and 100 shipments. The name
+   is for the seller and is not printed.
+
 ## Data
 
-Nothing about the shipment is sent. It sits in the tab's session storage under the account's tenant
-id, `logout()` removes it, and the seller can save it to a file. The store is read through existing
+Nothing about the shipments is sent. The projects sit in the tab's session storage under the account's tenant
+id, `logout()` removes them, and the seller can save them to a file.
+Closing the tab clears them too. Opening a file adds to what is on the screen and replaces nothing;
+projects with the same name become one. The screen warns when browser storage is full or blocked. The store is read through existing
 GET routes. Prices are never converted: a product without a price in the deal's currency comes
 without one.
 

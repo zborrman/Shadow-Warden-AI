@@ -5,6 +5,7 @@ import { AlertTriangle, Check, Download, Eye } from 'lucide-react'
 import { Panel } from '@/components/ui/settings'
 import { DOCS, GROUPS, MAKER, fingerprint, stateOf, suitsMode, wanted, type Deal, type Doc, type Entry, type Problem, type State } from '@/lib/cargoDocs'
 import { Tick } from './fields'
+import { savePdf, slug } from './files'
 
 function Preview({ doc }: { doc: Doc }) {
   return (
@@ -31,8 +32,6 @@ function Preview({ doc }: { doc: Doc }) {
   )
 }
 
-const slug = (s: string) => s.replace(/[^0-9A-Za-z]+/g, '-').replace(/^-|-$/g, '').toLowerCase()
-
 export function Documents({ deal, change, list }: { deal: Deal; change: (f: (d: Deal) => Deal) => void; list: Problem[] }) {
   const [open, setOpen] = useState('')
   const [failed, setFailed] = useState('')
@@ -42,9 +41,7 @@ export function Documents({ deal, change, list }: { deal: Deal; change: (f: (d: 
   async function save(ids: string[], draft: boolean, name: string) {
     setFailed('')
     try {
-      const { cargoPdf } = await import('@/lib/cargoDocsPdf')
-      const now = new Date(), day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-')
-      cargoPdf(ids.map(id => ({ doc: states.get(id)!.doc, draft })), day).save(`${name}${draft ? '-draft' : ''}.pdf`)
+      await savePdf(ids.map(id => ({ doc: states.get(id)!.doc, draft })), `${name}${draft ? '-draft' : ''}`)
     } catch { setFailed('The PDF could not be made. Reload the page and try again. Your shipment is kept in this tab.') }
   }
 

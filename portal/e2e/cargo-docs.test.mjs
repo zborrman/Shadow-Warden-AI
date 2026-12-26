@@ -176,6 +176,67 @@ test('a saved shipment opens unchanged, and anything else is refused', () => {
   for (const id of all) C.build(odd, id)
 })
 
+test('shipments are grouped by project, and nothing is lost when a project goes', () => {
+  let b = C.addProject(C.blankBook(), '  Spring   2027 ')
+  const [p] = b.projects, first = b.current
+  assert.equal(p.name, 'Spring 2027')
+  assert.ok(C.nameProblem(b, 'spring 2027'))
+  assert.equal(C.nameProblem(b, 'SPRING 2027', p.id), '')
+  assert.ok(C.nameProblem(b, '   '))
+  assert.equal(C.addProject(b, 'spring 2027'), b)
+  b = C.addShipment(b, p.id)
+  const second = b.current
+  assert.notEqual(second, first)
+  b = C.editShipment(b, second, () => deal())
+  assert.equal(C.shipmentName(C.shipmentOf(b).deal), 'INV-12, Example Trading GmbH')
+  assert.equal(C.shipmentName(b.shipments[0].deal), 'Shipment without a number')
+  b = C.moveShipment(b, first, p.id)
+  assert.ok(b.shipments.every(s => s.project === p.id))
+  b = C.removeProject(b, p.id)
+  assert.deepEqual([b.projects.length, b.shipments.length, b.shipments.every(s => s.project === '')], [0, 2, true])
+  b = C.removeShipment(b, second)
+  assert.equal(b.current, first)
+  b = C.removeShipment(b, first)
+  assert.equal(b.shipments.length, 1)
+  assert.equal(b.current, b.shipments[0].id)
+  while (b.shipments.length < C.BOOK.shipments) b = C.addShipment(b)
+  assert.equal(C.addShipment(b), b)
+})
+
+test('a project lists the documents its shipments need', () => {
+  const d = deal(), docs = C.documentsOf(d)
+  assert.deepEqual(docs.map(x => x.entry.id), C.DOCS.filter(e => e.gives !== 'none' && C.wanted(e, d)).map(e => e.id))
+  assert.ok(docs.length > 5 && docs.every(x => !x.state.doc.missing.length))
+})
+
+test('saved projects open whole, are added to the screen, and anything else is refused', () => {
+  let b = C.addProject(C.addProject(C.blankBook(), 'A'), 'B')
+  const d = deal()
+  d.agreed = { invoice: C.fingerprint(C.build(d, 'invoice')) }
+  b = C.editShipment(C.addShipment(b, b.projects[1].id), '', x => x)
+  b = C.editShipment(b, b.current, () => d)
+  const back = C.readBook(JSON.parse(JSON.stringify(b)))
+  assert.deepEqual(back.projects.map(p => p.name), ['A', 'B'])
+  assert.equal(C.shipmentOf(back).project, back.projects[1].id)
+  assert.equal(C.stateOf(C.shipmentOf(back).deal, 'invoice').agreed, 'yes')
+
+  // Joining: an untouched form goes, equal names become one project, the user's own work stays.
+  let mine = C.addProject(C.blankBook(), 'b')
+  mine = C.editShipment(mine, mine.current, x => ({ ...x, invoiceNo: 'MINE' }))
+  const both = C.joinBooks(mine, back)
+  assert.deepEqual(both.projects.map(p => p.name), ['b', 'A'])
+  assert.equal(both.shipments.length, 3)
+  assert.equal(C.shipmentOf(both).project, mine.projects[0].id)
+  assert.equal(C.joinBooks(C.blankBook(), back).shipments.length, 2)
+  let full = mine
+  while (full.shipments.length < C.BOOK.shipments) full = C.addShipment(full, full.projects[0].id)
+  assert.equal(C.joinBooks(full, back), null)
+
+  const saved = JSON.parse(JSON.stringify(b))
+  for (const bad of [null, [], {}, d, { ...saved, shipments: [] }, { ...saved, projects: [{ id: 'x' }] }, { ...saved, shipments: [...saved.shipments, { deal: {} }] }]) assert.equal(C.readBook(bad), null)
+  assert.equal(C.readBook({ ...saved, shipments: [{ id: 'x', project: 'gone', deal: d }] }).shipments[0].project, '')
+})
+
 test('long documents run over numbered pages with nothing cut', () => {
   const d = deal()
   const long = 'Vacuum insulated stainless steel bottle with bamboo lid, powder coated, for hot and cold drinks '.repeat(3).trim()
