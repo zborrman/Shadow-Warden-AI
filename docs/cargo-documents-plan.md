@@ -66,7 +66,8 @@ the seller loads the saved version. The whole record is saved at once, so two pe
 time will meet this. Nothing is sent before a load has succeeded, so a failed load cannot erase the saved
 copy. The record is limited to 4 MB.
 Signing out saves once more. If that does not work, the seller is asked before the edits are lost. After an
-account is closed, a mark (tenant id and time, one day) stops a save that was already under way.
+account is closed, a mark (tenant id and time, one day) stops a save that was already under way. A save that
+needs more than five minutes from its start to the write is refused, so none can come after the mark is gone.
 
 **Files.** Everything can also be saved to a file. Opening one adds to what is there and replaces nothing;
 projects with the same name become one. A file over a limit is refused with the limit named, never cut. Browser storage is not used. The store is read through existing

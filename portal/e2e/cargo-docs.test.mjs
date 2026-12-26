@@ -463,6 +463,8 @@ test('a removed packing row hands its package to the next row that shares it', (
   const [head, ...rest] = C.dropPacks([a, b, { ...b, id: 'c' }, other], k => k.id === a.id)
   assert.deepEqual([head.id, head.shared, head.count, head.gross, head.l, head.each, head.net], [b.id, false, '50', '7.25', '40', '24', '0.5'])
   assert.deepEqual(rest, [{ ...b, id: 'c' }, other])
+  const marks = (x, y) => C.dropPacks([{ ...a, marks: x }, { ...b, marks: y }], k => k.id === a.id)[0].marks
+  assert.deepEqual([marks('PO-9 1/50', 'FRAGILE'), marks('PO-9', ''), marks('', 'FRAGILE'), marks('PO-9', ' PO-9 ')], ['PO-9 1/50; FRAGILE', 'PO-9', 'FRAGILE', 'PO-9'])
   assert.deepEqual(C.dropPacks([other, a, b], k => k.id === 'none'), [other, a, b])
   assert.deepEqual(C.dropPacks([other, a, b], k => k.id === other.id), [a, b])
   assert.deepEqual(C.dropPacks([a, b, other], k => k.id === b.id), [a, other])

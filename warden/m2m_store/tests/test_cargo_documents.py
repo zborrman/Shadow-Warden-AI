@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 
 import pytest
 
@@ -146,6 +147,24 @@ def test_the_account_export_holds_it_and_closing_removes_only_ones_own(portal):
     assert "sealed" not in closure.dumps(data)
     assert closure.purge_tenant("tenant-a")["cargo_documents"] == 1
     assert _row() is None and _row("tenant-b") is not None
+
+
+def test_a_save_delayed_past_the_closure_mark_is_never_written(portal, monkeypatch):
+    assert cargo.CLOSED_FOR.total_seconds() > 10 * cargo.SAVE_WITHIN  # every save in time still meets the mark
+    closure.purge_tenant("tenant-a")
+    began = time.monotonic()
+    monkeypatch.setattr(cargo, "CLOSED_FOR", cargo.timedelta(0))  # the mark has run out
+    clock = type("Clock", (), {"monotonic": staticmethod(lambda: began + cargo.SAVE_WITHIN + 1)})
+    with monkeypatch.context() as m:
+        m.setattr(cargo, "time", clock)
+        with pytest.raises(cargo.CargoLateError):
+            cargo.save("tenant-a", 0, _book(), began)
+    assert _row() is None
+    with monkeypatch.context() as m:
+        m.setattr(cargo, "SAVE_WITHIN", -1.0)
+        assert _put(portal, _book()).status_code == 408
+    assert _row() is None
+    assert _put(portal, _book()).status_code == 200  # a closure that failed does not lock the account out
 
 
 def test_a_first_save_under_way_does_not_outlive_the_account(fresh, monkeypatch):

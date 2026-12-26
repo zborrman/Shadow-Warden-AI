@@ -97,7 +97,8 @@ export const newId = () => `${Date.now().toString(36)}${(++made).toString(36)}`
 export const blankParty = (): Party => ({ name: '', address: '', country: '', taxId: '', contact: '', email: '', phone: '' })
 export const blankLine = (): Line => ({ id: newId(), sku: '', name: '', hs: '', origin: '', qty: '', unit: 'pcs', price: '' })
 export const blankPack = (line = ''): Pack => ({ id: newId(), line, shared: false, kind: 'Carton', count: '', each: '', net: '', gross: '', l: '', w: '', h: '', marks: '' })
-/** Removes packing rows. When the row that holds the package goes, the next one sharing it takes the package over. */
+/** Removes packing rows. When the row that holds the package goes, the next one sharing it takes the package over,
+ *  with the marks of both: they are written on the same package. */
 export function dropPacks(packs: Pack[], gone: (k: Pack) => boolean): Pack[] {
   let lost: Pack | null = null
   return packs.flatMap((k, i) => {
@@ -107,7 +108,7 @@ export function dropPacks(packs: Pack[], gone: (k: Pack) => boolean): Pack[] {
     if (!lost || head) return [k]
     const { kind, count, gross, l, w, h, marks } = lost
     lost = null
-    return [{ ...k, shared: false, kind, count, gross, l, w, h, marks: k.marks || marks }]
+    return [{ ...k, shared: false, kind, count, gross, l, w, h, marks: [...new Set([marks, k.marks].map(m => m.trim()).filter(Boolean))].join('; ') }]
   })
 }
 /** Item rows nobody has typed in, neither in the item nor in its packing. */

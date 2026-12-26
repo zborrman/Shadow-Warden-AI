@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 import zlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -39,8 +40,10 @@ register("m2m_store", "cargo_documents", """
 """)
 
 PURGE_SQL = {"cargo_documents": "DELETE FROM m2m_cargo_documents WHERE tenant_id=?"}
-# How long a closed account refuses a first save. Only a request already under way can still come.
+# How long a closed account refuses a first save. Not for ever: a closure that failed halfway must not
+# lock the account out. A save older than SAVE_WITHIN is never written, so none outlives the mark.
 CLOSED_FOR = timedelta(days=1)
+SAVE_WITHIN = 300.0  # seconds from the start of the request to the write
 MAX_BYTES = 4_000_000
 MAX_PROJECTS, MAX_SHIPMENTS = 50, 100  # BOOK in portal/src/lib/cargoDocs.ts
 
@@ -51,6 +54,10 @@ class CargoInvalidError(ValueError):
 
 class CargoConflictError(Exception):
     """The stored book is not the one this save started from."""
+
+
+class CargoLateError(Exception):
+    """The save took too long to arrive or to be written."""
 
 
 class CargoSealError(Exception):
@@ -118,15 +125,22 @@ def _read(tenant_id: str) -> dict[str, Any]:
     return {"owner": tenant_id, "revision": row["revision"], "updated_at": row["updated_at"], "book": book}
 
 
-def save(tenant_id: str, revision: int, book: dict[str, Any]) -> dict[str, Any]:
-    """Store ``book`` if the stored revision is still ``revision`` (0: nothing stored yet)."""
+def save(tenant_id: str, revision: int, book: dict[str, Any], started: float | None = None) -> dict[str, Any]:
+    """Store ``book`` if the stored revision is still ``revision`` (0: nothing stored yet).
+
+    ``started`` is ``time.monotonic()`` when the request began.
+    """
+    started = time.monotonic() if started is None else started
     # "replace": half of a surrogate pair is legal in JSON text but cannot be written as UTF-8.
     plain = json.dumps(book, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "replace")
     nonce = os.urandom(12)
     sealed = nonce + _cipher().encrypt(nonce, zlib.compress(plain), _aad(tenant_id))
-    at = datetime.now(UTC)
-    now, open_since = at.isoformat(), (at - CLOSED_FOR).isoformat()
     with _db_lock, _conn() as con:
+        # Under the lock: the wait for it counts too, and the clock is read right before the write.
+        if time.monotonic() - started > SAVE_WITHIN:
+            raise CargoLateError
+        at = datetime.now(UTC)
+        now, open_since = at.isoformat(), (at - CLOSED_FOR).isoformat()
         if revision:
             done = con.execute(
                 "UPDATE m2m_cargo_documents SET revision=revision+1, sealed_book=?, updated_at=?"

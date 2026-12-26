@@ -32,6 +32,7 @@ import hmac
 import logging
 import os
 import secrets
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -2094,6 +2095,8 @@ async def _cargo(fn, me: _PortalUser, scope: str, per_minute: int, *args):
     except store_quota.StoreQuotaError as exc:
         raise HTTPException(status_code=429, detail="Too many requests. Try again shortly.",
                             headers={"Retry-After": str(exc.retry_after)}) from exc
+    except cargo_documents.CargoLateError as exc:
+        raise HTTPException(status_code=408, detail="The save took too long. Try again.") from exc
     except cargo_documents.CargoConflictError as exc:
         raise HTTPException(status_code=409, detail={"error": "changed_elsewhere"}) from exc
     except (cargo_documents.CargoSealError, InsecureKeyError) as exc:
@@ -2110,11 +2113,15 @@ async def cargo_documents_load(response: Response, me: _PortalUser = Depends(req
 @router.put("/cargo-documents")
 async def cargo_documents_save(request: Request, me: _PortalUser = Depends(require_portal_user)):
     """The whole book, on top of the revision it was loaded at."""
-    raw = bytearray()
-    async for chunk in request.stream():  # bounded as it arrives, not after
-        raw += chunk
-        if len(raw) > cargo_documents.MAX_BYTES:
-            raise HTTPException(status_code=413, detail="Too much to save.")
+    started, raw = time.monotonic(), bytearray()
+    try:
+        async with asyncio.timeout(cargo_documents.SAVE_WITHIN):
+            async for chunk in request.stream():  # bounded as it arrives, not after
+                raw += chunk
+                if len(raw) > cargo_documents.MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="Too much to save.")
+    except TimeoutError as exc:
+        raise HTTPException(status_code=408, detail="The save took too long. Try again.") from exc
     try:
         owner, revision, book = await asyncio.to_thread(cargo_documents.parse, bytes(raw))
     except cargo_documents.CargoInvalidError as exc:
@@ -2123,4 +2130,4 @@ async def cargo_documents_save(request: Request, me: _PortalUser = Depends(requi
     # this book belongs to the first one and must not land in the second.
     if owner != me.tenant_id:
         raise HTTPException(status_code=409, detail={"error": "other_account"})
-    return await _cargo(cargo_documents.save, me, "write", 60, revision, book)
+    return await _cargo(cargo_documents.save, me, "write", 60, revision, book, started)
