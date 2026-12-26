@@ -18,6 +18,8 @@ export type PlanPdf = {
 }
 
 const M = PDF_MARGIN, W = 210, H = 297
+/** Colour runs this far past the cut, so a cut that is a little off shows no white edge. */
+const BLEED = 3
 // jsPDF's built-in fonts are WinAnsi only.
 const ascii = (s: string) => s.replace(/[^\x20-\xff“”’–—•]/g, '?')
 
@@ -37,6 +39,12 @@ function asPicture(s: Extract<Shape, { k: 'text' }>, mmHigh: number, ink: string
   return { src: canvas.toDataURL('image/png'), w, h, left: s.x - w / 2, top: s.y - s.size * 1.15 }
 }
 
+/** The line under a page title, wrapped so a narrow page does not cut it off. Three lines fit above the bleed. */
+const caption = (doc: jsPDF, text: string) => {
+  doc.setFont('helvetica', 'normal').setFontSize(7)
+  doc.text(doc.splitTextToSize(text, doc.internal.pageSize.getWidth() - 2 * M), M, M + 4, { lineHeightFactor: 1.15 })
+}
+
 /** One blank per page at full size, to print, cut out and fold. */
 export function blankPdf(title: string, note: string, blanks: { name: string; flat: Flat; marks: Placed[]; look: Look; board: Rgb; outline: Pt[][]
   /** Sides with a look of their own, outlined as seen from the outside. */
@@ -49,7 +57,7 @@ export function blankPdf(title: string, note: string, blanks: { name: string; fl
   blanks.forEach(({ name, flat }, i) => {
     if (i) { const s = size(flat); doc.addPage(s, turn(s)) }
     doc.setFont('helvetica', 'bold').setFontSize(10).text(ascii(`${title}: ${name}`), M, M)
-    doc.setFont('helvetica', 'normal').setFontSize(7).text(ascii(note), M, M + 5)
+    caption(doc, ascii(note))
     const y = M + PDF_HEAD
     doc.setDrawColor(0).setLineWidth(0.25).setLineDashPattern([], 0)
     for (const s of flat.cut) doc.line(M + s[0], y + s[1], M + s[2], y + s[3])
@@ -62,9 +70,12 @@ export function blankPdf(title: string, note: string, blanks: { name: string; fl
     const s = size(flat), y = M + PDF_HEAD
     doc.addPage(s, turn(s))
     doc.setTextColor(0).setFont('helvetica', 'bold').setFontSize(10).text(ascii(`${title}: ${name}, inside`), M, M)
-    doc.setFont('helvetica', 'normal').setFontSize(7).text('Full size, seen from the inside, not mirrored. Agree the colour with the printer and leave the glue areas free of ink.', M, M + 5)
-    for (const l of outline) { l.forEach(([a, b], i) => (i ? doc.lineTo(M + a, y + b) : doc.moveTo(M + a, y + b))); doc.close() }
-    doc.setFillColor(...rgb(look.inside)).fillEvenOdd()
+    caption(doc, 'Full size, seen from the inside, not mirrored. Agree the colour with the printer and leave the glue areas free of ink. Colour runs 3 mm past the cut lines.')
+    const trace = () => { for (const l of outline) { l.forEach(([a, b], i) => (i ? doc.lineTo(M + a, y + b) : doc.moveTo(M + a, y + b))); doc.close() } }
+    doc.setDrawColor(...rgb(look.inside)).setLineWidth(2 * BLEED).setLineJoin('round').setLineDashPattern([], 0)
+    trace(); doc.stroke()
+    doc.setFillColor(...rgb(look.inside))
+    trace(); doc.fillEvenOdd()
     doc.setDrawColor(170).setLineDashPattern([], 0).setLineWidth(0.2)
     for (const c of flat.cut) doc.line(M + c[0], y + c[1], M + c[2], y + c[3])
     doc.setLineDashPattern([2, 1.5], 0)
@@ -76,11 +87,17 @@ export function blankPdf(title: string, note: string, blanks: { name: string; fl
     const s = size(flat)
     doc.addPage(s, turn(s))
     doc.setTextColor(0).setFont('helvetica', 'bold').setFontSize(10).text(ascii(`${title}: ${name}, print side`), M, M)
-    doc.setFont('helvetica', 'normal').setFontSize(7).text('Full size, seen from the outside, so the blank is mirrored. Agree the colours with the printer, replace the marks with official artwork and send logos as separate files.', M, M + 5)
+    caption(doc, 'Full size, seen from the outside, so the blank is mirrored. Agree the colours with the printer, replace the marks with official artwork and send logos as separate files. Ground colours run 3 mm past the cut lines, patterns and pictures do not.')
     const y = M + PDF_HEAD, flip = (x: number) => M + flat.width - x
     const trace = (loops: Pt[][]) => loops.forEach(l => { l.forEach(([a, b], i) => (i ? doc.lineTo(flip(a), y + b) : doc.moveTo(flip(a), y + b))); doc.close() })
     // The whole blank first, then the sides that differ, over it.
-    for (const { loops, look: l, own } of [{ loops: outline, look, own: false }, ...sides.map(s => ({ loops: s.region.map(r => r.map(([x, v]): Pt => [flat.width - x, v])), look: s.look, own: true }))]) {
+    const fields = [{ loops: outline, look, own: false }, ...sides.map(s => ({ loops: s.region.map(r => r.map(([x, v]): Pt => [flat.width - x, v])), look: s.look, own: true }))]
+    // Every bleed goes under every fill, so none of them runs onto the next side.
+    for (const { loops, look: l } of fields) if (l.outside) {
+      doc.setDrawColor(...rgb(l.outside)).setLineWidth(2 * BLEED).setLineJoin('round').setLineDashPattern([], 0)
+      trace(loops); doc.stroke()
+    }
+    for (const { loops, look: l, own } of fields) {
       // Bare board is not printed: an unprinted side is left white.
       if (l.outside || own) { doc.setFillColor(...rgb(l.outside ?? '#ffffff')); trace(loops); doc.fillEvenOdd() }
       if (l.pattern === 'none') continue
@@ -97,7 +114,7 @@ export function blankPdf(title: string, note: string, blanks: { name: string; fl
     doc.setLineDashPattern([], 0)
     for (const m of marks) for (const shape of m.shapes) {
       const under = lookAt(look, m.side).outside, inkHex = inkOn(under ? rgb(under) : board), ink = rgb(inkHex)
-      doc.setDrawColor(...ink).setFillColor(...(shape.k === 'fill' && shape.colour ? rgb(shape.colour) : ink))
+      doc.setDrawColor(...(shape.k === 'line' && shape.colour ? rgb(shape.colour) : ink)).setFillColor(...(shape.k === 'fill' && shape.colour ? rgb(shape.colour) : ink))
       const k = m.mm / 100, deg = (-m.angle * 180) / Math.PI
       const picture = (src: string, left: number, top: number, w: number, h: number) => {
         // jsPDF turns a picture around its lower left corner.

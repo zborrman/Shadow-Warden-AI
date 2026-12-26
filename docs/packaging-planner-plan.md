@@ -91,6 +91,22 @@ and Code 128 for an FNSKU or SKU. Bars are vector shapes, black on a white field
   a mark or second barcode that touches it.
 - The tests read the bars of the shop barcodes back to their numbers. No printed sample has been scanned.
 
+### Ready designs (owner request, 2026-12-26)
+
+`lib/packDesigns.ts` holds 20 designs of our own: colours, a layout, an ornament, a typeface and sample
+words. A design is laid out in shares of a side, not in millimetres, so it suits any style and size.
+`compose()` finds the main side, its opposite, the narrow sides and the lid, sets the pieces out, and makes
+a piece smaller, or leaves it out, when it would cross an edge or a hole. The ornaments (`lib/packShapes.ts`)
+are vector outlines and can be added by hand as well.
+
+- The result is ordinary print: every piece can be moved, recoloured or removed.
+- A design follows the size and the words until the seller edits its print. Colours changed by hand stay.
+- Sample words name a kind of product and nothing more. No claims (organic, recyclable, safe), because a
+  seller may leave them in.
+- The barcode and maker fields on the back are empty places, not data.
+- In the PDF the ground colours run 3 mm past the cut lines (bleed). Patterns, blocks and pictures end at the
+  cut, so the printer still has to extend them.
+
 ## Nested sets (owner request, 2026-12-25)
 
 Third view of the same screen, `portal/src/lib/packSets.ts`. A set is a tree of up to 12 packages and

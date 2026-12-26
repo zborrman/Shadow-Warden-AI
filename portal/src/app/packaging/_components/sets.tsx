@@ -6,6 +6,7 @@ import { Copy, Download, Plus, Trash2 } from 'lucide-react'
 import { Panel } from '@/components/ui/settings'
 import { dielineDxf } from '@/lib/packaging'
 import { artOk, dropped } from '@/lib/packArt'
+import { DESIGNS, compose, designOf } from '@/lib/packDesigns'
 import { colours, lookOk, ownSides } from '@/lib/packLook'
 import {
   MAX, MAX_COUNT, MAX_DEPTH, MAX_PACKS, MIN, PackError, SETS, canHold, change, depthOf, faceId, flat, make, materialOf, paint, recolour, rows, scene, solve, styleOf,
@@ -13,6 +14,7 @@ import {
 } from '@/lib/packSets'
 import { PACK_STYLES, PDF_MAX, fitsPdf, outlines, sheet, zoneKey, zones, type Size } from '@/lib/packStyles'
 import { ArtFields } from './art'
+import { EMPTY_WORDS, WordFields } from './designs'
 import { SceneView } from './fold'
 import { Themes } from './look'
 import { PrintView } from './marks'
@@ -36,6 +38,8 @@ export function Sets({ units, save, onPack }: {
   const [open, setOpen] = useState(true)
   const [pull, setPull] = useState(100)
   const [yaw, setYaw] = useState(32)
+  const [words, setWords] = useState(EMPTY_WORDS)
+  const [designId, setDesignId] = useState(DESIGNS[0].id)
   const id = useId()
 
   const all = flat(root), pack = all.find(p => p.key === picked) ?? root
@@ -69,6 +73,11 @@ export function Sets({ units, save, onPack }: {
   const badArt = all.some(p => !p.art.every(artOk)), badLook = all.some(p => !lookOk(p.look)), noRoom = list.some(r => dropped(r.s.pack.art, r.s.prints))
   // A click takes the package and, when it can be printed, the side.
   const pickFace = (id: string) => { const [k, s] = id.split('/'); setPicked(Number(k)); setChosen(s) }
+  /** Sets the design out on one package or on every one. */
+  const dressUp = (only: number | null) => setRoot(r => list.filter(x => only === null || x.s.pack.key === only).reduce((tree, x) => {
+    const { look, art } = compose(designOf(designId), zones(x.s.parts, x.flats), words)
+    return change(tree, x.s.pack.key, p => ({ ...p, look, art }))!
+  }, r))
   const grams = list.reduce((a, r) => a + r.grams * r.each, 0)
   const tooBig = list.some(r => !r.flats.every(fitsPdf)), blocked = tooBig || badArt || badLook || noRoom
   const sizeText = (r: Solved) => (['l', 'w', 'h'] as const).filter(k => r.style.fields[k]).map(k => len(r.size[k], units)).join(' × ')
@@ -170,6 +179,18 @@ export function Sets({ units, save, onPack }: {
               <p className="text-xs text-slate-400">Every second level swaps the two colours.</p>
             </div>
           </Panel>
+
+          <Panel title="Ready design">
+            <div className="space-y-3 px-5 py-4">
+              <Pick label="Design" value={designId} onChange={setDesignId} options={DESIGNS.map(d => [d.id, `${d.name} (${d.group.toLowerCase()})`])} />
+              <WordFields narrow words={words} onChange={setWords} />
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="btn-secondary disabled:opacity-50" disabled={!solved} onClick={() => dressUp(null)}>Use on the whole set</button>
+                <button type="button" className="btn-secondary disabled:opacity-50" disabled={!mine} onClick={() => dressUp(pack.key)}>Only on the chosen package</button>
+              </div>
+              <p className="text-xs text-slate-400">Replaces the colours and the print of those packages. Use it again after you change a size.</p>
+            </div>
+          </Panel>
         </div>
 
         <div className="min-w-0 space-y-5">
@@ -178,7 +199,7 @@ export function Sets({ units, save, onPack }: {
             <>
               <Panel title="The set">
                 <div className="space-y-3 px-5 py-4">
-                  <div className="mx-auto max-w-xl"><SceneView faces={faces} yaw={yaw} width={960} height={780} picked={side === null ? undefined : faceId(pack.key, side)} onPick={pickFace} label={`${solved.style.name} with ${list.length - 1} kinds of packages inside`} /></div>
+                  <div className="mx-auto max-w-xl"><SceneView faces={faces} yaw={yaw} onYaw={setYaw} width={960} height={780} picked={side === null ? undefined : faceId(pack.key, side)} onPick={pickFace} label={`${solved.style.name} with ${list.length - 1} kinds of packages inside`} /></div>
                   <div className="grid gap-x-5 gap-y-2 sm:grid-cols-2">
                     <label htmlFor={`${id}-p`} className="block text-xs text-slate-400">Lift the contents out
                       <input id={`${id}-p`} type="range" min={0} max={100} value={pull} disabled={!open} aria-valuetext={`${pull}% lifted`} onChange={e => setPull(Number(e.target.value))} className="mt-2 block w-full" />
