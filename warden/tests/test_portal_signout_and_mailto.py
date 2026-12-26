@@ -15,7 +15,7 @@ SRC = Path(__file__).resolve().parents[2] / "portal" / "src"
 
 def test_logout_clears_the_query_cache():
     auth = (SRC / "lib" / "auth.ts").read_text(encoding="utf-8")
-    body = re.search(r"export async function logout\(\) \{(.*?)\n\}", auth, re.S).group(1)
+    body = re.search(r"export async function logout\(\)(?:: Promise<boolean>)? \{(.*?)\n\}", auth, re.S).group(1)
     assert "setAccessToken(null)" in body
     assert "queryClient.clear()" in body
 
