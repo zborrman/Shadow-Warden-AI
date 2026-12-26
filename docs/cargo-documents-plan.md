@@ -63,7 +63,7 @@ quantities and sums cannot differ between them.
     description still not say; then the open points of the proforma or invoice, and a request to the broker to copy.
     Heading numbers come from the UN Statistics Division list (`comtradeapi.un.org/files/v1/app/reference/H6.json`,
     read on 2026-12-26); names and the list of everyday goods are our own. The check stops at the heading: a wrong
-    fifth or sixth digit, or a national extension, is not noticed. It never confirms a code. English descriptions only.
+    fifth or sixth digit, or a national extension (2 to 7 more digits are accepted), is not noticed. It never confirms a code. English descriptions only.
 
 ## Data
 

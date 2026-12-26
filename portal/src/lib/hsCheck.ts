@@ -2,7 +2,7 @@
 // It finds numbers that do not exist and codes that do not go with the words. It never confirms a code:
 // that is for the customs broker, or a binding ruling. The numbers of the headings are those of HS 2022
 // (UN Statistics Division list, read on 2026-12-26); names and word lists are our own.
-import { DOCS, build, hsDigits, problems, type Deal, type Line } from './cargoDocs'
+import { DOCS, build, HS_CODE, hsDigits, problems, type Deal, type Line } from './cargoDocs'
 
 const flatten = (s: string) => s.trim().replace(/\s+/g, ' ')
 export const HS_EDITION = 'HS 2022', HS_CHECKED = '2026-12-26'
@@ -108,7 +108,7 @@ export function checkLine(l: Line, row: number): LineCheck {
   const said = (verdict: Verdict, why: string): LineCheck => ({ line: l, row, code, chapter, verdict, why, usual, ask: questions(l, chapter, usual), short: code.length === 6 })
   const start = usual.length ? ` A broker would usually start with ${headingsText(usual)}.` : ''
   if (!code) return said('none', `There is no code yet.${start}`)
-  if (!/^\d{6}(\d{2}){0,3}$/.test(code)) return said('broken', `“${flatten(l.hs)}” is not an HS code: it has 6 digits, and countries add more in pairs.${start}`)
+  if (!HS_CODE.test(code)) return said('broken', `“${flatten(l.hs)}” is not an HS code: it has 6 digits, and countries add from 2 to 7 more.${start}`)
   const real = REAL.get(chapter)
   if (chapter === '98' || chapter === '99') return said('unknown', `Chapter ${chapter} is for national use. It means something else in every country, so ask for the ordinary code as well.`)
   if (!real) return said('broken', `There is no chapter ${chapter} in ${HS_EDITION}.${start}`)

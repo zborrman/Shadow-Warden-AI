@@ -1,7 +1,7 @@
 // Warnings against the mistakes that most often stop goods at customs or a payment at the bank, for the
 // seller and for the buyer, each at the moment when it can still be put right cheaply. Fixed rules over the
 // shipment, pure and offline. Contradictions in numbers are found by problems() in cargoDocs.ts.
-import { TERMS, adviceOf, build, compare, fingerprint, hsDigits, problems, scaled, type Deal, type Role } from './cargoDocs'
+import { DOCS, TERMS, adviceOf, build, compare, fingerprint, hsDigits, problems, scaled, suitsMode, type Deal, type Role } from './cargoDocs'
 import { checkLine } from './hsCheck'
 import { apart, countryCode } from './dealRisk'
 
@@ -22,12 +22,12 @@ export type Warning = {
 export type Step = { id: string; who: Role | 'both'; text: string; help: string }
 const original = (d: Deal) => (d.mode === 'sea' || d.mode === 'multi') && /to order|straight/i.test(d.blKind)
 const STEPS: (Step & { when?: (d: Deal) => boolean; basis: (d: Deal) => unknown })[] = [
-  { id: 'drafts', who: 'both', text: 'Drafts first: both sides have checked the drafts', help: 'Invoice, packing list, certificate of origin and transport document, before anybody signs or issues an original.', basis: d => [build(d, 'invoice'), build(d, 'packing')] },
+  { id: 'drafts', who: 'both', text: 'Drafts first: both sides have checked the drafts', help: 'Invoice, packing list, certificate of origin and transport document, before anybody signs or issues an original.', basis: d => DOCS.filter(e => ['invoice', 'packing', 'origin'].includes(e.id) || (e.group === 'Transport' && suitsMode(e, d))).map(e => build(d, e.id)) },
   { id: 'four', who: 'both', text: 'The four things that must match do match', help: 'Goods description, number of packages, net and gross weight, and the names and addresses of the parties, letter by letter in every document, also in those that others issue.', basis: d => [build(d, 'packing')] },
-  { id: 'broker', who: 'both', text: 'A customs broker has seen the draft invoice and the description of the goods', help: 'Before the payment. The broker checks the HS codes and says which certificates the border will ask for.', basis: d => [d.lines.map(l => [l.name, l.hs, l.origin]), d.importCountry, d.exportCountry] },
+  { id: 'broker', who: 'both', text: 'A customs broker has seen the draft invoice and the description of the goods', help: 'Before the payment. The broker checks the HS codes and says which certificates the border will ask for.', basis: d => [d.lines.map(l => [l.name, l.sku, l.hs, l.origin]), d.importCountry, d.exportCountry] },
   { id: 'value', who: 'seller', text: 'The invoice shows the price that is really paid', help: 'With any discount on it. Customs and the bank compare the invoice with the transfer.', basis: d => [d.lines.map(l => [l.qty, l.price]), d.discount, d.freight, d.insurance, d.currency] },
-  { id: 'proforma', who: 'buyer', when: d => d.payment === 'advance', text: 'The proforma was compared with the contract before the advance was paid', help: 'Bank details, currency, Incoterms rule and place, shipment date, prices.', basis: d => [d.bankAccount, d.bankSwift, d.currency, d.term, d.place, d.shipDate, d.advancePct, d.lines.map(l => [l.qty, l.price])] },
-  { id: 'lc', who: 'both', when: d => d.payment === 'lc', text: 'The seller confirmed every line of the draft letter of credit', help: 'Each document it asks for can really be obtained, and the dates leave enough time.', basis: d => [d.shipDate, d.term, d.place, d.loading, d.discharge, d.papers, d.blKind] },
+  { id: 'proforma', who: 'buyer', when: d => d.payment === 'advance', text: 'The proforma was compared with the contract before the advance was paid', help: 'Bank details, currency, Incoterms rule and place, shipment date, prices.', basis: d => [d.bankAccount, d.bankSwift, d.currency, d.term, d.place, d.shipDate, d.advancePct, d.lines.map(l => [l.qty, l.price]), d.discount, d.freight, d.insurance] },
+  { id: 'lc', who: 'both', when: d => d.payment === 'lc', text: 'The seller confirmed every line of the draft letter of credit', help: 'Each document it asks for can really be obtained, and the dates leave enough time.', basis: d => [build(d, 'lc'), d.shipDate, d.term, d.place, d.loading, d.discharge, d.papers, d.blKind] },
   { id: 'originals', who: 'seller', when: original, text: 'The original documents are on their way to the buyer or the bank', help: 'By courier, with the tracking number sent to the buyer.', basis: d => [d.shipDate, d.blKind] },
 ]
 const mark = (s: (typeof STEPS)[number], d: Deal) => fingerprint(s.basis(d))

@@ -212,7 +212,10 @@ export function packing(d: Deal) {
   }
 }
 
-export const hsDigits = (s: string) => s.replace(/[\s.]/g, '')
+export const hsDigits = (s: string) => s.replace(/[\s.-]/g, '')
+/** Six international digits, then two to seven national ones (EU 2 or 4, Japan 3). Seven in all is a slip:
+ *  no country we know adds a single digit. The national part is not checked. */
+export const HS_CODE = /^\d{6}(?:\d{2,7})?$/
 
 // ── The list of documents ────────────────────────────────────────────────────
 
@@ -292,7 +295,7 @@ export function problems(d: Deal): Problem[] {
     const n = `Item ${i + 1}`
     number(l.qty, 3, `${n}, quantity`, PAPER); number(l.price, 4, `${n}, price`, PRICED)
     if (scaled(l.qty, 3) === ZERO) err(`${n}: the quantity is zero.`)
-    if (l.hs.trim() && !/^\d{6}(\d{2}){0,3}$/.test(hsDigits(l.hs))) err(`${n}: an HS code has 6 digits, and countries add more in pairs. “${l.hs.trim()}” does not fit.`)
+    if (l.hs.trim() && !HS_CODE.test(hsDigits(l.hs))) err(`${n}: an HS code has 6 digits, and countries add from 2 to 7 more. “${l.hs.trim()}” does not fit.`)
   })
   const places = digitsOf(d)
   for (const [k, what] of [['discount', 'Discount'], ['freight', 'Freight'], ['insurance', 'Insurance']] as const) number(d[k], places, what, PRICED)

@@ -10,7 +10,8 @@ import { cargo } from '@/lib/cargoStore'
 import { NO_BOOK } from '@/lib/cargoSync'
 import { TERMS, adviceOf, shipmentName, termText, type Advice } from '@/lib/cargoDocs'
 import { dealSignals } from '@/lib/dealRisk'
-import { mine, todayHere, warnings } from '@/lib/docWarnings'
+import { mine, warnings } from '@/lib/docWarnings'
+import { useToday } from '@/lib/useToday'
 
 const SHOWN = 6
 const ORDER: Advice['step'][] = ['correct', 'fill', 'agree', 'start', 'done']
@@ -35,11 +36,12 @@ function Few({ items, tone = '' }: { items: string[]; tone?: string }) {
 export function HelpCargoPanel() {
   const { book, status, dirty } = useSyncExternalStore(cargo.subscribe, cargo.get, cargo.empty)
   useEffect(() => { void cargo.open() }, [])
+  const today = useToday()
   const rows = useMemo(() => (book?.shipments ?? []).map(s => ({
     id: s.id, deal: s.deal, project: book?.projects.find(p => p.id === s.project)?.name ?? '', advice: adviceOf(s.deal),
-    urgent: mine(warnings(s.deal, todayHere()), s.deal.role).filter(w => w.urgent).map(w => w.title),
+    urgent: mine(warnings(s.deal, today), s.deal.role).filter(w => w.urgent).map(w => w.title),
     signals: dealSignals(s.deal).filter(x => x.level === 'high' && (x.hurts === 'both' || x.hurts === s.deal.role)).map(x => x.title),
-  })).sort((a, b) => ORDER.indexOf(a.advice.step) - ORDER.indexOf(b.advice.step)), [book])
+  })).sort((a, b) => ORDER.indexOf(a.advice.step) - ORDER.indexOf(b.advice.step)), [book, today])
 
   if (!book) {
     return (

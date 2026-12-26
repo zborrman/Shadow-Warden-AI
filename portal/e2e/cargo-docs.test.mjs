@@ -116,6 +116,10 @@ test('contradictions are found', () => {
   has(deal({ invoiceDate: '2026-02-30' }), /not a date/)
   has(deal({ proformaValid: '2026-11-01' }), /expires before/)
   const hs = deal(); hs.lines[0].hs = '73239'; has(hs, /HS code has 6 digits/)
+  for (const [code, ok] of [['090111', 1], ['0901.11-000', 1], ['090111000', 1], ['7323930000', 1], ['73239300001', 1], ['7323930000123', 1], ['7323930', 0], ['73239300001234', 0], ['0901110O0', 0]]) {
+    hs.lines[0].hs = code
+    assert.equal(C.problems(hs).some(p => p.text.includes('an HS code has')), !ok, code)
+  }
   assert.deepEqual(errors(deal({ term: 'FOB' })), [])
 })
 
@@ -733,6 +737,14 @@ test('open steps warn, a tick answers them, and a change withdraws the tick', ()
   assert.equal(N.checklist(moved).find(s => s.id === 'proforma').state, 'changed')
   assert.ok(warned(moved).includes('proforma'))
   assert.equal(N.checklist(moved).find(s => s.id === 'broker').state, 'yes')   // the broker never looked at the account
+  const state = (x, id) => N.checklist(x).find(s => s.id === id).state, line = o => ({ lines: [{ ...d.lines[0], ...o }, ...d.lines.slice(1)] })
+  for (const [id, over] of [['drafts', { blKind: C.BL_KINDS[1][0] }], ['drafts', line({ origin: 'Vietnam' })], ['broker', line({ sku: 'NEW-1' })],
+    ['proforma', { freight: '12.00' }], ['proforma', { insurance: '3.00' }], ['proforma', { discount: '1.00' }]]) {
+    assert.equal(state(d, id), 'yes', id)
+    assert.equal(state({ ...d, ...over }, id), 'changed', `${id}: ${Object.keys(over)}`)
+  }
+  const credit = ready({ payment: 'lc' })
+  assert.deepEqual([state(credit, 'lc'), state({ ...credit, ...line({ price: '9.99' }) }, 'lc')], ['yes', 'changed'])
   assert.deepEqual(N.tick(d, 'proforma', false).steps.proforma, undefined)
   assert.deepEqual(C.readDeal(JSON.parse(JSON.stringify(d))).steps, d.steps)    // saved with the shipment
   const { steps, ...older } = d
@@ -752,6 +764,11 @@ test('the seller is told about originals only when the papers need them, and by 
 })
 
 const hs = (name, code, o = {}) => H.checkLine({ ...C.blankLine(), name, hs: code, ...o }, 1)
+
+test('a national code of nine digits is read like the six that all countries share', () => {
+  for (const code of ['090111', '090111000', '0901.11-000']) { const x = hs('Raw coffee beans', code); assert.deepEqual([x.verdict, x.chapter], [hs('Raw coffee beans', '0901.11').verdict, '09'], code); assert.notEqual(x.verdict, 'broken') }
+  assert.equal(hs('Raw coffee beans', '0901110').verdict, 'broken')
+})
 
 test('a code is read as a heading that exists or does not', () => {
   for (const [code, is] of [['', 'none'], ['73.23', 'broken'], ['7323933', 'broken'], ['73a393', 'broken'], ['770110', 'broken'], ['739990', 'broken'], ['000000', 'broken'], ['980100', 'unknown'], ['7323.93', 'fits'], ['7323 93 00 00', 'fits']])

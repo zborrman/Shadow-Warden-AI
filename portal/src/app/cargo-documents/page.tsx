@@ -20,7 +20,8 @@ import { Risk } from './_components/risk'
 import { FromStore } from './_components/store'
 import { GoodsCheck } from './_components/goodscheck'
 import { Warnings } from './_components/warnings'
-import { mine, todayHere, warnings } from '@/lib/docWarnings'
+import { mine, warnings } from '@/lib/docWarnings'
+import { useToday } from '@/lib/useToday'
 
 const VIEWS = [['projects', 'Projects'], ['details', 'Shipment details'], ['documents', 'Documents'], ['code', 'Goods and HS code'], ['warnings', 'Warnings'], ['check', 'Check a received draft'], ['risk', 'Fraud check'], ['dictionary', 'Dictionary']] as const
 const MAX_FILE = 20_000_000
@@ -71,7 +72,8 @@ export default function CargoDocumentsPage() {
   const change = useCallback((f: (d: Deal) => Deal) => changeBook(b => editShipment(b, id, f)), [changeBook, id])
   const open = useCallback((to: string) => { if (to) changeBook(b => ({ ...b, current: to })); setView('details'); setSaid('') }, [changeBook])
   const list = useMemo(() => (deal ? problems(deal) : []), [deal])
-  const alerts = useMemo(() => (deal ? warnings(deal, todayHere()) : []), [deal])
+  const today = useToday()
+  const alerts = useMemo(() => (deal ? warnings(deal, today) : []), [deal, today])
   const urgent = deal ? mine(alerts, deal.role).filter(w => w.urgent).length : 0
 
   async function openFile(f: File | undefined) {
