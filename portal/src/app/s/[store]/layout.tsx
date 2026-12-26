@@ -5,7 +5,7 @@
 import type { Metadata } from 'next'
 import { cookies, headers } from 'next/headers'
 import { notFound } from 'next/navigation'
-import { negotiateLocale } from '@/lib/storefront/i18n'
+import { dict, negotiateLocale, UI_LOCALES } from '@/lib/storefront/i18n'
 import { PREF_COOKIES } from '@/lib/storefront/prefs'
 import { getStore } from '@/lib/storefront/server'
 import { Shell } from './_components/Shell'
@@ -17,7 +17,12 @@ const IMPERIAL_COUNTRIES = new Set(['US', 'LR', 'MM'])
 export async function generateMetadata(props: { params: Promise<{ store: string }> }): Promise<Metadata> {
   const params = await props.params;
   const store = await getStore(params.store)
-  if (!store) return { title: 'Store not found' }
+  if (!store) {
+    // No store, so no store languages: the buyer's own choice or browser language decides.
+    const locale = negotiateLocale([...UI_LOCALES], (await cookies()).get(PREF_COOKIES.locale)?.value,
+                                   (await headers()).get('accept-language'))
+    return { title: dict(locale).storeNotFound }
+  }
   return { title: store.name, description: store.description || undefined }
 }
 

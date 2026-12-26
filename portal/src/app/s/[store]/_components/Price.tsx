@@ -2,6 +2,7 @@
 import { fmt } from '@/lib/storefront/i18n'
 import { PUBLIC_API } from '@/lib/storefront/orders'
 import type { FeedProduct } from '@/lib/storefront/types'
+import { unitLabel } from '@/lib/storefront/card'
 import { convertUnitPrice } from '@/lib/storefront/units'
 import { cn } from '@/lib/utils'
 import { useStorefront } from './StorefrontProvider'
@@ -21,13 +22,13 @@ export function Price({ product, size = 'md' }: { product: FeedProduct; size?: '
         {money(price.amountMinor, price.currency)}
         {product.unit && (
           <span className="ms-1 font-sans text-xs font-normal text-slate-400">
-            {fmt(t.perUnit, { unit: product.unit })}
+            {fmt(t.perUnit, { unit: unitLabel(t, product.unit) })}
           </span>
         )}
       </p>
       {other && (
         <p className="text-xs text-slate-400">
-          {t.approx} {money(other.amountMinor, price.currency)} {fmt(t.perUnit, { unit: other.unit })}
+          {t.approx} {money(other.amountMinor, price.currency)} {fmt(t.perUnit, { unit: unitLabel(t, other.unit) })}
         </p>
       )}
       {price.fallback && (

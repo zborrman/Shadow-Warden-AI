@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Check, Package, Plus, X } from 'lucide-react'
-import { CARD_COPY, specText, humanize } from '@/lib/storefront/card'
+import { specText, humanize } from '@/lib/storefront/card'
 import { MAX_QTY, useCart } from '@/lib/storefront/cart'
 import type { FeedProduct, VariantCard } from '@/lib/storefront/types'
 import { AskAgent } from './AskAgent'
@@ -15,29 +15,31 @@ import { useStorefront } from './StorefrontProvider'
  * of its own: the cart line is this product at the price shown above it.
  */
 export function VariantList({ cards }: { cards: VariantCard[] }) {
+  const { t } = useStorefront()
   const names = [...new Set(cards.map(c => c.option_summary.trim()).filter(Boolean))]
   if (names.length === 0) return null
   return (
-    <section aria-label={CARD_COPY.variants} className="space-y-1.5">
-      <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">{CARD_COPY.variants}</h3>
+    <section aria-label={t.cardOptions} className="space-y-1.5">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">{t.cardOptions}</h3>
       <ul className="flex flex-wrap gap-1.5">
         {names.map(n => (
           <li key={n} className="max-w-full truncate rounded-md border border-white/10 px-2 py-1 text-xs text-slate-200">{n}</li>
         ))}
       </ul>
-      <p className="text-xs text-slate-400">{CARD_COPY.variantsNote}</p>
+      <p className="text-xs text-slate-400">{t.cardOptionsNote}</p>
     </section>
   )
 }
 
 export function Highlights({ product }: { product: FeedProduct }) {
+  const { t } = useStorefront()
   const items = product.highlights ?? []
   if (items.length === 0) return null
   return (
-    <section aria-label={CARD_COPY.topHighlights} className="space-y-1.5">
+    <section aria-label={t.cardTopHighlights} className="space-y-1.5">
       <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-        {CARD_COPY.topHighlights}
-        <span className="ms-2 font-normal normal-case tracking-normal text-slate-400">· {CARD_COPY.confirmedFromSpecs}</span>
+        {t.cardTopHighlights}
+        <span className="ms-2 font-normal normal-case tracking-normal text-slate-400">· {t.cardConfirmedFromSpecs}</span>
       </h3>
       <ul className="list-disc space-y-1 ps-5 text-sm text-slate-200">
         {items.map(h => <li key={h}>{h}</li>)}
@@ -65,15 +67,15 @@ export function QuickView({ product, onClose }: { product: FeedProduct; onClose:
   }, [onClose])
 
   const specs = Object.entries(product.specs ?? {})
-    .map(([k, v]) => [humanize(k), specText(v)] as const)
+    .map(([k, v]) => [humanize(k), specText(v, t)] as const)
     .filter((r): r is readonly [string, string] => r[1] !== null)
     .slice(0, 4)
 
   return (
-    <section ref={ref} tabIndex={-1} role="region" aria-label={`${CARD_COPY.quickView}: ${name}`}
+    <section ref={ref} tabIndex={-1} role="region" aria-label={`${t.cardQuickView}: ${name}`}
              className="relative grid gap-5 rounded-xl border border-brand-400/30 bg-dark-800 p-4 outline-none
                         sm:grid-cols-[minmax(0,260px)_1fr] sm:p-5">
-      <button type="button" onClick={onClose} aria-label={CARD_COPY.close}
+      <button type="button" onClick={onClose} aria-label={t.cardClosePreview}
               className="absolute end-3 top-3 rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-slate-100
                          focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400">
         <X className="h-4 w-4" aria-hidden />
@@ -109,7 +111,7 @@ export function QuickView({ product, onClose }: { product: FeedProduct; onClose:
             {added ? <Check className="h-4 w-4" aria-hidden /> : <Plus className="h-4 w-4" aria-hidden />}
             {added ? t.addedToCart : t.addToCart}
           </button>
-          <Link href={`${base}/p/${product.id}/`} className="text-sm text-brand-300 hover:underline">{CARD_COPY.openFullPage}</Link>
+          <Link href={`${base}/p/${product.id}/`} className="text-sm text-brand-300 hover:underline">{t.cardOpenFullPage}</Link>
         </div>
       </div>
     </section>

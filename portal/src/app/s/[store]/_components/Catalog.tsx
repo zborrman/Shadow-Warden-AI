@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Package, Plus, Search, SlidersHorizontal } from 'lucide-react'
-import { buildFacets, CARD_COPY, productFacetValues, useColumns } from '@/lib/storefront/card'
+import { buildFacets, facetLabel, productFacetValues, useColumns } from '@/lib/storefront/card'
 import { useCart } from '@/lib/storefront/cart'
 import { fmt } from '@/lib/storefront/i18n'
 import { cn } from '@/lib/utils'
@@ -75,8 +75,8 @@ export function ProductCard({ product, onQuickView, open }: {
             <span className={soldOut ? 'text-red-400' : 'text-slate-400'}>
               {soldOut ? t.outOfStock : fmt(t.available, { n: product.available })}
             </span>
-            {options > 1 && <span className="rounded-full border border-white/10 px-1.5 text-[11px] text-slate-300">{CARD_COPY.variantsCount(options)}</span>}
-            {product.badges?.includes('Verified specs') && <span className="text-emerald-400">Verified specs</span>}
+            {options > 1 && <span className="rounded-full border border-white/10 px-1.5 text-[11px] text-slate-300">{fmt(t.cardOptionsCount, { n: options })}</span>}
+            {product.badges?.includes('Verified specs') && <span className="text-emerald-400">{t.verifiedSpecs}</span>}
           </div>
         </div>
       </Link>
@@ -85,7 +85,7 @@ export function ProductCard({ product, onQuickView, open }: {
           <button type="button" onClick={() => onQuickView(product.id)} aria-expanded={!!open}
                   className="whitespace-nowrap text-xs text-brand-300 hover:underline focus-visible:outline-none focus-visible:ring-2
                              focus-visible:ring-brand-400">
-            {CARD_COPY.quickView}
+            {t.cardQuickView}
           </button>
         ) : (
           <span className="text-xs text-brand-300" aria-live="polite">{inCart > 0 ? fmt(t.inCart, { n: inCart }) : ''}</span>
@@ -123,6 +123,7 @@ export function Catalog({ feed }: { feed: Feed }) {
     return feed.products.filter(p => !allowed || allowed.has(p.category_id) || (p.category_ids ?? []).some(id => allowed.has(id)))
   }, [feed.products, category, trees])
   const facets = useMemo(() => buildFacets(inCategory), [inCategory])
+  const booleanFacets = useMemo(() => new Set(facets.filter(f => f.boolean).map(f => f.key)), [facets])
   const activeFilters = Object.values(picked).reduce((n, v) => n + v.length, 0)
 
   const shown = useMemo(() => {
@@ -131,8 +132,8 @@ export function Catalog({ feed }: { feed: Feed }) {
       (!inStock || p.available > 0)
       && (!q || `${nameOf(p)} ${descriptionOf(p)} ${p.name}`.toLocaleLowerCase().includes(q))
       && Object.entries(picked).every(([k, vals]) =>
-        vals.length === 0 || productFacetValues(p, k).some(v => vals.includes(v))))
-  }, [inCategory, inStock, query, picked, nameOf, descriptionOf])
+        vals.length === 0 || productFacetValues(p, k, booleanFacets.has(k)).some(v => vals.includes(v))))
+  }, [inCategory, inStock, query, picked, nameOf, descriptionOf, booleanFacets])
 
   return (
     <div className="space-y-5">
@@ -165,7 +166,7 @@ export function Catalog({ feed }: { feed: Feed }) {
           <details className="mb-4 rounded-xl border border-white/10 bg-dark-800 p-3 lg:sticky lg:top-4 lg:mb-0 lg:w-56
                               lg:shrink-0 lg:[&>summary]:pointer-events-none" open>
             <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-slate-100">
-              <SlidersHorizontal className="h-4 w-4" aria-hidden />{CARD_COPY.filters}
+              <SlidersHorizontal className="h-4 w-4" aria-hidden />{t.cardFilters}
               {activeFilters > 0 && <span className="rounded-full bg-brand-500 px-1.5 text-xs text-dark-950">{activeFilters}</span>}
             </summary>
             <div className="mt-3 space-y-4">
@@ -181,14 +182,14 @@ export function Catalog({ feed }: { feed: Feed }) {
                                if (e.target.checked) cur.add(v); else cur.delete(v)
                                return { ...prev, [f.key]: [...cur] }
                              })} />
-                      <span className="truncate">{v}</span>
+                      <span className="truncate">{facetLabel(t, v)}</span>
                     </label>
                   ))}
                 </fieldset>
               ))}
               {activeFilters > 0 && (
                 <button type="button" onClick={() => setPicked({})} className="text-xs text-brand-300 hover:underline">
-                  {CARD_COPY.clearFilters}
+                  {t.cardClearFilters}
                 </button>
               )}
             </div>
@@ -201,7 +202,7 @@ export function Catalog({ feed }: { feed: Feed }) {
               <p>{t.noProducts}</p>
               {activeFilters > 0 && (
                 <button type="button" onClick={() => setPicked({})} className="mt-2 text-brand-300 hover:underline">
-                  {CARD_COPY.clearFilters}
+                  {t.cardClearFilters}
                 </button>
               )}
             </div>
