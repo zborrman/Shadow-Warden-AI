@@ -16,7 +16,8 @@ const swap = (js, name, to) => js.replace(new RegExp(`(['"])\\./${name}\\1`), JS
 const gtin = url(compile('../src/lib/gtin.ts'))
 const codes = url(swap(compile('../src/lib/packBarcode.ts'), 'gtin', gtin).replace(/(['"])jsbarcode\1/, JSON.stringify(import.meta.resolve('jsbarcode'))))
 const B = await import(codes)
-const arts = url(swap(swap(swap(compile('../src/lib/packArt.ts'), 'packStyles', styles), 'packMarks', marks), 'packBarcode', codes))
+const shapes = url(compile('../src/lib/packShapes.ts'))
+const arts = url(swap(swap(swap(swap(compile('../src/lib/packArt.ts'), 'packShapes', shapes), 'packStyles', styles), 'packMarks', marks), 'packBarcode', codes))
 const A = await import(arts)
 const S = await import(url(swap(compile('../src/lib/packSets.ts'), 'packArt', arts).replace(/(['"])\.\/packStyles\1/, JSON.stringify(styles)).replace(/(['"])\.\/packLook\1/, JSON.stringify(looks))))
 
