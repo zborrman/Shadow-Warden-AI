@@ -14,7 +14,7 @@ import hashlib
 import json
 import os
 import zlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
@@ -32,9 +32,15 @@ register("m2m_store", "cargo_documents", """
         sealed_book BLOB NOT NULL,
         updated_at  TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS m2m_cargo_closed (
+        tenant_id TEXT PRIMARY KEY,
+        closed_at TEXT NOT NULL
+    );
 """)
 
 PURGE_SQL = {"cargo_documents": "DELETE FROM m2m_cargo_documents WHERE tenant_id=?"}
+# How long a closed account refuses a first save. Only a request already under way can still come.
+CLOSED_FOR = timedelta(days=1)
 MAX_BYTES = 4_000_000
 MAX_PROJECTS, MAX_SHIPMENTS = 50, 100  # BOOK in portal/src/lib/cargoDocs.ts
 
@@ -87,6 +93,18 @@ def parse(raw: bytes) -> tuple[str, int, dict[str, Any]]:
 
 
 def load(tenant_id: str) -> dict[str, Any]:
+    _cipher()  # without a key nothing can be saved, so an empty book must not open for editing either
+    return _read(tenant_id)
+
+
+def mark_closed(con: Any, tenant_id: str) -> None:
+    """Part of the closure purge, in its transaction: a first save under way must not store the book again."""
+    now = datetime.now(UTC)
+    con.execute("DELETE FROM m2m_cargo_closed WHERE closed_at<=?", ((now - CLOSED_FOR).isoformat(),))
+    con.execute("INSERT OR REPLACE INTO m2m_cargo_closed(tenant_id, closed_at) VALUES(?,?)", (tenant_id, now.isoformat()))
+
+
+def _read(tenant_id: str) -> dict[str, Any]:
     with _db_lock, _conn() as con:
         row = con.execute("SELECT revision, sealed_book, updated_at FROM m2m_cargo_documents WHERE tenant_id=?",
                           (tenant_id,)).fetchone()
@@ -106,7 +124,8 @@ def save(tenant_id: str, revision: int, book: dict[str, Any]) -> dict[str, Any]:
     plain = json.dumps(book, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "replace")
     nonce = os.urandom(12)
     sealed = nonce + _cipher().encrypt(nonce, zlib.compress(plain), _aad(tenant_id))
-    now = datetime.now(UTC).isoformat()
+    at = datetime.now(UTC)
+    now, open_since = at.isoformat(), (at - CLOSED_FOR).isoformat()
     with _db_lock, _conn() as con:
         if revision:
             done = con.execute(
@@ -114,8 +133,10 @@ def save(tenant_id: str, revision: int, book: dict[str, Any]) -> dict[str, Any]:
                 " WHERE tenant_id=? AND revision=?", (sealed, now, tenant_id, revision)).rowcount
         else:
             done = con.execute(
-                "INSERT INTO m2m_cargo_documents(tenant_id, revision, sealed_book, updated_at) VALUES(?,1,?,?)"
-                " ON CONFLICT(tenant_id) DO NOTHING", (tenant_id, sealed, now)).rowcount
+                "INSERT INTO m2m_cargo_documents(tenant_id, revision, sealed_book, updated_at)"
+                " SELECT ?,1,?,? WHERE NOT EXISTS"
+                " (SELECT 1 FROM m2m_cargo_closed WHERE tenant_id=? AND closed_at>?)"
+                " ON CONFLICT(tenant_id) DO NOTHING", (tenant_id, sealed, now, tenant_id, open_since)).rowcount
     if done != 1:
         raise CargoConflictError
     return {"revision": revision + 1, "updated_at": now}
@@ -124,7 +145,7 @@ def save(tenant_id: str, revision: int, book: dict[str, Any]) -> dict[str, Any]:
 def export_tenant(tenant_id: str) -> dict[str, Any]:
     """The opened book. One that cannot be opened is said to be so, never shown as empty."""
     try:
-        kept = load(tenant_id)
+        kept = _read(tenant_id)
     except (CargoSealError, InsecureKeyError):
         return {"cargo_documents": {"error": "Saved, but could not be opened. Contact support."}}
     return {"cargo_documents": {"updated_at": kept["updated_at"], **kept["book"]} if kept["book"] else None}

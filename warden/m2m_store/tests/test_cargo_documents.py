@@ -69,6 +69,7 @@ def test_without_a_key_nothing_is_stored(portal, monkeypatch):
     def no_key(*_a, **_k):
         raise InsecureKeyError("no key")
     monkeypatch.setattr(cargo, "resolve_key", no_key)
+    assert portal.get(URL, headers=_as()).status_code == 503  # no empty book to type into in vain
     assert _put(portal, _book()).status_code == 503
     assert _row() is None
     assert closure.export_tenant("tenant-a")["cargo_documents"] is None  # nothing stored needs no key
@@ -145,3 +146,17 @@ def test_the_account_export_holds_it_and_closing_removes_only_ones_own(portal):
     assert "sealed" not in closure.dumps(data)
     assert closure.purge_tenant("tenant-a")["cargo_documents"] == 1
     assert _row() is None and _row("tenant-b") is not None
+
+
+def test_a_first_save_under_way_does_not_outlive_the_account(fresh, monkeypatch):
+    closure.purge_tenant("tenant-a")
+    with pytest.raises(cargo.CargoConflictError):
+        cargo.save("tenant-a", 0, _book())
+    assert _row() is None
+    assert cargo.save("tenant-b", 0, _book())["revision"] == 1  # nobody else is held up
+    # The mark is short-lived, and the next closure sweeps old ones.
+    monkeypatch.setattr(cargo, "CLOSED_FOR", cargo.timedelta(0))
+    assert cargo.save("tenant-a", 0, _book())["revision"] == 1
+    closure.purge_tenant("tenant-b")
+    with _db_lock, _conn() as con:
+        assert [r["tenant_id"] for r in con.execute("SELECT tenant_id FROM m2m_cargo_closed")] == ["tenant-b"]

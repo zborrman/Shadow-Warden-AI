@@ -3,7 +3,7 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { Panel } from '@/components/ui/settings'
 import {
-  BALANCES, BL_KINDS, CISG, CURRENCIES, LIMITS, MODES, PAYMENTS, PRODUCT_PAPERS, TERMS, blankLine, blankPack, kilos, lineTotal, money, packing, scaled,
+  BALANCES, BL_KINDS, CISG, CURRENCIES, LIMITS, MODES, PAYMENTS, PRODUCT_PAPERS, TERMS, blankLine, blankPack, dropPacks, kilos, lineTotal, money, packing, scaled,
   type Deal, type Line, type Pack, type Party,
 } from '@/lib/cargoDocs'
 import { Area, Box, Field, Grid, Pick, Tick } from './fields'
@@ -81,7 +81,7 @@ export function Details({ deal, change }: P) {
                 <legend className="sr-only">Item {i + 1}</legend>
                 <div className="flex items-end gap-2">
                   <div className="min-w-0 flex-1"><Field label={`Item ${i + 1}, description`} max={600} value={l.name} onChange={v => line(l.id, { name: v })} /></div>
-                  {deal.lines.length > 1 && <Drop what={`item ${i + 1}`} onClick={() => change(d => ({ ...d, lines: d.lines.filter(x => x.id !== l.id), packs: d.packs.filter(k => k.line !== l.id) }))} />}
+                  {deal.lines.length > 1 && <Drop what={`item ${i + 1}`} onClick={() => change(d => ({ ...d, lines: d.lines.filter(x => x.id !== l.id), packs: dropPacks(d.packs, k => k.line === l.id) }))} />}
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
                   <Field label="Item no." value={l.sku} onChange={v => line(l.id, { sku: v })} />
@@ -115,7 +115,7 @@ export function Details({ deal, change }: P) {
                   <Pick label={`Row ${i + 1}, item`} value={k.line} onChange={v => pack(k.id, { line: v })}
                         options={[...(k.line ? [] : [['', 'Choose an item'] as const]), ...deal.lines.map((l, j) => [l.id, `${j + 1}. ${l.name.trim().slice(0, 80) || 'No description yet'}`] as const)]} />
                 </div>
-                <Drop what={`packing row ${i + 1}`} onClick={() => change(d => ({ ...d, packs: d.packs.filter(x => x.id !== k.id) }))} />
+                <Drop what={`packing row ${i + 1}`} onClick={() => change(d => ({ ...d, packs: dropPacks(d.packs, x => x.id === k.id) }))} />
               </div>
               {i > 0 && <Tick label="Inside the same packages as the row above" checked={k.shared} onChange={v => pack(k.id, { shared: v })} />}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

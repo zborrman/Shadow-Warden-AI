@@ -139,10 +139,16 @@ function pairs(s: Sheet, rows: [string, string][], label: number, bold = false) 
   const size = 9, step = size * PT * 1.3
   for (const [k, v] of rows) {
     const a = s.wrap(k, label - 3, size), b = s.wrap(v, W - 2 * M - label, size, bold), n = Math.max(a.length, b.length)
-    s.room(n * step + 1)
-    a.forEach((l, i) => s.print(l, M, s.y + size * PT + i * step, size, { grey: true }))
-    b.forEach((l, i) => s.print(l, M + label, s.y + size * PT + i * step, size, { bold }))
-    s.y += n * step + 0.8
+    // A row stays whole. Only one taller than a page is split.
+    const whole = n * step + 1 <= H - FOOT - M
+    if (whole) s.room(n * step + 1)
+    for (let i = 0; i < n; i++) {
+      if (!whole) s.room(step)
+      s.print(a[i] ?? '', M, s.y + size * PT, size, { grey: true })
+      s.print(b[i] ?? '', M + label, s.y + size * PT, size, { bold })
+      s.y += step
+    }
+    s.y += 0.8
   }
   s.y += 3
 }
@@ -176,13 +182,16 @@ function one(s: Sheet, d: Doc, draft: boolean, made: string) {
   if (d.sums.length) pairs(s, d.sums, 72, true)
   for (const c of d.clauses) { s.room(12); s.text(c.title, 10, { bold: true, after: 0.5 }); c.text.forEach(p => s.text(p, 9, { after: 1 })); s.y += 2 }
   if (d.sign.length) {
-    s.room(26)
+    const labels = d.sign.slice(0, 2).map(l => s.wrap(l, wide, 8)), n = Math.max(...labels.map(l => l.length)), tall = 20 + n * 3.7
+    s.room(tall <= H - FOOT - M ? Math.max(26, tall) : 26)
     s.y += 16
-    d.sign.slice(0, 2).forEach((l, i) => {
-      const x = M + i * (wide + 6)
-      s.doc.setDrawColor(60).setLineWidth(0.2).line(x, s.y, x + wide, s.y)
-      s.wrap(l, wide, 8).slice(0, 3).forEach((p, k) => s.print(p, x, s.y + 4 + k * 3.7, 8, { grey: true }))
-    })
+    labels.forEach((_, i) => { const x = M + i * (wide + 6); s.doc.setDrawColor(60).setLineWidth(0.2).line(x, s.y, x + wide, s.y) })
+    s.y += 4
+    for (let k = 0; k < n; k++) {
+      s.room(3.7)
+      labels.forEach((l, i) => s.print(l[k] ?? '', M + i * (wide + 6), s.y, 8, { grey: true }))
+      s.y += 3.7
+    }
   }
   const last = s.doc.getNumberOfPages(), end = s.y
   for (let p = first; p <= last; p++) {

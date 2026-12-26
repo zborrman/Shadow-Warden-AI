@@ -44,9 +44,11 @@ from; when another tab or colleague saved in between, it is refused and the edit
 the seller loads the saved version. The whole record is saved at once, so two people working at the same
 time will meet this. Nothing is sent before a load has succeeded, so a failed load cannot erase the saved
 copy. The record is limited to 4 MB.
+Signing out saves once more. If that does not work, the seller is asked before the edits are lost. After an
+account is closed, a mark (tenant id and time, one day) stops a save that was already under way.
 
 **Files.** Everything can also be saved to a file. Opening one adds to what is there and replaces nothing;
-projects with the same name become one. Browser storage is not used. The store is read through existing
+projects with the same name become one. A file over a limit is refused with the limit named, never cut. Browser storage is not used. The store is read through existing
 GET routes. Prices are never converted: a product without a price in the deal's currency comes without one.
 
 ## Known limits

@@ -8,7 +8,7 @@ import { TopBar } from '@/components/layout/TopBar'
 import { Panel } from '@/components/ui/settings'
 import { cargo } from '@/lib/cargoStore'
 import type { Status } from '@/lib/cargoSync'
-import { BOOK, CHECKED, addShipment, count, cubic, editShipment, joinBooks, kilos, money, moveShipment, packing, problems, readBook, shipmentName, shipmentOf, totals, type Book, type Deal } from '@/lib/cargoDocs'
+import { BOOK, CHECKED, addShipment, count, cubic, editShipment, joinBooks, kilos, money, moveShipment, overLimit, packing, problems, readBook, shipmentName, shipmentOf, totals, type Book, type Deal } from '@/lib/cargoDocs'
 import { Details } from './_components/details'
 import { Documents } from './_components/documents'
 import { Compare } from './_components/compare'
@@ -58,12 +58,16 @@ export default function CargoDocumentsPage() {
 
   async function openFile(f: File | undefined) {
     if (!f || !book) return
-    let next: Book | null = null
-    try { if (f.size <= MAX_FILE) next = readBook(JSON.parse(await f.text())) } catch { /* said below */ }
+    let next: Book | null = null, over = ''
+    try { if (f.size <= MAX_FILE) { const raw: unknown = JSON.parse(await f.text()); over = overLimit(raw); next = readBook(raw) } } catch { /* said below */ }
+    if (over) { setSaid(`The file has ${over}. Nothing was changed.`); return }
     if (!next) { setSaid('This is not a file saved from this screen. Nothing was changed.'); return }
-    const both = joinBooks(book, next)
+    // Joined with the book as it is now, not as it was before the file was read.
+    const more = next
+    let both = null as Book | null, asked = false
+    changeBook(b => { asked = true; both = joinBooks(b, more); return both ?? b })
+    if (!asked) { setSaid('Your shipments are not loaded, so the file was not added. Open it again when they are.'); return }
     if (!both) { setSaid(`The file does not fit: there is room for ${BOOK.shipments} shipments and ${BOOK.projects} projects. Nothing was changed.`); return }
-    changeBook(() => both)
     setView('projects')
     setSaid(`Added from ${f.name}: ${next.shipments.length === 1 ? '1 shipment' : `${next.shipments.length} shipments`}.`)
   }

@@ -6,7 +6,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Panel } from '@/components/ui/settings'
 import { storeApi, type StoreProduct } from '@/lib/storeApi'
 import { fromMinor } from '@/lib/money'
-import { LIMITS, blankLine, blankPack, type Deal } from '@/lib/cargoDocs'
+import { addGoods, blankLine, roomForGoods, type Deal } from '@/lib/cargoDocs'
 import { Box, Pick, Tick } from './fields'
 
 /** The store's price in the currency of the deal, or '' when it has none. Nothing is converted. */
@@ -42,13 +42,8 @@ export function FromStore({ deal, change }: { deal: Deal; change: (f: (d: Deal) 
 
   function add() {
     const list = (goods.data ?? []).filter(p => picked.includes(p.id))
-    const free = LIMITS.lines - deal.lines.filter(l => l.name.trim() || l.qty.trim() || l.price.trim()).length
-    const lines = list.slice(0, Math.max(0, free)).map(p => ({ ...blankLine(), name: p.name.trim(), sku: p.sku ?? '', unit: p.unit || 'pcs', price: priceIn(p, deal.currency) }))
-    change(d => {
-      // Untouched rows make room for the copied ones.
-      const keep = d.lines.filter(l => l.name.trim() || l.qty.trim() || l.price.trim()), ids = new Set(keep.map(l => l.id))
-      return { ...d, lines: [...keep, ...lines], packs: [...d.packs.filter(k => ids.has(k.line)), ...lines.map(l => blankPack(l.id))].slice(0, LIMITS.packs) }
-    })
+    const lines = list.slice(0, roomForGoods(deal)).map(p => ({ ...blankLine(), name: p.name.trim(), sku: p.sku ?? '', unit: p.unit || 'pcs', price: priceIn(p, deal.currency) }))
+    change(d => addGoods(d, lines))
     const none = lines.filter(l => !l.price).length
     setSaid(`Added ${lines.length}. ${none ? `${none} without a price in ${deal.currency}. ` : ''}These are store prices: change them to the prices of this deal, and add quantity, HS code and origin.`)
     setPicked([])

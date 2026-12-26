@@ -307,7 +307,7 @@ const refuse = (status, error) => Object.assign(new Error('refused'), { response
 function server(book = null) {
   const s = { owner: 'a', revision: book ? 1 : 0, book, loads: 0, saves: 0, fail: null }
   s.wire = {
-    blank: C.blankBook, read: C.readBook,
+    blank: C.blankBook, read: C.readBook, discard: () => { s.asked = (s.asked ?? 0) + 1; return s.discard ?? true },
     load: async () => { s.loads++; if (s.fail) throw s.fail; return { owner: s.owner, revision: s.revision, book: structuredClone(s.book) } },
     save: async body => {
       s.saves++
@@ -409,8 +409,8 @@ test('an unreachable server is tried again; a refusal is not', async () => {
 test('signing out saves once more and leaves nothing for the next account', async () => {
   const s = server(), c = await opened(s, 10_000)
   c.edit(named('One'))
-  await c.leave()
-  assert.deepEqual([names(s.book), c.get().book, c.get().dirty], [['One'], null, false])
+  assert.equal(await c.leave(), true)
+  assert.deepEqual([names(s.book), c.get().book, c.get().dirty, s.asked], [['One'], null, false, undefined])
   // Another account signed in on another tab: the first one's book goes, and is not saved there.
   await c.open()
   c.edit(named('Two'))
@@ -427,4 +427,100 @@ test('signing out ends and drops the book even when the server never answers', a
   assert.deepEqual([c.get().book, c.get().dirty], [null, false])
   await c.open()
   assert.deepEqual([names(c.get().book), c.get().status], [[], 'saved'])
+})
+
+test('signing out never loses unsaved edits without asking', async () => {
+  const conflict = async s => { s.revision++; s.book = named('Theirs')(C.blankBook()) }
+  const down = async s => { s.fail = new Error('offline') }
+  const refused = async s => { s.fail = refuse(413) }
+  for (const [spoil, status] of [[conflict, 'conflict'], [down, 'offline'], [refused, 'refused']]) {
+    const s = server(), c = await opened(s, 10_000, 10_000)
+    c.edit(named('Mine'))
+    await spoil(s)
+    s.discard = false
+    assert.equal(await c.leave(), false, status)
+    assert.deepEqual([c.get().status, names(c.get().book), c.get().dirty, s.asked], [status, ['Mine'], true, 1])
+    s.discard = true
+    assert.equal(await c.leave(), true)
+    assert.deepEqual([c.get().book, c.get().dirty, s.asked], [null, false, 2])
+  }
+})
+
+test('several lost answers in a row are not a conflict', async () => {
+  const s = server(), c = await opened(s, 10_000, 10_000)
+  s.lose = true
+  c.edit(named('One')); await c.flush()                       // stored, answer lost
+  assert.deepEqual([s.revision, c.get().status], [1, 'offline'])
+  s.fail = new Error('offline')
+  c.edit(named('Two')); await c.flush()                       // refused or never arrived, answer lost too
+  s.fail = null
+  await c.flush(); await wait(30); await c.flush()
+  assert.deepEqual([c.get().status, names(s.book), s.revision], ['saved', ['One', 'Two'], 2])
+})
+
+test('a removed packing row hands its package to the next row that shares it', () => {
+  const d = deal(), [a, b] = d.packs, other = { ...C.blankPack('x'), count: '3' }
+  const [head, ...rest] = C.dropPacks([a, b, { ...b, id: 'c' }, other], k => k.id === a.id)
+  assert.deepEqual([head.id, head.shared, head.count, head.gross, head.l, head.each, head.net], [b.id, false, '50', '7.25', '40', '24', '0.5'])
+  assert.deepEqual(rest, [{ ...b, id: 'c' }, other])
+  assert.deepEqual(C.dropPacks([other, a, b], k => k.id === 'none'), [other, a, b])
+  assert.deepEqual(C.dropPacks([other, a, b], k => k.id === other.id), [a, b])
+  assert.deepEqual(C.dropPacks([a, b, other], k => k.id === b.id), [a, other])
+})
+
+test('products from the store replace only rows nobody has typed in', () => {
+  const add = d => C.addGoods(d, [{ ...C.blankLine(), name: 'New' }])
+  const fresh = add(C.blankDeal())
+  assert.deepEqual([fresh.lines.map(l => l.name), fresh.packs.length], [['New'], 1])
+  for (const over of [{ sku: 'A' }, { hs: '960390' }, { origin: 'China' }, { unit: 'kg' }]) {
+    const d = C.blankDeal(); d.lines[0] = { ...d.lines[0], ...over }
+    const back = add(d)
+    assert.deepEqual([back.lines.length, back.lines[0], back.packs.length], [2, d.lines[0], 2])
+  }
+  const packed = C.blankDeal(); packed.packs[0] = { ...packed.packs[0], gross: '5' }
+  assert.deepEqual(add(packed).packs[0], packed.packs[0])
+  const full = { ...C.blankDeal(), lines: Array.from({ length: C.LIMITS.lines }, () => ({ ...C.blankLine(), sku: 'A' })) }
+  assert.equal(C.roomForGoods(full), 0)
+  assert.equal(add(full).lines.length, C.LIMITS.lines)
+})
+
+test('an item that is in no package leaves no partial weight on the invoices', () => {
+  const d = deal(); d.packs.pop()
+  assert.deepEqual(C.build(d, 'invoice').missing, ['item 2: packing'])
+  const weight = x => C.build(x, 'proforma').sums.filter(s => s[0] === 'Gross weight').length
+  assert.deepEqual([weight(d), weight(deal())], [0, 1])
+})
+
+test('a file over a limit is refused with the limit named, never cut', () => {
+  const book = over => { const b = C.blankBook(); b.shipments[0].deal = { ...b.shipments[0].deal, ...over }; return b }
+  const rows = n => Array.from({ length: n }, () => C.blankLine())
+  for (const [over, re] of [[{ lines: rows(201) }, /200 items/], [{ packs: rows(301) }, /300 packing rows/], [{ extra: 'x'.repeat(2001) }, /2000 characters/], [{ lines: [{ ...C.blankLine(), name: 'x'.repeat(2001) }] }, /2000 characters/]]) {
+    assert.match(C.overLimit(book(over)), re)
+    assert.equal(C.readBook(book(over)), null)
+  }
+  assert.match(C.overLimit({ ...book({}), projects: [{ id: 'p', name: 'x'.repeat(81) }] }), /project name/)
+  const fits = book({ lines: rows(200), extra: 'x'.repeat(2000) })
+  assert.equal(C.overLimit(fits), '')
+  assert.equal(C.readBook(fits).shipments[0].deal.lines.length, 200)
+})
+
+test('long payment terms and long signature names are printed to the last line', () => {
+  const words = n => Array.from({ length: n }, (_, i) => `line${i}z`)
+  const d = deal({ payment: 'other', payText: words(150).join('\n') })
+  const base = C.build(deal(), 'invoice')
+  const shown = doc => {
+    const seen = []
+    const pdf = PDF.cargoPdf([{ doc, draft: false }], '2026-12-26')
+    for (const page of pdf.internal.pages.slice(1)) for (const op of page) { const m = /\((.*)\) Tj/.exec(op); if (m) seen.push(m[1]) }
+    // Every baseline is on the page: y in points from the bottom, above the edge.
+    const ys = pdf.internal.pages.slice(1).flatMap(page => page.flatMap(op => [...String(op).matchAll(/([\d.-]+) ([\d.-]+) Td/g)].map(m => Number(m[2]))))
+    assert.ok(ys.length && Math.min(...ys) > 0, 'text below the page edge')
+    return seen.join('|')
+  }
+  const facts = shown(C.build(d, 'invoice'))
+  for (const w of words(150)) assert.ok(facts.includes(w), w)
+  for (const n of [4, 150]) {
+    const signed = shown({ ...base, sign: [`${words(n).join('\n')}, name, date and signature`] })
+    for (const w of [...words(n), 'signature']) assert.ok(signed.includes(w), `${n}: ${w}`)
+  }
 })

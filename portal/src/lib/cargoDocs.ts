@@ -97,6 +97,31 @@ export const newId = () => `${Date.now().toString(36)}${(++made).toString(36)}`
 export const blankParty = (): Party => ({ name: '', address: '', country: '', taxId: '', contact: '', email: '', phone: '' })
 export const blankLine = (): Line => ({ id: newId(), sku: '', name: '', hs: '', origin: '', qty: '', unit: 'pcs', price: '' })
 export const blankPack = (line = ''): Pack => ({ id: newId(), line, shared: false, kind: 'Carton', count: '', each: '', net: '', gross: '', l: '', w: '', h: '', marks: '' })
+/** Removes packing rows. When the row that holds the package goes, the next one sharing it takes the package over. */
+export function dropPacks(packs: Pack[], gone: (k: Pack) => boolean): Pack[] {
+  let lost: Pack | null = null
+  return packs.flatMap((k, i) => {
+    const head = !k.shared || i === 0
+    if (head) lost = null
+    if (gone(k)) { if (head) lost = k; return [] }
+    if (!lost || head) return [k]
+    const { kind, count, gross, l, w, h, marks } = lost
+    lost = null
+    return [{ ...k, shared: false, kind, count, gross, l, w, h, marks: k.marks || marks }]
+  })
+}
+/** Item rows nobody has typed in, neither in the item nor in its packing. */
+function untouchedLines(d: Deal): Set<string> {
+  const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b)
+  return new Set(d.lines.filter(l => same(l, { ...blankLine(), id: l.id }) && d.packs.every(k => k.line !== l.id || same(k, { ...blankPack(l.id), id: k.id }))).map(l => l.id))
+}
+/** How many items can still be added when the untouched rows make room. */
+export const roomForGoods = (d: Deal) => LIMITS.lines - d.lines.length + untouchedLines(d).size
+/** Adds items, each with an empty packing row, in place of the untouched ones. */
+export function addGoods(d: Deal, goods: Line[]): Deal {
+  const empty = untouchedLines(d), lines = goods.slice(0, roomForGoods(d))
+  return { ...d, lines: [...d.lines.filter(l => !empty.has(l.id)), ...lines], packs: [...dropPacks(d.packs, k => empty.has(k.line)), ...lines.map(l => blankPack(l.id))].slice(0, LIMITS.packs) }
+}
 const blankReceived = (): Received => ({ source: '', description: '', hs: '', packages: '', gross: '', net: '', volume: '', amount: '', currency: '', invoiceNo: '', container: '', consignee: '' })
 export function blankDeal(): Deal {
   const line = blankLine()
@@ -428,7 +453,8 @@ export function build(d: Deal, id: string): Doc | null {
     }),
   })
   // An item that no package holds would silently vanish from the packing list.
-  const allPacked = () => d.lines.forEach((l, i) => { if (!d.packs.some(k => k.line === l.id)) gap(`item ${i + 1}: packing`) })
+  const isPacked = (l: Line) => d.packs.some(k => k.line === l.id)
+  const allPacked = () => d.lines.forEach((l, i) => { if (!isPacked(l)) gap(`item ${i + 1}: packing`) })
   const route = (must: boolean): [string, string][] => [
     ['Transport', mode], ...maybe('Carrier or forwarder', d.carrier), ...maybe('Vessel, flight or vehicle', d.vessel),
     ...(must ? [['Place of loading', need(d.loading, 'place of loading')], ['Place of discharge or delivery', need(d.discharge, 'place of discharge')]] as [string, string][]
@@ -474,10 +500,10 @@ export function build(d: Deal, id: string): Doc | null {
     case 'proforma': return make({
       title: 'Proforma invoice', number: need(d.proformaNo, 'proforma number'), notice: 'Not a final invoice. Not for customs value or tax records.',
       facts: [['Date', need(d.proformaDate, 'proforma date')], ['Valid until', need(d.proformaValid, 'proforma valid until')], ...contractRef(), ...maybe('Buyer’s order', d.poNo), ['Delivery', rule()], ...maybe('Expected shipment', d.shipDate), pay()],
-      parties: both(), tables: [priced(false)], sums: [...amounts(), ...(p.gross !== null ? [['Gross weight', `${kilos(p.gross)} kg`] as [string, string]] : [])],
+      parties: both(), tables: [priced(false)], sums: [...amounts(), ...(p.gross !== null && d.lines.every(isPacked) ? [['Gross weight', `${kilos(p.gross)} kg`] as [string, string]] : [])],
       clauses: [...bank(true), ...extra()], sign: ['For the seller: name, date, signature'],
     })
-    case 'invoice': return make({
+    case 'invoice': allPacked(); return make({
       title: 'Commercial invoice', number: need(d.invoiceNo, 'invoice number'),
       facts: [['Date', need(d.invoiceDate, 'invoice date')], ...contractRef(), ...maybe('Buyer’s order', d.poNo), ['Delivery', rule()], ...route(false), pay()],
       parties: both(), tables: [priced(true)], sums: [...amounts(), ...weights()], clauses: [...bank(true), ...extra()], sign: ['For the seller: name, date, signature'],
@@ -728,11 +754,25 @@ export function documentsOf(d: Deal): { entry: Entry; state: State }[] {
   return DOCS.flatMap(entry => { const state = wanted(entry, d) ? stateOf(d, entry.id, list) : null; return state ? [{ entry, state }] : [] })
 }
 
+/** The limit a file goes over, in words, or ''. Reading it would cut something off. */
+export function overLimit(raw: unknown): string {
+  if (!isRecord(raw) || !Array.isArray(raw.projects) || !Array.isArray(raw.shipments)) return ''
+  const long = (v: unknown, depth: number): boolean => typeof v === 'string' ? v.length > LIMITS.text : depth > 0 && typeof v === 'object' && v !== null && Object.values(v).some(x => long(x, depth - 1))
+  const over = (k: 'lines' | 'packs') => (raw.shipments as unknown[]).some(s => isRecord(s) && isRecord(s.deal) && Array.isArray(s.deal[k]) && s.deal[k].length > LIMITS[k])
+  if (raw.shipments.length > BOOK.shipments) return `more than ${BOOK.shipments} shipments`
+  if (raw.projects.length > BOOK.projects) return `more than ${BOOK.projects} projects`
+  if (raw.projects.some(p => isRecord(p) && typeof p.name === 'string' && p.name.trim().replace(/\s+/g, ' ').length > BOOK.name)) return `a project name longer than ${BOOK.name} characters`
+  if (over('lines')) return `a shipment with more than ${LIMITS.lines} items`
+  if (over('packs')) return `a shipment with more than ${LIMITS.packs} packing rows`
+  // deal → rows → row → field
+  return raw.shipments.some(s => isRecord(s) && long(s.deal, 3)) ? `a text longer than ${LIMITS.text} characters` : ''
+}
+
 /** Turns saved data into projects and shipments, with new ids. Null when any part is something else:
  *  a file is opened whole or not at all, so nothing in it is lost without a word. */
 export function readBook(raw: unknown): Book | null {
   if (!isRecord(raw) || !Array.isArray(raw.projects) || !Array.isArray(raw.shipments)) return null
-  if (!raw.shipments.length || raw.shipments.length > BOOK.shipments || raw.projects.length > BOOK.projects) return null
+  if (!raw.shipments.length || overLimit(raw)) return null
   const ids = new Map<string, string>(), projects: Project[] = []
   for (const p of raw.projects) {
     if (!isRecord(p) || typeof p.id !== 'string' || typeof p.name !== 'string' || !tidy(p.name)) return null

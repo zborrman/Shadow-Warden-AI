@@ -53,18 +53,22 @@ export async function register(email: string, password: string, display_name?: s
   return data
 }
 
-const leaving = new Set<() => Promise<void>>()
-/** Work to finish while the session still holds, such as a last save. It must end by itself. */
-export const onSignOut = (f: () => Promise<void>) => { leaving.add(f) }
+const leaving = new Set<() => Promise<boolean>>()
+/** Work to finish while the session still holds, such as a last save. It must end by itself.
+ *  False stops the sign-out: the user chose to keep unsaved work. */
+export const onSignOut = (f: () => Promise<boolean>) => { leaving.add(f) }
 
-export async function logout() {
-  await Promise.allSettled([...leaving].map(f => f()))
+/** False when the user chose to stay. */
+export async function logout(): Promise<boolean> {
+  const ended = await Promise.allSettled([...leaving].map(f => f()))
+  if (ended.some(r => r.status === 'fulfilled' && !r.value)) return false
   await api.post('/auth/logout').catch(() => {})
   setAccessToken(null)
   // Sign-out navigates inside the app, so the query cache would outlive the
   // session: the next account to sign in on this tab would first be shown the
   // previous seller's profile, stores and customers. Drop it with the token.
   queryClient.clear()
+  return true
 }
 
 export async function refreshSession(): Promise<boolean> {

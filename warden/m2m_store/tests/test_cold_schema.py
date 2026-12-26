@@ -26,7 +26,7 @@ TASK20_TABLES = ("warehouse_locations", "warehouse_inventory", "fulfillment_ship
                  "warehouse_inbounds", "fulfillment_webhook_events", "fulfillment_stock_restorations",
                  "fulfillment_dispute_holds", "fulfillment_dispatch_due", "fulfillment_cancel_intents")
 TASK21_TABLES = ("m2m_product_unit_economics",)
-PRC_TABLES = ("ai_feed_crawler_hits_hourly", "m2m_cargo_documents")
+PRC_TABLES = ("ai_feed_crawler_hits_hourly", "m2m_cargo_documents", "m2m_cargo_closed")
 TASK13_COLUMNS = (("m2m_connected_items", ("price_amount", "currency", "in_stock")),
                   ("m2m_connected_sites", ("default_currency", "currency_confirmed",
                                            # Catalog Pro PR-D: schedule, validators, last-read summary

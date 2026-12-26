@@ -118,6 +118,7 @@ def purge_tenant(tenant_id: str) -> dict[str, int]:
     object_keys: list[str] = []
     ai_feeds.invalidate_tenant(tenant_id)  # before the rows go: the slugs are read from them
     with _db_lock, _conn() as con:
+        cargo_documents.mark_closed(con, tenant_id)
         pids = _product_ids(con, tenant_id)
         object_keys = [r["object_key"] for r in con.execute(
             "SELECT object_key FROM m2m_product_images WHERE tenant_id=?", (tenant_id,)).fetchall()]

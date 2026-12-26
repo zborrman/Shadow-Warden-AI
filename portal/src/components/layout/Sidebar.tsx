@@ -151,8 +151,7 @@ export function Sidebar() {
   }, [drawer])
 
   async function signOut() {
-    await logout()
-    router.replace('/login/')
+    if (await logout()) router.replace('/login/')
   }
 
   const ThemeIcon = theme === 'dark' ? Sun : Moon

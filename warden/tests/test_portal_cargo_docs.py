@@ -50,7 +50,10 @@ def test_the_shipment_goes_to_the_sellers_own_account_and_nowhere_else():
 def test_signing_out_saves_and_then_drops_the_book_while_the_session_still_holds():
     out = (PORTAL / "lib/auth.ts").read_text(encoding="utf-8").split("export async function logout")[1].split("\n}\n")[0]
     assert out.index("leaving") < out.index("/auth/logout")
+    assert out.index("return false") < out.index("/auth/logout")  # the seller may stay to keep unsaved edits
     assert "onSignOut(cargo.leave)" in STORE
+    sidebar = (PORTAL / "components/layout/Sidebar.tsx").read_text(encoding="utf-8")
+    assert "if (await logout()) router.replace" in sidebar
 
 
 def test_the_screen_and_the_server_have_the_same_limits():

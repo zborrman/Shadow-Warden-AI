@@ -15,10 +15,19 @@ export type Wire = {
   save: (body: { owner: string; revision: number; book: Book }) => Promise<{ revision: number }>
   read: (raw: unknown) => Book | null
   blank: () => Book
+  /** Asks the seller whether signing out may lose edits that could not be saved. */
+  discard: () => boolean
 }
 
 const EMPTY: Snapshot = { book: null, status: 'loading', dirty: false }
 const content = (b: unknown) => { const { projects, shipments } = (b ?? {}) as Partial<Book>; return JSON.stringify([projects, shipments]) }
+/** A short mark of a book's content, so that many unanswered saves can be remembered without their text. */
+function mark(b: unknown): string {
+  const text = content(b)
+  let a = 0xdeadbeef, c = 0x41c6ce57
+  for (let i = 0; i < text.length; i++) { const n = text.charCodeAt(i); a = Math.imul(a ^ n, 2654435761); c = Math.imul(c ^ n, 1597334677) }
+  return `${text.length}.${a >>> 0}.${c >>> 0}`
+}
 type Refusal = { status?: number; data?: { detail?: { error?: string } } }
 const refusal = (e: unknown): Refusal => (e as { response?: Refusal } | null)?.response ?? {}
 
@@ -29,7 +38,7 @@ export class CargoSync {
   private life = 0 // moves on when the book is dropped or loaded again: answers from before are ignored
   private timer: ReturnType<typeof setTimeout> | undefined
   private busy: Promise<void> | null = null
-  private unsure = '' // a save whose answer never came: the server may have it
+  private unsure = new Set<string>() // saves on top of this revision whose answers never came: the server may have one
   private listeners = new Set<() => void>()
   constructor(private wire: Wire, private pause = 1200, private retry = 15_000, private patience = 5000) {}
 
@@ -88,7 +97,7 @@ export class CargoSync {
     this.set({ status: 'saving' })
     const done = (revision: number) => {
       this.revision = revision
-      this.unsure = ''
+      this.unsure.clear()
       const more = content(this.snap.book) !== content(book)
       this.set({ dirty: more, status: more ? 'waiting' : 'saved' })
       if (more) this.later(this.pause)
@@ -102,11 +111,11 @@ export class CargoSync {
       if (status === 409 && data?.detail?.error === 'other_account') return this.load()
       if (status === 409) {
         // Perhaps our own save arrived and only its answer was lost.
-        const kept = this.unsure ? await this.wire.load().catch(() => null) : null
+        const kept = this.unsure.size ? await this.wire.load().catch(() => null) : null
         if (life !== this.life) return
-        if (kept?.owner === this.owner && content(kept.book) === this.unsure) {
+        if (kept?.owner === this.owner && this.unsure.has(mark(kept.book))) {
           this.revision = kept.revision
-          this.unsure = ''
+          this.unsure.clear()
           this.set({ status: 'waiting' })
           this.later(0)
           return
@@ -115,29 +124,32 @@ export class CargoSync {
       } else if (status === 413 || status === 422 || status === 403) {
         this.set({ status: 'refused' })
       } else {
-        if (!status || status >= 500) this.unsure = content(book)
+        if (!status || status >= 500) this.unsure.add(mark(book))
         this.set({ status: 'offline' })
         this.later(this.retry)
       }
     }
   }
 
-  /** Signing out: one last save, then nothing of the book stays in this tab. */
-  leave = async (): Promise<void> => {
+  /** Signing out: one last save, then nothing of the book stays in this tab. When edits are still not
+   *  saved, the seller decides: false means stay signed in, with the edits on the screen. */
+  leave = async (): Promise<boolean> => {
     const last = async () => {
       await this.flush()
       if (this.snap.status === 'waiting') await this.flush()
     }
-    // Bounded: a server that does not answer keeps nobody signed in, and the book goes either way.
+    // Bounded: a server that does not answer keeps nobody waiting.
     await Promise.race([last(), new Promise(r => setTimeout(r, this.patience))])
+    if (this.snap.dirty && !this.wire.discard()) return false
     this.drop()
+    return true
   }
 
   drop = (): void => {
     clearTimeout(this.timer)
     this.life += 1
     this.busy = null
-    this.unsure = ''
+    this.unsure.clear()
     this.owner = ''
     this.revision = 0
     this.set(EMPTY)
