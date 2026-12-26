@@ -54,9 +54,23 @@ export function unitLabel(t: Dict, unit: string): string {
   return typeof label === 'string' ? label : unit
 }
 
-/** How a filter value reads in the buyer's language: the neutral Yes/No become the buyer's words. */
+/**
+ * A boolean spec as a filter value. The marks start with a control character; a seller value that
+ * starts with one is left out of the filters, so a seller's own "Yes" or "No" always stays the
+ * seller's words and is never translated, and no seller text can pose as a boolean.
+ */
+export const FACET_TRUE = '\u0001true'
+export const FACET_FALSE = '\u0001false'
+
+function facetValue(v: unknown): string | null {
+  if (typeof v === 'boolean') return v ? FACET_TRUE : FACET_FALSE
+  const text = typeof v === 'object' ? null : specText(v)
+  return text && text.charCodeAt(0) === 1 ? null : text
+}
+
+/** How a filter value reads in the buyer's language: only a boolean becomes the buyer's yes or no. */
 export function facetLabel(t: YesNo, value: string): string {
-  return value === EN_YES_NO.yes ? t.yes : value === EN_YES_NO.no ? t.no : value
+  return value === FACET_TRUE ? t.yes : value === FACET_FALSE ? t.no : value
 }
 
 /** How a boolean spec reads: the buyer's words for yes and no. */
@@ -85,7 +99,7 @@ export interface Facet { key: string; label: string; values: string[] }
 
 /**
  * Filters built from values the products really carry: 2-12 distinct short values on at least two
- * products. A value is the language-neutral spec text (booleans as Yes/No), so a picked filter keeps
+ * products. A value is the language-neutral spec text (booleans as FACET_TRUE/FALSE), so a picked filter keeps
  * matching after the buyer changes language; facetLabel() gives the words to show.
  */
 export function buildFacets(products: FeedProduct[]): Facet[] {
@@ -94,7 +108,7 @@ export function buildFacets(products: FeedProduct[]): Facet[] {
   for (const p of products) {
     for (const [k, raw] of Object.entries(p.specs ?? {})) {
       const vals = Array.isArray(raw) ? raw : [raw]
-      for (const v of new Set(vals.map(x => (typeof x === 'object' ? null : specText(x))))) {
+      for (const v of new Set(vals.map(facetValue))) {
         if (!v || v.length > 32) continue
         const m = seen.get(k) ?? new Map<string, number>()
         m.set(v, (m.get(v) ?? 0) + 1)
@@ -115,7 +129,7 @@ export function buildFacets(products: FeedProduct[]): Facet[] {
 export function productFacetValues(p: FeedProduct, key: string): string[] {
   const raw = p.specs?.[key]
   const vals = Array.isArray(raw) ? raw : [raw]
-  return vals.map(v => (typeof v === 'object' ? null : specText(v))).filter((x): x is string => x !== null)
+  return vals.map(facetValue).filter((x): x is string => x !== null)
 }
 
 /** Grid columns at the current width; mirrors the tailwind breakpoints of the grid classes. */

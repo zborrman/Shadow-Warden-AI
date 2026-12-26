@@ -20,21 +20,23 @@ const products = [
 
 test('a picked boolean filter keeps matching when the buyer changes language', () => {
   const [organic] = C.buildFacets(products).filter(f => f.key === 'organic')
-  assert.deepEqual(organic.values, ['No', 'Yes'])           // language-neutral values
-  const picked = ['Yes']                                      // picked while reading English
+  assert.deepEqual(organic.values, [C.FACET_FALSE, C.FACET_TRUE])   // language-neutral values
+  const picked = [C.FACET_TRUE]                               // picked while reading English
   for (const lang of I.UI_LOCALES) {                          // ... and still the same products in every language
     const t = I.dict(lang)
     const shown = products.filter(p => C.productFacetValues(p, 'organic').some(v => picked.includes(v)))
     assert.deepEqual(shown.map(p => p.id), ['a', 'c'], lang)
-    assert.equal(C.facetLabel(t, 'Yes'), t.yes, lang)          // only the label is translated
+    assert.equal(C.facetLabel(t, C.FACET_TRUE), t.yes, lang)   // only the label is translated
+    assert.equal(C.facetLabel(t, 'Yes'), 'Yes', lang)          // a seller's own "Yes" stays as written
     assert.equal(C.facetLabel(t, 'CH'), 'CH', lang)            // a seller's value is shown as written
   }
-  assert.equal(C.facetLabel(I.dict('de'), 'No'), 'Nein')
+  assert.equal(C.facetLabel(I.dict('de'), C.FACET_FALSE), 'Nein')
+  assert.deepEqual(C.productFacetValues({ id: 'x', specs: { organic: C.FACET_TRUE } }, 'organic'), [])   // no seller text poses as a boolean
 })
 
 test('spec tables read booleans in the buyer\'s words', () => {
-  assert.equal(C.specText(true, I.dict('ru')), 'Да')
-  assert.equal(C.specText([true, false], I.dict('ja')), 'はい, いいえ')
+  assert.equal(C.specText(true, I.dict('ru')), '\u0414\u0430')
+  assert.equal(C.specText([true, false], I.dict('ja')), '\u306f\u3044, \u3044\u3044\u3048')
   assert.equal(C.specText(true), 'Yes')
 })
 
@@ -48,8 +50,8 @@ test('quick question chips are translated, unknown questions are shown as sent',
 })
 
 test('common selling units are translated, symbols and the seller\'s own words stay', () => {
-  assert.equal(C.unitLabel(I.dict('fr'), 'piece'), 'pièce')
-  assert.equal(C.unitLabel(I.dict('fr'), ' Piece '), 'pièce')
+  assert.equal(C.unitLabel(I.dict('fr'), 'piece'), 'pi\u00e8ce')
+  assert.equal(C.unitLabel(I.dict('fr'), ' Piece '), 'pi\u00e8ce')
   assert.equal(C.unitLabel(I.dict('fr'), 'kg'), 'kg')
   assert.equal(C.unitLabel(I.dict('fr'), 'jar of 6'), 'jar of 6')
 })
