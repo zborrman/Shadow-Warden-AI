@@ -137,3 +137,26 @@ def test_diagnostics_name_the_gate_currency_callback_and_missing_policies(portal
     portal.put(f"/portal/stores/{sid}/payment-config", headers=_as(),
                json={"checkout_mode": "QUOTE_ONLY", "provider": None, "sandbox_mode": False})
     assert portal.get(f"/portal/stores/{sid}/payment-config", headers=_as()).json()["diagnostics"] == []
+
+
+def test_s6a2_a_refund_naming_another_page_is_unread_and_changes_nothing(portal, store_client, psp, monkeypatch):
+    _, pid = _store(portal, store_client, "payplus")
+    order = _buy(store_client, pid).json()
+    cs, total = order["checkout_session_id"], order["total_minor"]
+    _send(store_client, _tx(order))
+    seen = _counted(monkeypatch)
+    r = _send(store_client, _tx(order, kind="Refund", uid="tx-other", minor=total, ref="page-of-another-order"))
+    assert r.status_code == 200 and r.json()["applied"] is False
+    assert seen == ["unread"]
+    assert _row(cs)["state"] == "PAID" and _aftercare(cs).get("refunded_minor", 0) == 0
+
+
+def test_s6a2_a_refund_without_a_page_reference_is_placed_by_its_order_id(portal, store_client, psp, monkeypatch):
+    _, pid = _store(portal, store_client, "payplus")
+    order = _buy(store_client, pid).json()
+    cs, total = order["checkout_session_id"], order["total_minor"]
+    _send(store_client, _tx(order))
+    seen = _counted(monkeypatch)
+    dashboard = _tx(order, kind="Refund", uid="tx-dash", minor=total, ref="")  # a dashboard refund sends none
+    assert _send(store_client, dashboard).json()["applied"] is True
+    assert _row(cs)["state"] == "REFUNDED" and "unread" not in seen
