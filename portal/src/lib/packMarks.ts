@@ -9,7 +9,7 @@ import type { Pt, Zone } from './packStyles'
 export const MARKS_CHECKED = '2026-12-24'
 export type Shape =
   | { k: 'fill'; pts: Pt[]; colour?: string }
-  | { k: 'line'; pts: Pt[]; w: number; closed?: boolean }
+  | { k: 'line'; pts: Pt[]; w: number; closed?: boolean; colour?: string }
   /** Centred on x. Marks are bold and plain; the seller's own text sets the rest. */
   | { k: 'text'; text: string; x: number; y: number; size: number; font?: Font; bold?: boolean; italic?: boolean; colour?: string }
   /** From 0, 0. `src` is a data URL. */

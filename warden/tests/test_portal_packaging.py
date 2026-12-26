@@ -13,6 +13,8 @@ MARKS = (ROOT / "portal/src/lib/packMarks.ts").read_text(encoding="utf-8")
 SETS = (ROOT / "portal/src/lib/packSets.ts").read_text(encoding="utf-8")
 LOOK = (ROOT / "portal/src/lib/packLook.ts").read_text(encoding="utf-8")
 ART = (ROOT / "portal/src/lib/packArt.ts").read_text(encoding="utf-8")
+DESIGNS = (ROOT / "portal/src/lib/packDesigns.ts").read_text(encoding="utf-8")
+SHAPES = (ROOT / "portal/src/lib/packShapes.ts").read_text(encoding="utf-8")
 CODE = (ROOT / "portal/src/lib/packBarcode.ts").read_text(encoding="utf-8")
 PDF = (ROOT / "portal/src/lib/packagingPdf.ts").read_text(encoding="utf-8")
 UI = "\n".join(p.read_text(encoding="utf-8") for p in sorted(SCREEN.rglob("*.tsx")))
@@ -25,7 +27,7 @@ def test_the_menu_links_the_screen():
 
 
 def test_nothing_the_seller_types_leaves_the_browser():
-    for src in (UI, LIB, PDF, STYLES, MARKS, SETS, LOOK, ART, CODE):
+    for src in (UI, LIB, PDF, STYLES, MARKS, SETS, LOOK, ART, CODE, DESIGNS, SHAPES):
         assert not re.search(
             r"\bfetch\(|axios|XMLHttpRequest|sendBeacon|@/lib/api|storeApi|localStorage|sessionStorage", src
         )
@@ -56,13 +58,13 @@ def test_the_screen_says_it_is_an_estimate():
 
 def test_no_promise_is_made():
     banned = re.compile(r"certified|guarante|compliant|amazon[- ]approved|safe to stack|will not collapse|free to print|anyone may print", re.I)
-    for src in (UI, LIB, PDF, STYLES, MARKS, SETS, LOOK, ART, CODE):
+    for src in (UI, LIB, PDF, STYLES, MARKS, SETS, LOOK, ART, CODE, DESIGNS, SHAPES):
         assert not banned.search(src), banned.search(src)
 
 
 def test_ci_runs_the_number_tests():
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert "node --test e2e/packaging.test.mjs e2e/pack-styles.test.mjs e2e/pack-sets.test.mjs" in ci
+    assert "node --test e2e/packaging.test.mjs e2e/pack-styles.test.mjs e2e/pack-sets.test.mjs e2e/pack-designs.test.mjs" in ci
 
 
 def test_marks_leave_the_decision_to_the_seller():
@@ -95,3 +97,11 @@ def test_a_barcode_number_is_never_vouched_for():
 
 def test_a_printed_inside_reaches_the_pdf():
     assert "if (!look.inside) continue" in PDF and "rgb(look.inside)" in PDF
+
+
+def test_sample_words_of_ready_designs_claim_nothing():
+    assert "Replace the sample words with facts that are true for your product" in UI
+    claims = re.compile(r"organic|natural|eco|recycl|biodegrad|vegan|non-toxic|clinical|cures?|healthy|safe|best|no\.? ?1|award", re.I)
+    samples = re.findall(r"(?:product|line): '([^']+)'", DESIGNS)
+    assert len(samples) == 40
+    assert not [t for t in samples if claims.search(t)]

@@ -34,7 +34,7 @@ export function MarkCatalogue({ chosen, onChange, zones, placed, units, big, whe
       <div className="flex flex-wrap gap-1" role="group" aria-label="Filter marks">
         {GROUPS.map(g => <button key={g} type="button" className={group === g ? 'btn-primary' : 'btn-secondary'} aria-pressed={group === g} onClick={() => setGroup(g)}>{g}</button>)}
       </div>
-      <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
+      <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {MARKS.filter(m => m.group === group).map(m => (
           <li key={m.id}>
             <button type="button" onClick={() => add(m)} aria-label={`Add ${m.name}`} className="flex h-full w-full flex-col items-center gap-1 rounded-lg border border-white/[0.06] p-3 text-center text-xs text-slate-200">
@@ -58,7 +58,7 @@ export function MarkCatalogue({ chosen, onChange, zones, placed, units, big, whe
                     <button type="button" className="btn-secondary" aria-label={`Remove ${m.name}`} onClick={() => onChange(chosen.filter(x => x.key !== c.key))}><Trash2 width={16} height={16} aria-hidden /></button>
                   </div>
                   <p className="text-xs text-slate-400">{m.note}</p>
-                  <div className="grid gap-2 sm:grid-cols-3">
+                  <div className="grid gap-2 sm:grid-cols-2">
                     <NumField label="Height" kind="len" units={units} value={c.mm} onChange={v => patch(c.key, { mm: v })} min={minMm(m)} max={MM_MAX} />
                     <Pick label="Side" value={zones.some(z => zoneKey(z) === c.zone) ? c.zone! : ''} onChange={v => patch(c.key, { zone: v || null })}
                           options={[['', 'Best side'], ...zones.map((z): [string, string] => [zoneKey(z), z.name])]} />
@@ -94,8 +94,9 @@ export function PrintView({ parts, flats, zones, placed, board, look, side, onSi
         const here = placed.filter(x => x.part === i)
         return (
           <figure key={i} className="space-y-2">
-            <svg viewBox={`${-m} ${-m} ${f.width + 2 * m} ${f.height + 2 * m}`} className="mx-auto block h-auto max-h-[28rem] w-full rounded-md" style={{ background: `rgb(${board.join(',')})`, color: ink }}
+            <svg viewBox={`${-m} ${-m} ${f.width + 2 * m} ${f.height + 2 * m}`} className="mx-auto block h-auto max-h-[32rem] w-full" style={{ color: ink }}
                  role="img" aria-label={`${p.name}, print side: ${here.length} pieces of print`}>
+              <path transform={`translate(${f.width} 0) scale(-1 1)`} d={d(outlines(p))} fill={`rgb(${board.join(',')})`} fillRule="evenodd" />
               {(look.outside || look.pattern !== 'none') && (
                 <g transform={`translate(${f.width} 0) scale(-1 1)`}>
                   <clipPath id={`${id}${i}`}><path d={d(outlines(p))} clipRule="evenodd" /></clipPath>
@@ -110,7 +111,7 @@ export function PrintView({ parts, flats, zones, placed, board, look, side, onSi
                   <g clipPath={`url(#${id}${i}s${j})`}><path transform={`translate(${f.width} 0) scale(-1 1)`} d={d(patternShapes(s.look.pattern, f, pitchOn(s.look, f)))} fill={s.look.accent} /></g>
                 </g>
               ))}
-              <g transform={`translate(${f.width} 0) scale(-1 1)`} fill="none" stroke={ink === '#ffffff' ? '#cbd5e1' : '#3b2a1a'} strokeWidth={1.2}>
+              <g transform={`translate(${f.width} 0) scale(-1 1)`} fill="none" stroke={ink === '#ffffff' ? '#94a3b8' : '#3b2a1a'} strokeWidth={1.2}>
                 {f.crease.map((s, j) => <line key={`c${j}`} x1={s[0]} y1={s[1]} x2={s[2]} y2={s[3]} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />)}
                 {f.cut.map((s, j) => <line key={j} x1={s[0]} y1={s[1]} x2={s[2]} y2={s[3]} vectorEffect="non-scaling-stroke" />)}
               </g>
@@ -121,11 +122,12 @@ export function PrintView({ parts, flats, zones, placed, board, look, side, onSi
               {zones.map((z, j) => {
                 if (z.part !== i) return null
                 const xs = z.poly.map(q => q[0]), ys = z.poly.map(q => q[1]), x0 = Math.min(...xs), room = Math.max(...xs) - x0, on = zoneKey(z) === side
-                const size = Math.min(fs, (room * 0.9) / (0.55 * z.side.length))
+                const size = Math.min(fs * 0.75, (room * 0.9) / (0.62 * z.side.length + 0.8)), y = Math.min(...ys) + size * 0.4
                 return (
                   <g key={j} className="cursor-pointer" onClick={() => onSide(zoneKey(z))}>
                     <path d={d(z.region)} fillRule="evenodd" fill="transparent" stroke={on ? '#2563eb' : 'none'} strokeWidth={4} vectorEffect="non-scaling-stroke" />
-                    <text x={x0 + room * 0.05} y={Math.min(...ys) + size * 1.3} fontSize={size} fill={inkOf(lookAt(look, zoneKey(z))) === '#ffffff' ? '#93c5fd' : '#1d4ed8'} fontWeight={600}>{z.side}</text>
+                    <rect x={x0 + size * 0.4} y={y} width={size * (0.62 * z.side.length + 0.8)} height={size * 1.5} rx={size * 0.35} fill={on ? '#2563eb' : '#ffffff'} fillOpacity={on ? 1 : 0.88} />
+                    <text x={x0 + size * (0.8 + 0.31 * z.side.length)} y={y + size * 1.1} textAnchor="middle" fontSize={size} fill={on ? '#ffffff' : '#1d4ed8'} fontWeight={600}>{z.side}</text>
                   </g>
                 )
               })}

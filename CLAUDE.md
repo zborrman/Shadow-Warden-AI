@@ -175,6 +175,8 @@ never presented as print colours. The seller's own text, logo and pictures (`lib
 the browser and kept only in the open tab: never uploaded, never stored. Each side can have its own look, and
 `lib/packBarcode.ts` draws real EAN-13, UPC-A and Code 128. Never say that a number belongs to the seller or that
 a barcode will scan.
+Extended on 2026-12-26 with 20 ready designs of our own (`lib/packDesigns.ts`) and vector ornaments
+(`lib/packShapes.ts`). Sample words make no claim about a product; never call the files print-ready.
 
 **Executive Agent exemption (owner, 2026-12-15).** A seller-facing operations assistant, in four
 stages only: (1) a deterministic daily pulse, read-only, no model (`warden/m2m_store/executive_pulse.py`,

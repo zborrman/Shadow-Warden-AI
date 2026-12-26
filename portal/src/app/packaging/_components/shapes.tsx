@@ -11,7 +11,7 @@ export function Drawing({ shapes }: { shapes: Shape[] }) {
       {shapes.map((s, i) => s.k === 'image' ? <image key={i} href={s.src} width={s.w} height={s.h} preserveAspectRatio="none" />
         : s.k === 'text' ? <text key={i} x={s.x} y={s.y} fontSize={s.size} fontWeight={s.bold === false ? 400 : 600} fontStyle={s.italic ? 'italic' : undefined} style={{ fontFamily: FONTS[s.font ?? 'sans'].css }} textAnchor="middle" fill={s.colour ?? 'currentColor'}>{s.text}</text>
           : s.k === 'fill' ? <path key={i} d={path(s.pts, true)} fill={s.colour ?? 'currentColor'} />
-            : <path key={i} d={path(s.pts, !!s.closed)} fill="none" stroke="currentColor" strokeWidth={s.w} />)}
+            : <path key={i} d={path(s.pts, !!s.closed)} fill="none" stroke={s.colour ?? 'currentColor'} strokeWidth={s.w} />)}
     </>
   )
 }
@@ -25,6 +25,6 @@ export function drawShapes(pen: CanvasRenderingContext2D, shapes: Shape[], ink: 
     pen.beginPath()
     s.pts.forEach(([a, b], i) => (i ? pen.lineTo(a, b) : pen.moveTo(a, b)))
     if (s.k === 'fill') { pen.fillStyle = s.colour ?? ink; pen.fill() }
-    else { if (s.closed) pen.closePath(); pen.lineWidth = s.w; pen.stroke() }
+    else { if (s.closed) pen.closePath(); pen.strokeStyle = s.colour ?? ink; pen.lineWidth = s.w; pen.stroke() }
   }
 }
