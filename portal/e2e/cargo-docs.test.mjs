@@ -813,6 +813,12 @@ test('numbers are found in small letters and side by side, and only like is comp
   assert.deepEqual(see('Account: 532013000'), [])
   assert.deepEqual(see('Account no. 0532013000'), [])
   assert.deepEqual(ids(see('Account: 37040044')), ['text-account-form-37040044'])   // the bank code from the same IBAN
+  assert.deepEqual(ids(see('Account: 2013000')), ['text-account-form-2013000'])     // only the end of the account number
+  assert.deepEqual(see('Account: 370400440532013000'), [])                          // bank code and account, as Germany writes them
+  assert.deepEqual(see('Account: 31926819', { bankAccount: 'GB29 NWBK 6016 1331 9268 19' }), [])
+  assert.deepEqual(see('Account: 19-2000145399', { bankAccount: 'CZ65 0800 0000 1920 0014 5399' }), [])
+  const french = see('Account: 0500013', { bankAccount: 'FR14 2004 1010 0505 0001 3M02 606' })   // check digits come last there
+  assert.deepEqual([french.length, french[0].fact], [1, undefined])
   const other = see('Account: 987654321')
   assert.deepEqual([other[0].id, other[0].fact, R.weight(other)], ['text-account-form-987654321', undefined, 'some'])
   assert.equal(R.weight(see('GB29 NWBK 6016 1331 9268 19')), 'strong')
