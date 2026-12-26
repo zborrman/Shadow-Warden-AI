@@ -61,7 +61,8 @@ export function countryCode(s: string): string {
 }
 const countryName = (code: string) => new Intl.DisplayNames(['en'], { type: 'region' }).of(code) ?? code
 
-function apart(a: string, b: string): number {
+/** How many letters have to change to turn one word into the other. */
+export function apart(a: string, b: string): number {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i)
   for (let i = 1; i <= a.length; i++) {
     const next = [i]

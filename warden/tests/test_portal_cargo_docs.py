@@ -15,6 +15,7 @@ SYNC = (PORTAL / "lib/cargoSync.ts").read_text(encoding="utf-8")
 STORE = (PORTAL / "lib/cargoStore.ts").read_text(encoding="utf-8")
 WORDS = (PORTAL / "lib/tradeTerms.ts").read_text(encoding="utf-8")
 RISK = (PORTAL / "lib/dealRisk.ts").read_text(encoding="utf-8")
+WARN = (PORTAL / "lib/docWarnings.ts").read_text(encoding="utf-8")
 PDF = (PORTAL / "lib/cargoDocsPdf.ts").read_text(encoding="utf-8")
 FILES = {p.name: p.read_text(encoding="utf-8") for p in sorted(SCREEN.rglob("*.ts*"))}
 UI = "\n".join(FILES.values())
@@ -38,7 +39,7 @@ def test_the_menu_label_sits_in_the_same_place_in_every_language():
 
 def test_the_shipment_goes_to_the_sellers_own_account_and_nowhere_else():
     sends = re.compile(r"\bfetch\(|axios|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|\bapi\b|\.(?:post|put|patch|delete)\(")
-    for name, src in {**FILES, "lib": LIB, "words": WORDS, "risk": RISK, "pdf": PDF, "sync": SYNC.replace("this.listeners.delete(", "")}.items():
+    for name, src in {**FILES, "lib": LIB, "words": WORDS, "risk": RISK, "warn": WARN, "pdf": PDF, "sync": SYNC.replace("this.listeners.delete(", "")}.items():
         assert not sends.search(src), name
         if name != "store.tsx":
             assert "storeApi" not in src, name
@@ -65,7 +66,7 @@ def test_the_screen_and_the_server_have_the_same_limits():
 
 def test_no_promise_is_made():
     banned = re.compile(r"guarantee[sd]\b|compliant|legally (?:valid|binding|checked)|accepted by customs|customs[- ]approved|certified", re.I)
-    for src in (UI, LIB, PDF, WORDS, RISK):
+    for src in (UI, LIB, PDF, WORDS, RISK, WARN):
         assert not banned.search(src), banned.search(src)
     assert "not legal or customs advice" in UI
     assert "Have a lawyer check it before you sign" in LIB

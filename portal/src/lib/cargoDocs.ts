@@ -89,6 +89,8 @@ export type Deal = Texts & {
   lines: Line[]; packs: Pack[]; papers: string[]; received: Received
   /** Document id to the fingerprint of the draft the partner agreed to. */
   agreed: Record<string, string>
+  /** Checklist step to the fingerprint of what was checked (docWarnings.ts). */
+  steps: Record<string, string>
 }
 
 export const LIMITS = { lines: 200, packs: 300, text: 2000 }
@@ -131,7 +133,7 @@ export function blankDeal(): Deal {
     role: 'seller', mode: 'sea', term: 'FCA', currency: 'USD', payment: 'advance', balance: BALANCES[0], cisg: '',
     advancePct: '30', payDays: '30', claimDays: '30', insuredPct: '110',
     seller: blankParty(), buyer: blankParty(), consignee: blankParty(), consigneeIsBuyer: true,
-    lines: [line], packs: [blankPack(line.id)], papers: [], received: blankReceived(), agreed: {},
+    lines: [line], packs: [blankPack(line.id)], papers: [], received: blankReceived(), agreed: {}, steps: {},
   }
 }
 
@@ -609,7 +611,7 @@ function contractClauses(d: Deal, need: (v: string, label: string) => string, to
 }
 
 /** A short code for the exact content of a draft, so a later change can be noticed. */
-export function fingerprint(doc: Doc): string {
+export function fingerprint(doc: unknown): string {
   let a = 0xdeadbeef, b = 0x41c6ce57
   for (const ch of JSON.stringify(doc)) {
     const c = ch.codePointAt(0)!
@@ -698,6 +700,7 @@ export function readDeal(raw: unknown): Deal | null {
     papers: PRODUCT_PAPERS.filter(x => Array.isArray(raw.papers) && raw.papers.includes(x)),
     received: texts(blankReceived(), raw.received),
     agreed: Object.fromEntries(DOCS.flatMap(x => (isRecord(raw.agreed) && Object.hasOwn(raw.agreed, x.id) && typeof raw.agreed[x.id] === 'string' ? [[x.id, (raw.agreed[x.id] as string).slice(0, 40)]] : []))),
+    steps: isRecord(raw.steps) ? Object.fromEntries(Object.entries(raw.steps).flatMap(([k, v]) => (/^[a-z]{1,20}$/.test(k) && typeof v === 'string' ? [[k, v.slice(0, 40)]] : [])).slice(0, 20)) : {},
   }
 }
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)

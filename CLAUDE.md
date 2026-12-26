@@ -193,6 +193,8 @@ model is involved, and shipment text never goes to an assistant route. **Diction
 `lib/tradeTerms.ts`, trade terms in our own words with an offline search; no model, no request.
 **Fraud check (owner, the same day):** `lib/dealRisk.ts`, fixed rules over the shipment and a pasted message, in the
 browser only. Signals to check, never a verdict or a score, no detection rate; store orders and buyers are not scored.
+**Warnings (owner, the same day):** `lib/docWarnings.ts`, fixed rules against common document mistakes and a checklist
+saved in the shipment (`steps`); shown on the screen only, nothing is sent.
 
 **Executive Agent exemption (owner, 2026-12-15).** A seller-facing operations assistant, in four
 stages only: (1) a deterministic daily pulse, read-only, no model (`warden/m2m_store/executive_pulse.py`,

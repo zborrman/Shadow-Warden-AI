@@ -10,6 +10,7 @@ import { cargo } from '@/lib/cargoStore'
 import { NO_BOOK } from '@/lib/cargoSync'
 import { TERMS, adviceOf, shipmentName, termText, type Advice } from '@/lib/cargoDocs'
 import { dealSignals } from '@/lib/dealRisk'
+import { mine, todayHere, warnings } from '@/lib/docWarnings'
 
 const SHOWN = 6
 const ORDER: Advice['step'][] = ['correct', 'fill', 'agree', 'start', 'done']
@@ -36,6 +37,7 @@ export function HelpCargoPanel() {
   useEffect(() => { void cargo.open() }, [])
   const rows = useMemo(() => (book?.shipments ?? []).map(s => ({
     id: s.id, deal: s.deal, project: book?.projects.find(p => p.id === s.project)?.name ?? '', advice: adviceOf(s.deal),
+    urgent: mine(warnings(s.deal, todayHere()), s.deal.role).filter(w => w.urgent).map(w => w.title),
     signals: dealSignals(s.deal).filter(x => x.level === 'high' && (x.hurts === 'both' || x.hurts === s.deal.role)).map(x => x.title),
   })).sort((a, b) => ORDER.indexOf(a.advice.step) - ORDER.indexOf(b.advice.step)), [book])
 
@@ -56,7 +58,7 @@ export function HelpCargoPanel() {
       {dirty && (status === 'conflict' || status === 'refused' || status === 'offline') && (
         <p className="text-xs text-amber-300" role="alert">Some changes in this tab are not saved yet. Open Cargo Documents to deal with them.</p>
       )}
-      {rows.map(({ id, deal, project, advice, signals }) => {
+      {rows.map(({ id, deal, project, advice, signals, urgent }) => {
         const name = shipmentName(deal)
         return (
           <article key={id} className="space-y-2 rounded-lg border border-white/10 bg-dark-900 p-3" aria-label={name}>
@@ -74,6 +76,12 @@ export function HelpCargoPanel() {
             {advice.step === 'correct' && <Few items={advice.errors} tone="text-amber-300" />}
             {advice.step === 'fill' && <Few items={advice.missing.map(([field, n]) => `${field} (${n})`)} />}
             {advice.step === 'agree' && <Few items={advice.agree} />}
+            {!!urgent.length && (
+              <div className="text-xs text-amber-300">
+                <p>Mistakes to avoid now. <Link className="underline" href={`/cargo-documents/?shipment=${encodeURIComponent(id)}&view=warnings`}>Open the warnings</Link></p>
+                <Few items={urgent} />
+              </div>
+            )}
             {!!signals.length && (
               <div className="text-xs text-red-300">
                 <p>Signs to check before you pay or ship. <Link className="underline" href={`/cargo-documents/?shipment=${encodeURIComponent(id)}&view=risk`}>Open the fraud check</Link></p>

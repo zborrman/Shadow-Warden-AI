@@ -51,6 +51,13 @@ quantities and sums cannot differ between them.
    Limits: only pasted text, no PDF or picture; phrases in English only; no register, sanctions list, carrier or
    bank is asked, and store orders are not scored. The rules are our own reading of common schemes and have not
    been measured against real cases, so no detection rate may be stated. Pasted text is not saved or sent.
+10. **Warnings** (owner request, 2026-12-26). Rules against common mistakes, for the seller and for the buyer, by the
+    moment when they can still be put right: vague descriptions, no HS code, zero price, the consignee's name, EXW
+    and sea rules for containers, an expired proforma, a letter of credit with little time, permits, drafts not
+    checked, late originals (`portal/src/lib/docWarnings.ts`). A checklist of up to seven steps is saved with the
+    shipment; a tick is withdrawn when what was checked has changed. The rules follow the owner's reference and
+    general trade knowledge; the numbers of days (7, 14, 21, 30) are our own choice, not a legal limit.
+    The screen warns only while it is open: no email or push is sent.
 
 ## Data
 

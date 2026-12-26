@@ -656,3 +656,66 @@ test('long hostile text is checked quickly', () => {
   for (const x of ['DE12 ', 'a@', 'pay ', '1,', 'account ', 'AB12CD', 'bank account ']) { const all = x.repeat(R.MAX_PASTE / x.length); R.marked(all, R.textSignals(calm(), all)) }
   assert.ok(performance.now() - t0 < 5000, `${performance.now() - t0} ms`)
 })
+
+const riskUrl = `data:text/javascript;base64,${Buffer.from(compile('../src/lib/dealRisk.ts').replace(/(['"])\.\/cargoDocs\1/, JSON.stringify(cargoUrl))).toString('base64')}`
+const N = await load(compile('../src/lib/docWarnings.ts').replace(/(['"])\.\/cargoDocs\1/, JSON.stringify(cargoUrl)).replace(/(['"])\.\/dealRisk\1/, JSON.stringify(riskUrl)))
+const DAY = '2026-11-01'
+const ready = over => {
+  let d = deal({ buyer: { ...deal().buyer }, term: 'FCA', papers: [], blKind: C.BL_KINDS[3][0], shipDate: '2026-12-31', proformaValid: '2026-12-03', ...over })
+  for (const s of N.checklist(d)) d = N.tick(d, s.id, true)
+  return d
+}
+const warned = (d, today = DAY) => ids(N.warnings(d, today))
+
+test('a well prepared shipment has no warnings, and an empty one neither', () => {
+  assert.deepEqual(warned(C.blankDeal()), [])
+  assert.deepEqual(warned(ready()), [])
+})
+
+test('the usual mistakes are named for the side that makes them', () => {
+  const line = o => ({ lines: [{ ...deal().lines[0], ...o }], packs: [] })
+  const has = (over, id, who, urgent, today) => { const w = N.warnings(ready(over), today ?? DAY).find(x => x.id === id); assert.ok(w, id); assert.deepEqual([w.who, w.urgent], [who, urgent], id) }
+  for (const name of ['Spare parts', 'Clothing', 'equipment', 'Auto parts and accessories']) has(line({ name }), 'vague', 'seller', true)
+  for (const name of ['Steel water bottle, 500 ml', 'Brake pads for cars, ceramic']) assert.ok(!warned(ready(line({ name }))).some(x => x === 'vague' || x === 'short'), name)
+  has(line({ name: 'Bottles' }), 'short', 'seller', false)
+  has(line({ hs: '' }), 'no-hs', 'seller', false)
+  has(line({ price: '0.00' }), 'zero-price', 'seller', true)
+  const buyer = o => ({ buyer: { ...deal().buyer, ...o } })
+  has(buyer({ name: 'Mr. John Smith' }), 'person', 'both', true)
+  has(buyer({ name: 'Blue Ocean' }), 'legal-name', 'both', false)
+  has(buyer({ taxId: '' }), 'tax-id', 'buyer', false)
+  for (const name of ['Demo S.r.l.', 'Demo Co., Ltd.', 'Demo Sp. z o.o.', 'Demo B.V.']) assert.ok(!warned(ready(buyer({ name }))).includes('legal-name'), name)
+  has({ consigneeIsBuyer: false, consignee: { ...deal().buyer, name: 'Example Tradng GmbH' } }, 'two-spellings', 'both', true)
+  has({ term: 'EXW' }, 'exw', 'buyer', true)
+  has({ term: 'FOB', container: 'CSQU3054383' }, 'sea-container', 'buyer', true)
+  has({}, 'proforma-old', 'buyer', true, '2026-12-10')
+  has({ payment: 'lc', shipDate: '2026-11-11' }, 'lc-time', 'buyer', true)
+  has({ papers: [C.PRODUCT_PAPERS[3]], shipDate: '2026-11-11' }, 'permits-time', 'both', true)
+  has({ received: { ...deal().received, source: 'Draft B/L', gross: '1' } }, 'received', 'both', true)
+})
+
+test('open steps warn, a tick answers them, and a change withdraws the tick', () => {
+  const d = ready({ role: 'buyer' }), clear = { ...d, steps: {} }
+  for (const id of ['proforma', 'broker', 'permits-unknown', 'drafts']) assert.ok(warned(clear).includes(id), id)
+  assert.deepEqual(warned(d), [])
+  const moved = { ...d, bankAccount: 'other' }
+  assert.equal(N.checklist(moved).find(s => s.id === 'proforma').state, 'changed')
+  assert.ok(warned(moved).includes('proforma'))
+  assert.equal(N.checklist(moved).find(s => s.id === 'broker').state, 'yes')   // the broker never looked at the account
+  assert.deepEqual(N.tick(d, 'proforma', false).steps.proforma, undefined)
+  assert.deepEqual(C.readDeal(JSON.parse(JSON.stringify(d))).steps, d.steps)    // saved with the shipment
+  const { steps, ...older } = d
+  assert.deepEqual(C.readDeal(JSON.parse(JSON.stringify(older))).steps, {})     // a shipment saved before there were steps
+  assert.deepEqual(C.readDeal({ ...d, steps: { drafts: 5, '__proto__x': 'a' } }).steps, {})
+})
+
+test('the seller is told about originals only when the papers need them, and by the day', () => {
+  const toOrder = o => N.tick(ready({ blKind: C.BL_KINDS[1][0], shipDate: '2026-12-10', ...o }), 'originals', false)
+  assert.ok(warned(toOrder()).includes('originals-plan'))
+  const late = N.warnings(toOrder(), '2026-12-13').find(w => w.id === 'originals')
+  assert.match(late.title, /3 days ago/)
+  assert.deepEqual(N.mine([late], 'buyer'), [])
+  assert.ok(!warned(N.tick(toOrder(), 'originals', true), '2026-12-13').includes('originals'))
+  assert.ok(!warned(ready({ shipDate: '2026-12-10' }), '2026-12-13').some(x => x.startsWith('originals')))   // sea waybill
+  assert.equal(N.todayHere(new Date(2026, 0, 5)), '2026-01-05')
+})

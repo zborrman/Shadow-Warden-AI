@@ -18,8 +18,10 @@ import { Pick } from './_components/fields'
 import { Projects } from './_components/projects'
 import { Risk } from './_components/risk'
 import { FromStore } from './_components/store'
+import { Warnings } from './_components/warnings'
+import { mine, todayHere, warnings } from '@/lib/docWarnings'
 
-const VIEWS = [['projects', 'Projects'], ['details', 'Shipment details'], ['documents', 'Documents'], ['check', 'Check a received draft'], ['risk', 'Fraud check'], ['dictionary', 'Dictionary']] as const
+const VIEWS = [['projects', 'Projects'], ['details', 'Shipment details'], ['documents', 'Documents'], ['warnings', 'Warnings'], ['check', 'Check a received draft'], ['risk', 'Fraud check'], ['dictionary', 'Dictionary']] as const
 const MAX_FILE = 20_000_000
 const SAID: Partial<Record<Status, string>> = { saved: 'All changes saved', waiting: 'Saving…', saving: 'Saving…', offline: 'Not saved yet', refused: 'Not saved', conflict: 'Not saved' }
 
@@ -59,7 +61,7 @@ export default function CargoDocumentsPage() {
     window.history.replaceState(window.history.state, '', window.location.pathname)
     if (!now.shipments.some(s => s.id === to)) { setView('projects'); setSaid('That shipment is no longer here. It may have been deleted.'); return }
     cargo.edit(b => ({ ...b, current: to }))
-    if (v === 'documents' || v === 'risk') setView(v)
+    if (v === 'documents' || v === 'risk' || v === 'warnings') setView(v)
   }, [book])
 
   const shipment = book && shipmentOf(book), deal = shipment && shipment.deal, id = shipment?.id ?? ''
@@ -68,6 +70,8 @@ export default function CargoDocumentsPage() {
   const change = useCallback((f: (d: Deal) => Deal) => changeBook(b => editShipment(b, id, f)), [changeBook, id])
   const open = useCallback((to: string) => { if (to) changeBook(b => ({ ...b, current: to })); setView('details'); setSaid('') }, [changeBook])
   const list = useMemo(() => (deal ? problems(deal) : []), [deal])
+  const alerts = useMemo(() => (deal ? warnings(deal, todayHere()) : []), [deal])
+  const urgent = deal ? mine(alerts, deal.role).filter(w => w.urgent).length : 0
 
   async function openFile(f: File | undefined) {
     if (!f || !book) return
@@ -106,7 +110,7 @@ export default function CargoDocumentsPage() {
         </p>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-1" role="group" aria-label="What to work on">
-            {VIEWS.map(([v, t]) => <button key={v} type="button" className={view === v ? 'btn-primary' : 'btn-secondary'} aria-pressed={view === v} onClick={() => setView(v)}>{t}</button>)}
+            {VIEWS.map(([v, t]) => <button key={v} type="button" className={view === v ? 'btn-primary' : 'btn-secondary'} aria-pressed={view === v} onClick={() => setView(v)}>{t}{v === 'warnings' && !!urgent && ` (${urgent})`}</button>)}
           </div>
           <div className="flex flex-wrap gap-1">
             <Link href="/store/manage/?tab=help&view=cargo" className="btn-secondary"><LifeBuoy className="h-4 w-4" aria-hidden />Help Assistant</Link>
@@ -138,6 +142,10 @@ export default function CargoDocumentsPage() {
           <div key={id} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
             <div className="min-w-0">
               {view === 'details' && <div className="space-y-5"><FromStore deal={deal} change={change} /><Details deal={deal} change={change} /></div>}
+              {view === 'warnings' && <Warnings deal={deal} list={alerts} change={change} go={to => { setView(to); window.scrollTo({ top: 0 }) }} />}
+              {view === 'documents' && !!urgent && (
+                <div className="mb-5"><Alert text={`${urgent} ${urgent === 1 ? 'warning is' : 'warnings are'} open. Look at ${urgent === 1 ? 'it' : 'them'} before you issue originals.`} button="Show warnings" act={() => setView('warnings')} /></div>
+              )}
               {view === 'documents' && <Documents deal={deal} change={change} list={list} />}
               {view === 'check' && <Compare deal={deal} change={change} />}
               {view === 'risk' && <Risk deal={deal} />}
