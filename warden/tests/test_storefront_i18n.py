@@ -96,6 +96,10 @@ def test_the_storefront_components_hold_no_english_copy_of_their_own():
         assert leftover not in text, leftover
 
 
-def test_picked_filters_are_cleared_when_the_language_changes():
+def test_picked_filters_survive_a_language_change_and_ci_proves_it():
+    # Facet values are language-neutral and only their labels are translated; the behaviour itself is
+    # exercised in portal/e2e/storefront-card.test.mjs, which CI runs.
     catalog = (ROOT / "portal" / "src" / "app" / "s" / "[store]" / "_components" / "Catalog.tsx").read_text(encoding="utf-8")
-    assert "useEffect(() => { setPicked({}) }, [locale])" in catalog  # translated Yes/No labels are the stored values
+    assert "buildFacets(inCategory)" in catalog and "facetLabel(t, v)" in catalog
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "node --test e2e/storefront-card.test.mjs" in ci

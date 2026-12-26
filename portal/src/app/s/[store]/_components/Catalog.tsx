@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Package, Plus, Search, SlidersHorizontal } from 'lucide-react'
-import { buildFacets, productFacetValues, useColumns } from '@/lib/storefront/card'
+import { buildFacets, facetLabel, productFacetValues, useColumns } from '@/lib/storefront/card'
 import { useCart } from '@/lib/storefront/cart'
 import { fmt } from '@/lib/storefront/i18n'
 import { cn } from '@/lib/utils'
@@ -103,7 +103,7 @@ export function ProductCard({ product, onQuickView, open }: {
 }
 
 export function Catalog({ feed }: { feed: Feed }) {
-  const { t, locale, store, nameOf, descriptionOf } = useStorefront()
+  const { t, store, nameOf, descriptionOf } = useStorefront()
   const params = useSearchParams()
   const categoryId = params.get('c') ?? ''
   const [query, setQuery] = useState('')
@@ -114,8 +114,6 @@ export function Catalog({ feed }: { feed: Feed }) {
   const closeView = useCallback(() => setOpenId(null), [])
   // Filters and an open preview belong to the category they were set in.
   useEffect(() => { setPicked({}); setOpenId(null) }, [categoryId])
-  // A picked value is the label shown (Yes/No are translated): a new language starts the filters afresh.
-  useEffect(() => { setPicked({}) }, [locale])
 
   const trees = useMemo(() => subtrees(feed.categories), [feed.categories])
   const category = categoryId ? findCategory(feed.categories, categoryId) : null
@@ -124,7 +122,7 @@ export function Catalog({ feed }: { feed: Feed }) {
     const allowed = category ? trees.get(category.id) : null
     return feed.products.filter(p => !allowed || allowed.has(p.category_id) || (p.category_ids ?? []).some(id => allowed.has(id)))
   }, [feed.products, category, trees])
-  const facets = useMemo(() => buildFacets(inCategory, t), [inCategory, t])
+  const facets = useMemo(() => buildFacets(inCategory), [inCategory])
   const activeFilters = Object.values(picked).reduce((n, v) => n + v.length, 0)
 
   const shown = useMemo(() => {
@@ -133,8 +131,8 @@ export function Catalog({ feed }: { feed: Feed }) {
       (!inStock || p.available > 0)
       && (!q || `${nameOf(p)} ${descriptionOf(p)} ${p.name}`.toLocaleLowerCase().includes(q))
       && Object.entries(picked).every(([k, vals]) =>
-        vals.length === 0 || productFacetValues(p, k, t).some(v => vals.includes(v))))
-  }, [inCategory, inStock, query, picked, nameOf, descriptionOf, t])
+        vals.length === 0 || productFacetValues(p, k).some(v => vals.includes(v))))
+  }, [inCategory, inStock, query, picked, nameOf, descriptionOf])
 
   return (
     <div className="space-y-5">
@@ -183,7 +181,7 @@ export function Catalog({ feed }: { feed: Feed }) {
                                if (e.target.checked) cur.add(v); else cur.delete(v)
                                return { ...prev, [f.key]: [...cur] }
                              })} />
-                      <span className="truncate">{v}</span>
+                      <span className="truncate">{facetLabel(t, v)}</span>
                     </label>
                   ))}
                 </fieldset>
