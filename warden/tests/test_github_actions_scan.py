@@ -226,6 +226,38 @@ class TestRunCI:
 
         return _git_side_effect
 
+    def test_no_key_reports_not_run_and_posts_no_comment(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        out = tmp_path / "result.json"
+        summary = tmp_path / "summary.md"
+        args = _args(out=str(out), sha="abc", fail_on="BLOCK", pr="7", summary_file=str(summary))
+
+        with patch.object(scan, "_git", side_effect=self._mock_git()), \
+             patch("httpx.post") as post:
+            rc = scan.run_ci(args, "http://api", "", "tenant")
+
+        assert rc == 0
+        post.assert_not_called()                                   # nothing was sent
+        data = json.loads(out.read_text())
+        assert data["aggregate_verdict"] == scan.NOT_RUN           # never ALLOW
+        assert data["scan_ran"] is False
+        assert "WARDEN_API_KEY" in data["not_run_reason"]
+        text = summary.read_text(encoding="utf-8")
+        assert "not run" in text and "BLOCK" not in text           # no "0 BLOCK" line
+        assert not (tmp_path / "warden_pr_comment.md").exists()    # no PR comment
+
+    def test_a_keyed_run_says_it_ran(self, tmp_path):
+        out = tmp_path / "result.json"
+        args = _args(out=str(out), sha="abc", fail_on="BLOCK")
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"risk_level": "ALLOW", "flags": [], "secrets_found": [],
+                                       "processing_ms": 1.0}
+        mock_resp.raise_for_status = MagicMock()
+        with patch.object(scan, "_git", side_effect=self._mock_git()), \
+             patch("httpx.post", return_value=mock_resp):
+            scan.run_ci(args, "http://api", "key", "tenant")
+        assert json.loads(out.read_text())["scan_ran"] is True
+
     def test_allow_verdict_exits_zero(self, tmp_path):
         out = tmp_path / "result.json"
         args = _args(out=str(out), sha="abc", fail_on="BLOCK")
