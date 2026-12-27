@@ -28,6 +28,7 @@ def wire(monkeypatch):
     from warden.web3.smart_contract import EscrowCallResult
 
     monkeypatch.setattr(settings, "escrow_settle_chains", "base_sepolia")
+    monkeypatch.setattr(EscrowService, "_check_rpc_with_retry", lambda self, chain, max_retries=3: True)  # no live RPC in tests
     monkeypatch.setenv("WEB3_SIGNER_KEY", _OPERATOR_KEY)   # the gateway, not the buyer
     calls: list[tuple[str, dict]] = []
 
