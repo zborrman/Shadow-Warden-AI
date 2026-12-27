@@ -30,6 +30,8 @@ export function loads(c: Container, b: Book): Load[] {
     return [{ item, deal, packed: packing(deal), ref }]
   })
 }
+/** Items that no package holds, counted from 1. Their weight and volume are in no sum. */
+const unpacked = (d: Deal) => d.lines.flatMap((x, i) => (d.packs.some(k => k.line === x.id) ? [] : [i + 1]))
 /** The contents added up, and the mass of the packed container. A sum is null while a number it needs is missing. */
 export function sums(c: Container, list: Load[]) {
   const add = (get: (l: Load) => bigint | null) => (list.length && list.every(l => get(l) !== null) ? list.reduce((a, l) => a + get(l)!, ZERO) : null)
@@ -48,7 +50,7 @@ export function splitCosts(c: Container, list: Load[]): Split {
   if (freight === null || other === null) return no(`We cannot read the costs. Use a point for decimals${digits ? `, up to ${digits} of them,` : ''} and no spaces or commas.`)
   const total = freight + other
   if (total === ZERO) return no('Type the costs to see the shares.')
-  const lacks = list.filter(l => (c.split !== 'weight' && l.packed.volume === null) || (c.split !== 'volume' && l.packed.gross === null)).map(l => l.ref)
+  const lacks = list.filter(l => (c.split !== 'weight' && l.packed.volume === null) || (c.split !== 'volume' && l.packed.gross === null) || unpacked(l.deal).length).map(l => l.ref)
   if (lacks.length) return no(`Fill in the packages, sizes and weights first: ${lacks.join(', ')}.`)
   // In mm³ or grams. By volume or weight, a gram counts as 1,000 mm³: that makes 1,000 kg one cubic metre.
   const units = list.map(l => {
@@ -114,7 +116,8 @@ export function buildBox(c: Container, b: Book, id: string): Doc {
   const volume = (v: bigint | null, label: string) => (v === null ? gap(label) : cubic(v))
   if (!list.length) gap('shipments in the container')
 
-  const route: [string, string][] = [['Place of loading', need(c.loading, 'place of loading')], ['Place of discharge', need(c.discharge, 'place of discharge')], ...maybe('Vessel', c.vessel), ...maybe('Departure', c.shipDate)]
+  // A function: only the documents that print the route ask for the two places.
+  const route = (): [string, string][] => [['Place of loading', need(c.loading, 'place of loading')], ['Place of discharge', need(c.discharge, 'place of discharge')], ...maybe('Vessel', c.vessel), ...maybe('Departure', c.shipDate)]
   const box = (packed = true): [string, string][] => [
     ['Container', size], ['Container no.', need(c.container, 'container number')], ['Seal no.', packed ? need(c.seal, 'seal number') : say(c.seal) || '____________________'], // the plan comes before the seal
     ...maybe('Booking no.', c.booking),
@@ -155,14 +158,14 @@ export function buildBox(c: Container, b: Book, id: string): Doc {
       sign: ['For the warehouse: name, date, signature'],
     })
     case 'plan': return make({
-      facts: [...box(false), stuffing(), ...route], tables: [{ ...shipments(false), title: 'Order of loading. The first goes in at the far end' }, rows(false)],
+      facts: [...box(false), stuffing(), ...route()], tables: [{ ...shipments(false), title: 'Order of loading. The first goes in at the far end' }, rows(false)],
       sums: [...contents(), ['Dunnage and securing material', `${kg(s.dunnage, 'weight of dunnage and securing material')} kg`]],
       clauses: [{ title: 'Packing', text: ['Keep heavy goods low and spread the weight evenly along the container.', 'Keep food and textiles away from goods that smell or leak.', 'Close and seal the container after the last package, and write its seal number in this plan.', ...(danger ? ['Dangerous goods: load them near the doors where possible, keep goods apart that must not travel together, and sign the container packing certificate for sea transport.'] : [])] }, ...extra()],
       sign: ['Packed by: name, date, signature'],
     })
     case 'manifest': return make({
       notice: 'It names every customer in the container. Do not send it to a customer. This is not a customs declaration.', number: say(c.masterNo) ? `for: master bill ${say(c.masterNo)}` : say(c.container) || say(c.booking),
-      facts: [...box(), ...maybe('Master bill no.', c.masterNo), ...route, stuffing()], parties: [shipper(), agent()], tables: [shipments(true)], sums: contents(),
+      facts: [...box(), ...maybe('Master bill no.', c.masterNo), ...route(), stuffing()], parties: [shipper(), agent()], tables: [shipments(true)], sums: contents(),
       clauses: [
         ...list.map((l, i) => {
           const d = l.deal, one = (label: string, p: Deal['buyer'], who: string) => `${label}: ${partyLines(p, `${l.ref}, ${who}`, need).join(', ')}`
@@ -174,7 +177,7 @@ export function buildBox(c: Container, b: Book, id: string): Doc {
     })
     case 'master': return make({
       title: 'Shipping instructions', number: 'for: master bill of lading', notice: 'This is not a transport document. The carrier issues it from these data.',
-      parties: [shipper(), agent()], facts: [...box(), ...maybe('Carrier', c.carrier), ...route, ['Freight', need(c.freight, 'who pays the freight')], ...maybe('Master bill no.', c.masterNo)],
+      parties: [shipper(), agent()], facts: [...box(), ...maybe('Carrier', c.carrier), ...route(), ['Freight', need(c.freight, 'who pays the freight')], ...maybe('Master bill no.', c.masterNo)],
       tables: [shipments(false)], sums: contents(),
       clauses: [{ title: 'Instructions', text: ['Consolidated cargo. House bills are issued under this bill: see the list of house shipments.', 'Please send a draft for approval before you issue the document.', ...(danger ? ['The container holds dangerous goods. Their declaration and the container packing certificate come separately.'] : [])] }, ...extra()],
       sign: [`${need(c.shipper.name, 'Consolidator: name')}, name, date and signature`],
@@ -215,6 +218,7 @@ export function boxProblems(c: Container, b: Book): Problem[] {
   for (const l of list) {
     const d = l.deal
     for (const p of problems(d)) if (p.level === 'error' && p.docs.includes('packing')) err(`${l.ref}: ${p.text}`)
+    for (const n of unpacked(d)) err(`${l.ref}, item ${n}: no package holds it, so its weight and volume are not counted. Add its packing in the shipment.`)
     if (d.mode === 'air' || d.mode === 'courier') err(`${l.ref}: the shipment goes by air. Change its transport or take it out of the container.`)
     for (const [k, what, norm] of ALIKE) {
       const ours = norm(c[k]), its = norm(d[k])
@@ -267,11 +271,18 @@ export function boxProblems(c: Container, b: Book): Problem[] {
   return out
 }
 
-/** Like stateOf() for a shipment: final only when nothing is empty or contradictory and the draft is ticked. */
-export function boxState(c: Container, b: Book, id: string, list = boxProblems(c, b)): State {
-  const doc = buildBox(c, b, id), errors = list.filter(p => p.level === 'error' && p.docs.includes(id)).map(p => p.text)
-  const was = Object.hasOwn(c.agreed, id) ? c.agreed[id] : '', agreed = !was ? 'no' : was === fingerprint(doc) ? 'yes' : 'changed'
-  return { doc, errors, agreed, theirs: false, final: agreed === 'yes' && !errors.length && !doc.missing.length }
+/** What a tick stands for: the document and the load behind it. A weighed container's VGM names no cargo weights, and
+ *  still has to be checked again when the cargo changes. Ids are left out: a book that is joined to another gets new ones. */
+const markOf = (doc: Doc, list: Load[]) => fingerprint([doc, list.map(l => [
+  l.ref, l.item.danger, l.deal.pallets, l.deal.palletKg, l.deal.lines.map(x => [x.name, x.hs, x.origin]),
+  l.deal.packs.map(p => [l.deal.lines.findIndex(x => x.id === p.line), p.shared, p.kind, p.count, p.each, p.net, p.gross, p.l, p.w, p.h, p.marks]),
+])])
+/** Like stateOf() for a shipment: final only when nothing is empty or contradictory and the draft is ticked.
+ *  `mark` is what a tick on this draft stores. */
+export function boxState(c: Container, b: Book, id: string, list = boxProblems(c, b)): State & { mark: string } {
+  const doc = buildBox(c, b, id), mark = markOf(doc, loads(c, b)), errors = list.filter(p => p.level === 'error' && p.docs.includes(id)).map(p => p.text)
+  const was = Object.hasOwn(c.agreed, id) ? c.agreed[id] : '', agreed = !was ? 'no' : was === mark ? 'yes' : 'changed'
+  return { doc, mark, errors, agreed, theirs: false, final: agreed === 'yes' && !errors.length && !doc.missing.length }
 }
 /** Shipments that can still be put in: everything that is not in this container, with where it is now. */
 export const others = (c: Container, b: Book) => b.shipments.filter(s => !c.items.some(i => i.shipment === s.id)).map(s => {

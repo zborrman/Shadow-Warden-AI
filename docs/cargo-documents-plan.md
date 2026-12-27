@@ -69,7 +69,7 @@ quantities and sums cannot differ between them.
     loading order (`portal/src/lib/consolidation.ts`). Goods, packages and weights are read from the shipments, never typed
     again. Five documents: a warehouse receiving list, a load plan, a list of house shipments, shipping instructions for the
     master bill and the data for the verified gross mass. None shows a price, and only the list of house shipments names the
-    customers. The same draft and final rule applies: a change in any shipment withdraws the tick.
+    customers. The same draft and final rule applies: a change in the goods or packing of any shipment withdraws the tick.
     Checks: container number (ISO 6346), number, seal and vessel in the shipments, volume, weight, the door, marks of different
     receivers, house and master bill numbers, air shipments; notes on dangerous goods, letters of credit, pallets, countries.
     One button writes the number, seal and vessel into the shipments.

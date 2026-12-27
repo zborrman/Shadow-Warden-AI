@@ -3,11 +3,14 @@
 import { useMemo, useState } from 'react'
 import { AlertTriangle, ArrowDown, ArrowUp, Download, Eye, Plus } from 'lucide-react'
 import { Panel } from '@/components/ui/settings'
-import { BOOK, BOX_SIZES, CURRENCIES, FREIGHT, SPLITS, addContainer, blankContainer, count, cubic, editContainer, fingerprint, kilos, moveItem, putIn, removeContainer, scaled, takeOut, type Book, type Container } from '@/lib/cargoDocs'
+import { BOOK, BOX_SIZES, CURRENCIES, FREIGHT, SPLITS, addContainer, blankContainer, count, cubic, editContainer, kilos, moveItem, putIn, removeContainer, scaled, takeOut, type Book, type Container } from '@/lib/cargoDocs'
 import { BOXES, BOX_DOCS, boxName, boxProblems, boxState, copyToShipments, loads, others, splitCosts, sums } from '@/lib/consolidation'
 import { Preview } from './documents'
 import { Area, Box, Field, Grid, PartyFields, Pick, Tick } from './fields'
 import { savePdf, slug } from './files'
+
+const wrong = (v: string, digits: number) => !!v.trim() && scaled(v, digits) === null
+const unread = (digits: number) => `Not a number we can read. Use ${digits ? 'a point for decimals' : 'whole numbers'} and no spaces or commas.`
 
 type Change = (f: (b: Book) => Book) => void
 type TextKey = { [K in keyof Container]: Container[K] extends string ? K : never }[keyof Container]
@@ -15,7 +18,7 @@ type TextKey = { [K in keyof Container]: Container[K] extends string ? K : never
 function Editor({ c, book, change, open }: { c: Container; book: Book; change: Change; open: (id: string) => void }) {
   const set = (f: (c: Container) => Container) => change(b => editContainer(b, c.id, f))
   const text = (k: TextKey, label: string, more: { type?: 'date'; help?: string; kg?: boolean } = {}) => (
-    <Field label={label} value={c[k]} type={more.type} numeric={more.kg} help={more.help} bad={more.kg && !!c[k].trim() && scaled(c[k], 3) === null} onChange={v => set(x => ({ ...x, [k]: v }))} />
+    <Field label={label} value={c[k]} type={more.type} numeric={more.kg} help={more.kg && wrong(c[k], 3) ? unread(3) : more.help} bad={more.kg && wrong(c[k], 3)} onChange={v => set(x => ({ ...x, [k]: v }))} />
   )
   const [seen, setSeen] = useState('')
   const [failed, setFailed] = useState('')
@@ -112,7 +115,7 @@ function Editor({ c, book, change, open }: { c: Container; book: Book; change: C
             <p className="max-w-3xl text-sm text-slate-300">Only for you: this is in no document of the container or of a shipment, and nothing is sent to your customers. Room that stays empty is paid for by all shipments in the same proportion.</p>
             <Grid>
               {([['cost', 'Freight for the container'], ['costOther', 'Other shared costs (optional)']] as const).map(([k, label]) => (
-                <Field key={k} label={label} value={c[k]} numeric bad={!!c[k].trim() && scaled(c[k], digits) === null} help={k === 'costOther' ? 'Terminal, packing, papers.' : undefined} onChange={v => set(x => ({ ...x, [k]: v }))} />
+                <Field key={k} label={label} value={c[k]} numeric bad={wrong(c[k], digits)} help={wrong(c[k], digits) ? unread(digits) : k === 'costOther' ? 'Terminal, packing, papers.' : undefined} onChange={v => set(x => ({ ...x, [k]: v }))} />
               ))}
               <Pick label="Currency of these costs" value={c.currency} options={Object.keys(CURRENCIES).map(x => [x, x] as const)} onChange={v => set(x => ({ ...x, currency: v }))} />
             </Grid>
@@ -148,7 +151,7 @@ function Editor({ c, book, change, open }: { c: Container; book: Book; change: C
                 </details>
               )}
               {st.agreed === 'changed' && <p className="flex gap-2 text-sm text-amber-200"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />Something in the container has changed since you checked this draft.</p>}
-              <Tick label="I have checked this draft" checked={st.agreed === 'yes'} onChange={on => set(x => { const agreed = { ...x.agreed }; if (on) agreed[e.id] = fingerprint(st.doc); else delete agreed[e.id]; return { ...x, agreed } })} />
+              <Tick label="I have checked this draft" checked={st.agreed === 'yes'} onChange={on => set(x => { const agreed = { ...x.agreed }; if (on) agreed[e.id] = st.mark; else delete agreed[e.id]; return { ...x, agreed } })} />
               <div className="flex flex-wrap gap-2">
                 <button type="button" className="btn-secondary" aria-expanded={seen === e.id} onClick={() => setSeen(seen === e.id ? '' : e.id)}><Eye className="h-4 w-4" aria-hidden />{seen === e.id ? 'Hide' : 'Preview'}</button>
                 <button type="button" className="btn-secondary" onClick={() => save([e.id], true, e.name)}><Download className="h-4 w-4" aria-hidden />Draft PDF</button>

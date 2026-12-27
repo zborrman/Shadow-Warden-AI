@@ -794,10 +794,12 @@ export const addContainer = (b: Book, c = blankContainer()): Book => (b.containe
 export const editContainer = (b: Book, id: string, f: (c: Container) => Container): Book => ({ ...b, containers: b.containers.map(c => (c.id === id ? f(c) : c)) })
 /** The container goes, its shipments stay. */
 export const removeContainer = (b: Book, id: string): Book => ({ ...b, containers: b.containers.filter(c => c.id !== id) })
-/** Puts a shipment last in a container and takes it out of any other. */
-export const putIn = (b: Book, id: string, shipment: string): Book =>
-  (!b.shipments.some(s => s.id === shipment) || !b.containers.some(c => c.id === id) ? b
-    : editContainer({ ...b, containers: without(b.containers, shipment) }, id, c => ({ ...c, items: [...c.items, { shipment, house: '', danger: false }] })))
+/** Puts a shipment last in a container and takes it out of any other, with its house bill and dangerous goods mark. */
+export function putIn(b: Book, id: string, shipment: string): Book {
+  if (!b.shipments.some(s => s.id === shipment) || !b.containers.some(c => c.id === id)) return b
+  const item = b.containers.flatMap(c => c.items).find(i => i.shipment === shipment) ?? { shipment, house: '', danger: false }
+  return editContainer({ ...b, containers: without(b.containers, shipment) }, id, c => ({ ...c, items: [...c.items, item] }))
+}
 export const takeOut = (b: Book, shipment: string): Book => ({ ...b, containers: without(b.containers, shipment) })
 /** Moves a shipment one place earlier (-1) or later (1) in the loading order. */
 export function moveItem(c: Container, at: number, by: -1 | 1): Container {
