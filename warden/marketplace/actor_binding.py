@@ -70,6 +70,27 @@ class CallerAgent:
         """Dev/test (auth off) or the operator: may read across tenants."""
         return tier_header_trusted() or _is_operator(self.auth, self.x_admin_key)
 
+    def bind_owned(self, agent_id: str | None) -> str:
+        """:meth:`bind` for an agent whose funds the request spends.
+
+        ``bind`` lets an agent that nobody owns through, which is right for
+        reads and for registering a new agent but not for spending its balance:
+        the agent must exist and belong to the caller's tenant (or the call is
+        the operator's). Audit 2026-12-22, S9.
+        """
+        claimed = self.bind(agent_id, must_exist=True)
+        if not claimed or self.acts_for_anyone():
+            return claimed
+        try:
+            owners = agent_owners(claimed)
+        except Exception:
+            raise HTTPException(
+                status_code=503, detail="Agent ownership could not be verified."
+            ) from None
+        if self.auth.tenant_id not in owners:
+            raise HTTPException(status_code=403, detail="This agent is not registered to your tenant.")
+        return claimed
+
     def bind(self, agent_id: str | None, *, must_exist: bool = False) -> str:
         """``must_exist`` for a route that edits the agent itself (path id): an
         unknown id is a 404 there, so nobody can pre-seed a policy for an id a

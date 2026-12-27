@@ -19,13 +19,19 @@ jobs:
             | DESIRED_VERSION=v3.15.0 bash
 
       - name: Helm lint (default values)
-        run: helm lint charts/shadow-warden --strict
+        # Database and object-store passwords are required (no public default).
+        run: |
+          helm lint charts/shadow-warden --strict \
+            --set secrets.postgresPassword=ci-only \
+            --set secrets.minioRootPassword=ci-only
 
       - name: Helm template (dry-run)
         run: |
           helm template shadow-warden charts/shadow-warden \
             --set secrets.wardenApiKey=test \
             --set secrets.vaultMasterKey=test \
+            --set secrets.postgresPassword=ci-only \
+            --set secrets.minioRootPassword=ci-only \
             > /dev/null
 
       - name: Helm lint (prod values)
@@ -33,4 +39,6 @@ jobs:
           helm lint charts/shadow-warden \
             --set warden.replicas=3 \
             --set warden.autoscaling.enabled=true \
+            --set secrets.postgresPassword=ci-only \
+            --set secrets.minioRootPassword=ci-only \
             --strict

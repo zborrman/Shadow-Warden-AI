@@ -20,6 +20,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+import warden.auth_guard as _ag
 from warden.auth_guard import AuthResult, require_api_key
 from warden.marketplace.actor_binding import CallerAgent, caller_agent_binding
 from warden.protocols.a2a.agent_card import build_agent_card
@@ -112,13 +113,27 @@ async def _run_async_task(task_id: str) -> None:
         log.exception("Background A2A task %s error: %s", task_id, exc)
 
 
-@router.get("/a2a/tasks/{task_id}")
-async def poll_task(task_id: str, auth: AuthResult = AuthDep):
-    """Return current state of a task."""
+def _own_task(task_id: str, auth: AuthResult) -> dict:
+    """The task, if it belongs to the caller's tenant; 404 otherwise.
+
+    The poll, resume, cancel and message routes loaded a task by id alone, so a
+    task id was enough to read, steer or cancel another tenant's task
+    (audit 2026-12-22). A foreign task answers exactly like a missing one.
+    """
     task = get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    if _ag.tier_header_trusted() or _ag._is_operator(auth, None):
+        return task
+    if task.get("tenant_id") != getattr(auth, "tenant_id", None):
+        raise HTTPException(status_code=404, detail="Task not found")
     return task
+
+
+@router.get("/a2a/tasks/{task_id}")
+async def poll_task(task_id: str, auth: AuthResult = AuthDep):
+    """Return current state of a task."""
+    return _own_task(task_id, auth)
 
 
 @router.post("/a2a/tasks/{task_id}/resume")
@@ -129,9 +144,7 @@ async def resume_task_endpoint(
     auth:    AuthResult = AuthDep,
 ):
     """Provide additional input to a task that is waiting ('input-required')."""
-    task = get_task(task_id)
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
+    task = _own_task(task_id, auth)
     if task["state"] != "input-required":
         raise HTTPException(
             status_code=409,
@@ -151,6 +164,7 @@ async def _resume_async_task(task_id: str, additional_input: dict) -> None:
 @router.delete("/a2a/tasks/{task_id}", status_code=200)
 async def cancel_task_endpoint(task_id: str, auth: AuthResult = AuthDep):
     """Cancel a task that has not yet completed."""
+    _own_task(task_id, auth)
     task = cancel_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -164,6 +178,7 @@ async def append_message_endpoint(
     auth:    AuthResult = AuthDep,
 ):
     """Append a conversation message to the task history."""
+    _own_task(task_id, auth)
     ok = append_message(task_id, body.role, body.content)
     if not ok:
         raise HTTPException(status_code=404, detail="Task not found")

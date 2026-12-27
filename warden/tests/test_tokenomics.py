@@ -69,14 +69,35 @@ class TestOutcomePricingService:
         assert listing["base_price_usd"] == 100.0
 
     def test_settle_proportional(self):
+        from warden.tokenomics.agent_token import get_agent_token
+        get_agent_token().mint("buyer-agent-1", 100.0)
         lid = self.svc.create_listing(base_price_usd=100.0, kpi_definition="accuracy", target_value=1.0)
         result = self.svc.settle_outcome(lid, "buyer-agent-1", achieved_value=0.8)
         assert result["settled_price_usd"] == pytest.approx(80.0, rel=0.01)
 
     def test_settle_capped_at_base(self):
+        from warden.tokenomics.agent_token import get_agent_token
+        get_agent_token().mint("buyer-agent-2", 50.0)
         lid = self.svc.create_listing(base_price_usd=50.0, kpi_definition="recall", target_value=0.5)
         result = self.svc.settle_outcome(lid, "buyer-agent-2", achieved_value=1.0)
         assert result["settled_price_usd"] == pytest.approx(50.0, rel=0.01)
+
+    def test_unpaid_settlement_leaves_the_listing_open(self):
+        # Audit 2026-12-22, S9: a failed WAT transfer used to mark the listing
+        # settled anyway, so the seller was never paid.
+        lid = self.svc.create_listing(base_price_usd=70.0, kpi_definition="kpi", target_value=1.0,
+                                      seller_agent_id="seller-unpaid")
+        with pytest.raises(ValueError, match="did not go through"):
+            self.svc.settle_outcome(lid, "buyer-without-wat", achieved_value=1.0)
+        assert self.svc.get_listing(lid)["status"] == "open"
+
+    def test_negative_achievement_does_not_pay_the_buyer(self):
+        lid = self.svc.create_listing(base_price_usd=40.0, kpi_definition="kpi", target_value=1.0,
+                                      seller_agent_id="seller-neg")
+        result = self.svc.settle_outcome(lid, "buyer-neg", achieved_value=-5.0)
+        assert result["settled_price_usd"] == 0
+        with pytest.raises(ValueError):
+            self.svc.settle_outcome(lid, "buyer-neg", achieved_value=1.0)
 
     def test_list_listings(self):
         self.svc.create_listing(base_price_usd=10.0, kpi_definition="kpi", target_value=0.5)

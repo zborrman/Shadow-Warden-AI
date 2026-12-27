@@ -39,6 +39,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from typing import Any
 
@@ -342,11 +343,84 @@ def verify_oidc_token(token: str) -> tuple[str, str]:
         )
 
     claims = _verify_rs256(token, jwks_url)
-    email  = claims.get("email") or claims.get("preferred_username") or ""
-    email  = email.strip().lower()
+    if jwks_url == _MSFT_JWKS_URL:
+        email, entra_tenant = _entra_identity(claims)
+    else:
+        email, entra_tenant = _google_identity(claims), None
 
     tenant_id = resolve_tenant(email)
+    if entra_tenant is not None and entra_tenant != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This Microsoft Entra directory is not linked to that email domain.",
+        )
     return tenant_id, email
+
+
+# The provider-specific checks below close audit 2026-12-22, B8 / S10: the
+# Microsoft issuer was matched by substring against the multi-tenant "common"
+# key set, and the email fell back to ``preferred_username``, which any Entra
+# directory's admin can set to anyone's address. Google tokens were accepted
+# without ``email_verified``.
+
+_ENTRA_ISSUER = re.compile(
+    r"^https://(login\.microsoftonline\.com/(?P<a>[0-9a-f-]{36})/v2\.0|sts\.windows\.net/(?P<b>[0-9a-f-]{36})/)$"
+)
+
+
+def _entra_tenant_map() -> dict[str, str]:
+    """``OIDC_ENTRA_TENANTS="<directory-tid>:<warden-tenant>,..."``: the Entra
+    directories allowed to sign in, and the Warden tenant each one is."""
+    out: dict[str, str] = {}
+    for pair in os.getenv("OIDC_ENTRA_TENANTS", "").split(","):
+        if ":" in pair:
+            tid, tenant = pair.split(":", 1)
+            if tid.strip() and tenant.strip():
+                out[tid.strip().lower()] = tenant.strip()
+    return out
+
+
+def _entra_identity(claims: dict[str, Any]) -> tuple[str, str | None]:
+    """(email, warden tenant the directory maps to, or None when unmapped)."""
+    m = _ENTRA_ISSUER.match(str(claims.get("iss", "")))
+    tid = str(claims.get("tid", "")).lower()
+    if not m or not tid or (m.group("a") or m.group("b")).lower() != tid:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Microsoft token issuer does not match its directory.",
+        )
+    email = str(claims.get("email") or "").strip().lower()
+    if not email:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Microsoft token carries no email claim.",
+        )
+    allowed = _entra_tenant_map()
+    if allowed:
+        if tid not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This Microsoft Entra directory is not registered with Shadow Warden.",
+            )
+        return email, allowed[tid]
+    log.warning("OIDC: OIDC_ENTRA_TENANTS unset; Entra sign-in is bound by email domain only")
+    return email, None
+
+
+def _google_identity(claims: dict[str, Any]) -> str:
+    email = str(claims.get("email") or "").strip().lower()
+    if not email or claims.get("email_verified") not in (True, "true"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google token has no verified email.",
+        )
+    hd = str(claims.get("hd") or "").lower()
+    if hd and email.split("@")[-1] != hd:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google token email does not belong to its Workspace domain.",
+        )
+    return email
 
 
 # ── Force-refresh helpers (for tests / admin) ────────────────────────────────

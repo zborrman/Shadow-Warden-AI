@@ -38,7 +38,7 @@ import os
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 
-from warden.auth_guard import require_api_key
+from warden.auth_guard import _is_operator, require_api_key, tier_header_trusted
 
 log = logging.getLogger("warden.api.ws_events")
 
@@ -123,7 +123,7 @@ async def ws_events(websocket: WebSocket) -> None:
     # order. The endpoint therefore ran unauthenticated in production.
     api_key = websocket.query_params.get("key", "") or None
     try:
-        require_api_key(api_key)
+        auth = require_api_key(api_key)
     except HTTPException as exc:
         # Accept, explain, then close 1008 — a bare reject gives the client no
         # way to distinguish "bad key" from "endpoint missing".
@@ -137,6 +137,12 @@ async def ws_events(websocket: WebSocket) -> None:
 
     await websocket.accept()
     log.info("ws_events: client connected %s", websocket.client)
+
+    # A tenant sees its own events; only the operator sees every tenant's
+    # (audit 2026-12-22: the stream fanned every tenant's verdicts out to any key).
+    own_tenant: str | None = (
+        None if tier_header_trusted() or _is_operator(auth, None) else auth.tenant_id
+    )
 
     q = _register()
     subscribed: set[str] = {"HIGH", "BLOCK"}  # default
@@ -161,6 +167,8 @@ async def ws_events(websocket: WebSocket) -> None:
 
             verdict = str(event.get("verdict", "")).upper()
             if verdict not in subscribed:
+                continue
+            if own_tenant is not None and event.get("tenant_id") != own_tenant:
                 continue
 
             try:

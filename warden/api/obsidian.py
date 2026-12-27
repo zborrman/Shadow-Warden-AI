@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
-from warden.auth_guard import require_api_key
+from warden.api.communities_v2 import require_community_access
+from warden.auth_guard import AuthResult, caller_tenant, require_api_key
 from warden.integrations.obsidian.note_scanner import scan_note as _scan
 
 router = APIRouter(tags=["obsidian"])
@@ -23,6 +24,9 @@ _RISK_ORDER = ("ALLOW", "LOW", "MEDIUM", "HIGH", "BLOCK")
 
 
 def _get_tenant(x_tenant_id: str = "default") -> str:
+    # Only a label on the open scanning routes. Routes that act on stored data
+    # (share, feed, reputation) take the tenant from the API key through
+    # ``caller_tenant`` instead (audit 2026-12-22, S7).
     return x_tenant_id
 
 
@@ -107,8 +111,10 @@ async def scan_note(
 async def share_note(
     body: ShareNoteRequest,
     background_tasks: BackgroundTasks,
-    tenant_id: str = Depends(_get_tenant),
+    tenant_id: str = Depends(caller_tenant),
+    auth: AuthResult = Depends(require_api_key),
 ):
+    require_community_access(body.community_id, auth, "member")
     result = _scan(body.content)
     if result["secrets_found"]:
         raise HTTPException(
@@ -162,8 +168,10 @@ async def share_note(
 async def community_feed(
     community_id: str,
     limit: int = 20,
-    tenant_id: str = Depends(_get_tenant),
+    tenant_id: str = Depends(caller_tenant),
+    auth: AuthResult = Depends(require_api_key),
 ):
+    require_community_access(community_id, auth, "read")
     try:
         from warden.communities.sep import list_ueciids
         entries = list_ueciids(community_id=community_id, limit=limit)
@@ -213,7 +221,7 @@ async def ai_filter(
 
 
 @router.get("/reputation", dependencies=[Depends(require_api_key)])
-async def obsidian_reputation(tenant_id: str = Depends(_get_tenant)):
+async def obsidian_reputation(tenant_id: str = Depends(caller_tenant)):
     """Return community reputation for the requesting tenant (for Obsidian sidebar)."""
     try:
         from warden.communities.reputation import get_reputation  # noqa: PLC0415

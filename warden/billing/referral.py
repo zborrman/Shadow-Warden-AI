@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import uuid
 from datetime import UTC, datetime
 
@@ -40,6 +41,12 @@ _CODE_STORE: dict[str, str] = {}
 
 _CODE_TTL = 90 * 86400   # 90 days
 _BONUS_TTL = 35 * 86400  # ~1 month + 3 days
+# A tenant redeems one code in its lifetime, and a referrer is credited for at
+# most this many referrals a month (audit 2026-12-22, S9: a tenant could
+# redeem any number of codes, and one referrer could farm unlimited bonus by
+# redeeming its own codes from throwaway tenants).
+_MAX_REFERRALS_PER_MONTH = int(os.getenv("REFERRAL_MAX_REFERRALS_PER_MONTH", "20"))
+_REDEEMED: set[str] = set()
 
 
 # ── Redis helpers ─────────────────────────────────────────────────────────────
@@ -184,6 +191,16 @@ def redeem_referral_code(code: str, new_tenant_id: str) -> dict:
             _CODE_STORE[code] = raw
         raise ValueError("Self-referral is not allowed.")
 
+    if not _mark_redeemed(new_tenant_id, code, r):
+        # Put the code back: the referrer did nothing wrong.
+        if r is not None:
+            import contextlib
+            with contextlib.suppress(Exception):
+                r.setex(raw_key, _CODE_TTL, raw)
+        else:
+            _CODE_STORE[code] = raw
+        raise ValueError("This tenant has already redeemed a referral code.")
+
     from warden.billing.feature_gate import TIER_LIMITS, _normalize_tier
     tier   = _normalize_tier(referrer_plan)
     limits = TIER_LIMITS.get(tier, TIER_LIMITS["starter"])
@@ -191,6 +208,8 @@ def redeem_referral_code(code: str, new_tenant_id: str) -> dict:
     new_tenant_bonus = 500  # welcome bonus for the new signup
 
     month = _month_key_suffix()
+    if not _within_monthly_cap(referrer_id, r, month):
+        referrer_bonus = 0
     _credit_bonus(referrer_id, referrer_bonus, r, month)
     _credit_bonus(new_tenant_id, new_tenant_bonus, r, month)
     _increment_referral_count(referrer_id, r)
@@ -242,6 +261,35 @@ def get_referral_stats(tenant_id: str) -> dict:
 
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
+
+def _mark_redeemed(tenant_id: str, code: str, r) -> bool:
+    """Record that *tenant_id* redeemed a code; False if it already had."""
+    if r is not None:
+        try:
+            return bool(r.set(f"warden:ref:redeemed:{tenant_id}", code, nx=True))
+        except Exception as exc:
+            log.warning("referral: redeemed-marker error: %s", type(exc).__name__)
+            return False  # fail closed: no bonus without the one-time check
+    if tenant_id in _REDEEMED:
+        return False
+    _REDEEMED.add(tenant_id)
+    return True
+
+
+def _within_monthly_cap(referrer_id: str, r, month: str) -> bool:
+    """Count this referral for the month; False once the referrer is past the cap."""
+    if r is None:
+        return True
+    key = f"warden:ref:monthly:{referrer_id}:{month}"
+    try:
+        n = r.incr(key)
+        if n == 1:
+            r.expire(key, _BONUS_TTL)
+        return n <= _MAX_REFERRALS_PER_MONTH
+    except Exception as exc:
+        log.warning("referral: monthly cap error: %s", type(exc).__name__)
+        return False
+
 
 def _credit_bonus(tenant_id: str, bonus_req: int, r, month: str) -> None:
     """Atomically credit bonus requests for this month."""

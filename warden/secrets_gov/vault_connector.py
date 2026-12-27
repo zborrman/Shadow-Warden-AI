@@ -6,6 +6,8 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
+from warden.net_guard import assert_public_url, send_pinned_async
+
 
 @dataclass
 class VaultSecretMeta:
@@ -189,22 +191,21 @@ class HashiCorpVaultConnector(VaultConnector):
         self.mount_path = mount_path
 
     async def list_secrets(self) -> list[VaultSecretMeta]:
-        try:
-            import httpx
-        except ImportError as exc:
-            raise RuntimeError("httpx not installed") from exc
 
         headers = {"X-Vault-Token": self._token}
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.request(
-                "LIST",
-                f"{self.addr}/v1/{self.mount_path}/metadata/",
-                headers=headers,
-            )
-            if resp.status_code == 404:
-                return []
-            resp.raise_for_status()
-            keys = resp.json().get("data", {}).get("keys", [])
+        # The address is tenant-supplied: resolve, refuse private/loopback/metadata
+        # targets, and dial the validated IP (audit 2026-12-22: this was a blind
+        # SSRF into the gateway's own network).
+        resp = await send_pinned_async(
+            "LIST",
+            f"{self.addr}/v1/{self.mount_path}/metadata/",
+            headers=headers,
+            timeout=10,
+        )
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        keys = resp.json().get("data", {}).get("keys", [])
 
         results = []
         for k in keys:
@@ -285,4 +286,8 @@ def build_connector(vault_config: dict) -> VaultConnector:
     if vtype == "env":
         return cls(vault_id=vault_config["vault_id"])
     params = {k: v for k, v in vault_config.items() if k not in ("vault_type",)}
+    # Tenant-supplied endpoints must be public hosts (no SSRF into our network).
+    for url_key in ("addr", "vault_url"):
+        if params.get(url_key):
+            assert_public_url(str(params[url_key]))
     return cls(**params)

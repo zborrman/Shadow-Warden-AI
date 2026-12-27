@@ -178,7 +178,7 @@ def issue(action: str, context: str, tenant_id: str, params: dict | None = None)
             "status":    "pending",
         }),
     )
-    log.info("approval: issued token=%s action=%s tenant=%s", token, action, tenant_id)
+    log.info("approval: issued token=%s… action=%s tenant=%s", token[:6], action, tenant_id)
     return token
 
 
@@ -205,7 +205,7 @@ def resolve(token: str, approved: bool) -> bool:
     data["resolved_at"] = int(time.time())
     r.setex(f"sova:approval:result:{token}", _TTL, json.dumps(data))
     r.delete(key)
-    log.info("approval: token=%s -> %s", token, data["status"])
+    log.info("approval: token=%s… -> %s", token[:6], data["status"])
     return True
 
 

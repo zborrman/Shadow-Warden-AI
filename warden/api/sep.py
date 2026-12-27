@@ -42,6 +42,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+import warden.communities.data_pod as _pod_store
+import warden.communities.peering as _peering_store
+from warden.api.communities_v2 import require_any_community_access, require_community_access
 from warden.auth_guard import AuthResult, CallerTenant, caller_binding, require_api_key
 from warden.billing.feature_gate import require_feature
 
@@ -104,6 +107,26 @@ class AcceptKnockRequest(BaseModel):
     claiming_tenant_id: str = Field(..., description="Must match invitee_tenant_id on the knock")
 
 
+# ── Access checks (audit 2026-12-22, S7) ──────────────────────────────────────
+# Every route below acted on whatever community, peering, pod or transfer the
+# caller named, so any API key could read another community's index, revoke its
+# peerings or decommission its pods. Each now checks the caller's role in the
+# community the record belongs to.
+
+def _peering_or_404(peering_id: str) -> Any:
+    p = _peering_store.get_peering(peering_id)
+    if not p:
+        raise HTTPException(status_code=404, detail=f"Peering {peering_id[:8]}… not found.")
+    return p
+
+
+def _pod_admin(pod_id: str, auth: AuthResult) -> None:
+    pod = _pod_store.get_pod(pod_id)
+    if pod is None:
+        raise HTTPException(404, "Pod not found")
+    require_community_access(pod.community_id, auth, "admin")
+
+
 # ── UECIID endpoints ──────────────────────────────────────────────────────────
 
 @router.get("/ueciid/{ueciid}", summary="Resolve a UECIID to entity metadata")
@@ -121,6 +144,7 @@ async def resolve_ueciid(ueciid: str, auth: AuthResult = AuthDep) -> dict:
     entry = lookup_ueciid(ueciid)
     if not entry:
         raise HTTPException(status_code=404, detail=f"UECIID {ueciid!r} not found.")
+    require_community_access(entry.community_id, auth, "read")
     return {
         "ueciid":        entry.ueciid,
         "snowflake_id":  entry.snowflake_id,
@@ -150,6 +174,7 @@ async def search_ueciids(
     Results are sorted newest-first (Snowflake order).
     """
     from warden.communities.sep import search_ueciids as _search
+    require_community_access(community_id, auth, "read")
     entries = _search(community_id=community_id, query=q, limit=limit)
     return [
         {
@@ -173,6 +198,7 @@ async def list_ueciids(
 ) -> dict:
     """Return paginated UECIID list for a community, newest first."""
     from warden.communities.sep import list_ueciids as _list
+    require_community_access(community_id, auth, "read")
     entries = _list(community_id=community_id, limit=limit, offset=offset)
     return {
         "community_id": community_id,
@@ -207,6 +233,7 @@ async def register_ueciid(
     Returns the assigned UECIID (e.g. `SEP-0JMj9K2WfKE`).
     """
     from warden.communities.sep import register_ueciid as _reg
+    require_community_access(body.community_id, auth, "member")
     entry = _reg(
         entity_id    = body.entity_id,
         community_id = body.community_id,
@@ -243,6 +270,7 @@ async def set_pod_tag(
     residency requirements at the document level.
     """
     from warden.communities.sep import set_pod_tag as _set
+    require_community_access(body.community_id, auth, "admin")
     tag = _set(
         entity_id    = body.entity_id,
         community_id = body.community_id,
@@ -267,6 +295,7 @@ async def get_pod_tag(
     auth: AuthResult = AuthDep,
 ) -> dict:
     from warden.communities.sep import get_pod_tag as _get
+    require_community_access(community_id, auth, "read")
     tag = _get(entity_id=entity_id, community_id=community_id)
     if not tag:
         raise HTTPException(status_code=404, detail="No pod tag for this entity.")
@@ -304,6 +333,7 @@ async def initiate_peering(
     - `FULL_SYNC`      — bidirectional; either side may initiate transfers
     """
     from warden.communities.peering import initiate_peering as _init
+    require_community_access(body.initiator_community, auth, "admin")
     try:
         record, token = _init(
             initiator_community = body.initiator_community,
@@ -333,6 +363,7 @@ async def list_peerings(
 ) -> list[dict]:
     """Return all peerings where *community_id* is initiator or target."""
     from warden.communities.peering import list_peerings as _list
+    require_community_access(community_id, auth, "member")
     return [asdict(p) for p in _list(community_id=community_id, status_filter=status_filter)]
 
 
@@ -342,10 +373,8 @@ async def list_peerings(
     dependencies=[_ProGate],
 )
 async def get_peering(peering_id: str, auth: AuthResult = AuthDep) -> dict:
-    from warden.communities.peering import get_peering as _get
-    p = _get(peering_id)
-    if not p:
-        raise HTTPException(status_code=404, detail=f"Peering {peering_id[:8]}… not found.")
+    p = _peering_or_404(peering_id)
+    require_any_community_access([p.initiator_community, p.target_community], auth, "member")
     return asdict(p)
 
 
@@ -366,6 +395,8 @@ async def accept_peering(
     this peering link (subject to the agreed policy).
     """
     from warden.communities.peering import accept_peering as _accept
+    p = _peering_or_404(peering_id)
+    require_community_access(p.target_community, auth, "admin")
     try:
         record = _accept(
             peering_id      = peering_id,
@@ -385,6 +416,8 @@ async def accept_peering(
 )
 async def revoke_peering(peering_id: str, auth: AuthResult = AuthDep) -> None:
     from warden.communities.peering import revoke_peering as _revoke
+    p = _peering_or_404(peering_id)
+    require_any_community_access([p.initiator_community, p.target_community], auth, "admin")
     if not _revoke(peering_id):
         raise HTTPException(status_code=404, detail=f"Peering {peering_id[:8]}… not found.")
 
@@ -417,6 +450,8 @@ async def transfer_entity(
     do not re-upload the payload.
     """
     from warden.communities.peering import transfer_entity as _transfer
+    p = _peering_or_404(peering_id)
+    require_any_community_access([p.initiator_community, p.target_community], auth, "member")
     try:
         record = _transfer(
             peering_id          = peering_id,
@@ -443,6 +478,8 @@ async def list_peering_transfers(
     auth: AuthResult = AuthDep,
 ) -> list[dict]:
     from warden.communities.peering import list_transfers
+    p = _peering_or_404(peering_id)
+    require_any_community_access([p.initiator_community, p.target_community], auth, "member")
     return [asdict(t) for t in list_transfers(peering_id=peering_id, limit=limit)]
 
 
@@ -461,6 +498,7 @@ async def get_transfer(transfer_id: str, auth: AuthResult = AuthDep) -> dict:
     t = _get(transfer_id)
     if not t:
         raise HTTPException(status_code=404, detail=f"Transfer {transfer_id[:8]}… not found.")
+    require_any_community_access([t.source_community_id, t.target_community_id], auth, "member")
     return asdict(t)
 
 
@@ -482,6 +520,7 @@ async def verify_transfer_proof(transfer_id: str, auth: AuthResult = AuthDep) ->
     t = _get(transfer_id)
     if not t:
         raise HTTPException(status_code=404, detail=f"Transfer {transfer_id[:8]}… not found.")
+    require_any_community_access([t.source_community_id, t.target_community_id], auth, "member")
     p = t.causal_proof
     proof_obj = CausalTransferProof(
         transfer_id         = p.get("transfer_id", ""),
@@ -520,6 +559,7 @@ async def issue_knock(
     `verify_and_accept_knock()` asserts the claiming tenant_id matches.
     """
     body.invitee_tenant_id = _tenant_binding.bind(body.invitee_tenant_id)
+    require_community_access(body.community_id, auth, "admin")
     from warden.communities.knock import issue_knock as _issue
     try:
         record, token = _issue(
@@ -582,7 +622,12 @@ async def accept_knock(
     summary="Revoke a pending knock invitation",
 )
 async def revoke_knock(token: str, auth: AuthResult = AuthDep) -> None:
+    from warden.communities.knock import get_knock
     from warden.communities.knock import revoke_knock as _revoke
+    k = get_knock(token)
+    if k is None:
+        raise HTTPException(status_code=404, detail="Knock token not found or not PENDING.")
+    require_community_access(k.community_id, auth, "admin")
     if not _revoke(token):
         raise HTTPException(status_code=404, detail="Knock token not found or not PENDING.")
 
@@ -599,6 +644,7 @@ async def list_pending_knocks(
     been issued but not yet accepted.
     """
     from warden.communities.knock import list_pending_knocks as _list  # noqa: PLC0415
+    require_community_access(community_id, auth, "admin")
     return [
         {
             "knock_id":          k.knock_id,
@@ -645,6 +691,7 @@ async def register_pod(body: RegisterPodRequest, auth: AuthResult = AuthDep) -> 
     this pod's MinIO endpoint — ensuring data never leaves the legal boundary.
     """
     from warden.communities.data_pod import register_pod as _register
+    require_community_access(body.community_id, auth, "admin")
     pod = _register(
         community_id   = body.community_id,
         jurisdiction   = body.jurisdiction,
@@ -677,6 +724,7 @@ async def list_pods(
     auth: AuthResult = AuthDep,
 ) -> list[dict]:
     from warden.communities.data_pod import list_pods as _list
+    require_community_access(community_id, auth, "admin")
     return [
         {
             "pod_id":         p.pod_id,
@@ -696,6 +744,7 @@ async def list_pods(
 @router.post("/pods/{pod_id}/probe", summary="Test connectivity to a Sovereign Data Pod")
 async def probe_pod(pod_id: str, auth: AuthResult = AuthDep) -> dict:
     from warden.communities.data_pod import probe_pod as _probe
+    _pod_admin(pod_id, auth)
     return _probe(pod_id)
 
 
@@ -706,6 +755,7 @@ async def decommission_pod(
     auth: AuthResult = AuthDep,
 ) -> dict:
     from warden.communities.data_pod import decommission_pod as _decommission
+    _pod_admin(pod_id, auth)
     ok = _decommission(pod_id)
     if not ok:
         raise HTTPException(404, "Pod not found")
@@ -731,6 +781,7 @@ async def get_audit_chain(
     The `extensions.x-chain.prev_hash` links the chain.
     """
     from warden.communities.stix_audit import get_chain
+    require_community_access(community_id, auth, "member")
     entries = get_chain(community_id, limit=limit, offset=offset)
     return [
         {
@@ -758,6 +809,7 @@ async def verify_audit_chain(community_id: str, auth: AuthResult = AuthDep) -> d
     `broken_at_seq` identifying where tampering was detected.
     """
     from warden.communities.stix_audit import verify_chain
+    require_community_access(community_id, auth, "member")
     return verify_chain(community_id)
 
 
@@ -774,6 +826,7 @@ async def export_audit_chain(community_id: str, auth: AuthResult = AuthDep) -> A
     Content-Type: application/x-ndjson
     """
     from warden.communities.stix_audit import export_chain_jsonl  # noqa: PLC0415
+    require_community_access(community_id, auth, "member")
     body = export_chain_jsonl(community_id)
     return Response(
         content    = body,

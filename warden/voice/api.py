@@ -25,7 +25,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from warden.auth_guard import require_api_key
 from warden.marketplace.actor_binding import CallerAgent, caller_agent_binding
@@ -85,14 +85,15 @@ class TranscribeResponse(BaseModel):
 class X402Request(BaseModel):
     agent_id:   str
     service_id: str
-    amount_usd: float
+    # A zero or negative amount used to credit the balance (audit 2026-12-22, S9).
+    amount_usd: float = Field(..., gt=0, le=10_000)
 
 
 class X402Confirm(BaseModel):
-    tx_hash:    str
+    tx_hash:    str = Field(..., pattern=r"^0x[0-9a-fA-F]{64}$")
     agent_id:   str
-    amount_usd: float
-    resource:   str = ""
+    amount_usd: float = Field(..., gt=0, le=1_000_000)
+    resource:   str = Field("", max_length=200)
 
 
 # ── Session management ─────────────────────────────────────────────────────────
@@ -206,21 +207,26 @@ async def transcribe(body: TranscribeRequest):
 # ── x402 micropayment endpoints ────────────────────────────────────────────────
 
 @router.post("/x402/request")
-async def x402_request(body: X402Request):
+async def x402_request(
+    body: X402Request, _agent_binding: CallerAgent = Depends(caller_agent_binding),
+):
     _require_voice()
+    body.agent_id = _agent_binding.bind_owned(body.agent_id)
     from warden.voice.x402 import X402Protocol  # noqa: PLC0415
-    proto   = X402Protocol()
-    balance = proto.get_balance(body.agent_id)
-    if balance >= body.amount_usd:
-        proto.deduct(body.agent_id, body.amount_usd, body.service_id)
-        return {"granted": True, "balance_after": balance - body.amount_usd}
-    exc = proto.generate_402_response(body.service_id, body.amount_usd)
-    raise exc
+    proto = X402Protocol()
+    # The deduction is the check: it refuses an insufficient balance atomically,
+    # so two concurrent requests cannot both spend the same funds.
+    if proto.deduct(body.agent_id, body.amount_usd, body.service_id):
+        return {"granted": True, "balance_after": proto.get_balance(body.agent_id)}
+    raise proto.generate_402_response(body.service_id, body.amount_usd)
 
 
 @router.post("/x402/confirm")
-async def x402_confirm(body: X402Confirm):
+async def x402_confirm(
+    body: X402Confirm, _agent_binding: CallerAgent = Depends(caller_agent_binding),
+):
     _require_voice()
+    body.agent_id = _agent_binding.bind(body.agent_id, must_exist=True)
     from warden.voice.x402 import X402Protocol  # noqa: PLC0415
     proto = X402Protocol()
     ok    = proto.confirm_payment(body.tx_hash, body.agent_id, body.amount_usd, body.resource)

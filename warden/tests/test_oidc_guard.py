@@ -142,6 +142,7 @@ class TestVerifyOidcTokenSuccess:
         mock_claims = {
             "iss": "https://accounts.google.com",
             "email": "alice@acme.com",
+            "email_verified": True,
             "exp": int(time.time()) + 3600,
         }
         with patch.object(oidc_guard, "_verify_rs256", return_value=mock_claims):
@@ -157,14 +158,15 @@ class TestVerifyOidcTokenSuccess:
         oidc_guard.invalidate_domain_map()
 
         token = _make_id_token(
-            issuer="https://login.microsoftonline.com/abc123/v2.0",
+            issuer="https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
             email="bob@contoso.com",
         )
 
         mock_claims = {
-            "iss":               "https://login.microsoftonline.com/abc123/v2.0",
-            "preferred_username": "bob@contoso.com",
-            "exp":               int(time.time()) + 3600,
+            "iss":   "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+            "tid":   "11111111-2222-3333-4444-555555555555",
+            "email": "bob@contoso.com",
+            "exp":   int(time.time()) + 3600,
         }
         with patch.object(oidc_guard, "_verify_rs256", return_value=mock_claims):
             tenant_id, email = oidc_guard.verify_oidc_token(token)
@@ -172,23 +174,72 @@ class TestVerifyOidcTokenSuccess:
         assert tenant_id == "tenant_contoso"
         assert email     == "bob@contoso.com"
 
-    def test_email_extracted_from_preferred_username(self, monkeypatch):
-        """Microsoft tokens use preferred_username when email claim is absent."""
+    def test_preferred_username_is_not_trusted(self, monkeypatch):
+        """Audit 2026-12-22: preferred_username is set by the signing directory's
+        admin, so it can name anyone; only the email claim is used."""
         monkeypatch.setenv("OIDC_ALLOWED_DOMAINS", "corp.io:t_corp")
+        from fastapi import HTTPException
+
         from warden.auth import oidc_guard
         oidc_guard.invalidate_domain_map()
 
-        token = _make_id_token(issuer="https://sts.windows.net/tid/", email="carol@corp.io")
+        token = _make_id_token(issuer="https://sts.windows.net/11111111-2222-3333-4444-555555555555/", email="carol@corp.io")
         mock_claims = {
-            "iss": "https://sts.windows.net/tid/",
+            "iss": "https://sts.windows.net/11111111-2222-3333-4444-555555555555/",
+            "tid": "11111111-2222-3333-4444-555555555555",
             "preferred_username": "carol@corp.io",
             "exp": int(time.time()) + 3600,
         }
-        with patch.object(oidc_guard, "_verify_rs256", return_value=mock_claims):
-            tenant_id, email = oidc_guard.verify_oidc_token(token)
+        with patch.object(oidc_guard, "_verify_rs256", return_value=mock_claims), \
+                pytest.raises(HTTPException) as exc_info:
+            oidc_guard.verify_oidc_token(token)
+        assert exc_info.value.status_code == 401
 
-        assert tenant_id == "t_corp"
-        assert email     == "carol@corp.io"
+    def test_entra_directory_must_match_issuer(self, monkeypatch):
+        monkeypatch.setenv("OIDC_ALLOWED_DOMAINS", "corp.io:t_corp")
+        from fastapi import HTTPException
+
+        from warden.auth import oidc_guard
+        oidc_guard.invalidate_domain_map()
+        token = _make_id_token(issuer="https://login.microsoftonline.com.evil.example/x", email="a@corp.io")
+        for iss, tid in [
+            ("https://login.microsoftonline.com.evil.example/11111111-2222-3333-4444-555555555555/v2.0", "11111111-2222-3333-4444-555555555555"),
+            ("https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0", "99999999-2222-3333-4444-555555555555"),
+        ]:
+            claims = {"iss": iss, "tid": tid, "email": "a@corp.io", "exp": int(time.time()) + 3600}
+            with patch.object(oidc_guard, "_verify_rs256", return_value=claims), \
+                    pytest.raises(HTTPException) as exc_info:
+                oidc_guard.verify_oidc_token(token)
+            assert exc_info.value.status_code == 401
+
+    def test_entra_allowlist_binds_directory_to_tenant(self, monkeypatch):
+        monkeypatch.setenv("OIDC_ALLOWED_DOMAINS", "corp.io:t_corp")
+        monkeypatch.setenv("OIDC_ENTRA_TENANTS", "11111111-2222-3333-4444-555555555555:t_other")
+        from fastapi import HTTPException
+
+        from warden.auth import oidc_guard
+        oidc_guard.invalidate_domain_map()
+        token = _make_id_token(issuer="https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0", email="a@corp.io")
+        claims = {"iss": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0", "tid": "11111111-2222-3333-4444-555555555555",
+                   "email": "a@corp.io", "exp": int(time.time()) + 3600}
+        with patch.object(oidc_guard, "_verify_rs256", return_value=claims), \
+                pytest.raises(HTTPException) as exc_info:
+            oidc_guard.verify_oidc_token(token)
+        assert exc_info.value.status_code == 403
+
+    def test_google_unverified_email_is_refused(self, monkeypatch):
+        monkeypatch.setenv("OIDC_ALLOWED_DOMAINS", "acme.com:tenant_acme")
+        from fastapi import HTTPException
+
+        from warden.auth import oidc_guard
+        oidc_guard.invalidate_domain_map()
+        token = _make_id_token(issuer="https://accounts.google.com", email="alice@acme.com")
+        claims = {"iss": "https://accounts.google.com", "email": "alice@acme.com",
+                   "email_verified": False, "exp": int(time.time()) + 3600}
+        with patch.object(oidc_guard, "_verify_rs256", return_value=claims), \
+                pytest.raises(HTTPException) as exc_info:
+            oidc_guard.verify_oidc_token(token)
+        assert exc_info.value.status_code == 401
 
 
 # ── verify_oidc_token — failure paths ────────────────────────────────────────
@@ -240,7 +291,7 @@ class TestVerifyOidcTokenFailure:
 
         token = _make_id_token(issuer="https://accounts.google.com", email="x@unknown.org")
         mock_claims = {"iss": "https://accounts.google.com", "email": "x@unknown.org",
-                       "exp": int(time.time()) + 3600}
+                       "email_verified": True, "exp": int(time.time()) + 3600}
 
         with patch.object(oidc_guard, "_verify_rs256", return_value=mock_claims), pytest.raises(HTTPException) as exc_info:
             oidc_guard.verify_oidc_token(token)

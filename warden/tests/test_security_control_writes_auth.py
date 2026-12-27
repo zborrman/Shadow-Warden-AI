@@ -109,7 +109,14 @@ def test_autonomy_attribution_comes_from_the_key_not_a_header(_client):
 
 
 def test_authenticated_callers_still_work(_client):
-    assert _client.post("/api/settings", json={"changes": {}}, headers=KEY).status_code == 200
+    import os
+
+    # POST /api/settings also needs the operator key (test_operator_only_settings.py).
+    admin = {"X-Admin-Key": os.environ["ADMIN_KEY"]} if os.environ.get("ADMIN_KEY") else {}
+    assert (
+        _client.post("/api/settings", json={"changes": {}}, headers={**KEY, **admin}).status_code
+        == 200
+    )
     assert (
         _client.post(
             "/sep/federation/ingest",
