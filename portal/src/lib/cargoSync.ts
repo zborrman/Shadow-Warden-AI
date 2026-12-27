@@ -27,7 +27,7 @@ export type Wire = {
 }
 
 const EMPTY: Snapshot = { book: null, status: 'loading', dirty: false }
-const content = (b: unknown) => { const { projects, shipments } = (b ?? {}) as Partial<Book>; return JSON.stringify([projects, shipments]) }
+const content = (b: unknown) => { const { projects, shipments, containers } = (b ?? {}) as Partial<Book>; return JSON.stringify([projects, shipments, containers]) }
 /** A short mark of a book's content, so that many unanswered saves can be remembered without their text. */
 function mark(b: unknown): string {
   const text = content(b)
@@ -79,7 +79,7 @@ export class CargoSync {
     const next = f(book)
     if (next === book) return
     // Which shipment is open is not worth a save: two tabs would collide by only looking.
-    if (next.projects === book.projects && next.shipments === book.shipments) { this.set({ book: next }); return }
+    if (next.projects === book.projects && next.shipments === book.shipments && next.containers === book.containers) { this.set({ book: next }); return }
     this.set({ book: next, dirty: true, status: status === 'conflict' || status === 'saving' ? status : 'waiting' })
     if (status !== 'conflict') this.later(this.pause)
   }

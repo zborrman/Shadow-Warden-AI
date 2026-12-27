@@ -13,6 +13,7 @@ import { BOOK, CHECKED, addShipment, count, cubic, editShipment, joinBooks, kilo
 import { Details } from './_components/details'
 import { Documents } from './_components/documents'
 import { Compare } from './_components/compare'
+import { Containers } from './_components/containers'
 import { Dictionary } from './_components/dictionary'
 import { Pick } from './_components/fields'
 import { Projects } from './_components/projects'
@@ -23,7 +24,7 @@ import { Warnings } from './_components/warnings'
 import { mine, warnings } from '@/lib/docWarnings'
 import { useToday } from '@/lib/useToday'
 
-const VIEWS = [['projects', 'Projects'], ['details', 'Shipment details'], ['documents', 'Documents'], ['code', 'Goods and HS code'], ['warnings', 'Warnings'], ['check', 'Check a received draft'], ['risk', 'Fraud check'], ['dictionary', 'Dictionary']] as const
+const VIEWS = [['projects', 'Projects'], ['containers', 'Shared containers'], ['details', 'Shipment details'], ['documents', 'Documents'], ['code', 'Goods and HS code'], ['warnings', 'Warnings'], ['check', 'Check a received draft'], ['risk', 'Fraud check'], ['dictionary', 'Dictionary']] as const
 const MAX_FILE = 20_000_000
 const SAID: Partial<Record<Status, string>> = { saved: 'All changes saved', waiting: 'Saving…', saving: 'Saving…', offline: 'Not saved yet', refused: 'Not saved', conflict: 'Not saved' }
 
@@ -87,7 +88,7 @@ export default function CargoDocumentsPage() {
     let both = null as Book | null, asked = false
     changeBook(b => { asked = true; both = joinBooks(b, more); return both ?? b })
     if (!asked) { setSaid('Your shipments are not loaded, so the file was not added. Open it again when they are.'); return }
-    if (!both) { setSaid(`The file does not fit: there is room for ${BOOK.shipments} shipments and ${BOOK.projects} projects. Nothing was changed.`); return }
+    if (!both) { setSaid(`The file does not fit: there is room for ${BOOK.shipments} shipments, ${BOOK.projects} projects and ${BOOK.containers} containers. Nothing was changed.`); return }
     setView('projects')
     setSaid(`Added from ${f.name}: ${next.shipments.length === 1 ? '1 shipment' : `${next.shipments.length} shipments`}.`)
   }
@@ -98,10 +99,10 @@ export default function CargoDocumentsPage() {
     a.download = 'cargo-documents.json'
     a.click()
     URL.revokeObjectURL(url)
-    setSaid('All projects and shipments are saved to your downloads. The file holds company and bank details, so keep it safe.')
+    setSaid('All projects, shipments and containers are saved to your downloads. The file holds company and bank details, so keep it safe.')
   }
 
-  const onShipment = view !== 'projects' && view !== 'dictionary'
+  const onShipment = view !== 'projects' && view !== 'containers' && view !== 'dictionary'
   const sums = deal && totals(deal), work = deal && packing(deal)
   const errors = list.filter(p => p.level === 'error'), notes = list.filter(p => p.level === 'note')
   return (
@@ -135,6 +136,7 @@ export default function CargoDocumentsPage() {
           : <Alert text={NO_BOOK[status] ?? ''} button="Try again" act={() => void cargo.load()} />)}
         {view === 'dictionary' && <Dictionary />}
         {book && view === 'projects' && <Projects book={book} change={changeBook} open={open} />}
+        {book && view === 'containers' && <Containers book={book} change={changeBook} open={open} />}
         {book && shipment && deal && onShipment && (
           <div className="flex flex-wrap items-end justify-between gap-3">
             <h2 className="min-w-0 break-words text-base font-semibold text-slate-100">{shipmentName(deal)}</h2>

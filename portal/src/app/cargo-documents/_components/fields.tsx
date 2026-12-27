@@ -1,6 +1,7 @@
 'use client'
 // Inputs of the Cargo Documents screen. Every value is kept as the text that was typed.
 import { useId } from 'react'
+import type { Party } from '@/lib/cargoDocs'
 
 type Base = { label: string; value: string; onChange: (v: string) => void; help?: string }
 
@@ -50,6 +51,24 @@ export function Tick({ label, checked, onChange, disabled }: { label: string; ch
       <input type="checkbox" className="h-4 w-4 shrink-0" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} />
       {label}
     </label>
+  )
+}
+
+export function PartyFields({ title, party: p, put }: { title: string; party: Party; put: (k: keyof Party, v: string) => void }) {
+  const on = (k: keyof Party) => (v: string) => put(k, v)
+  return (
+    <fieldset className="min-w-0 space-y-3">
+      <legend className="text-sm font-medium text-slate-100">{title}</legend>
+      <Field label="Full legal name" value={p.name} onChange={on('name')} />
+      <Area label="Address" rows={2} value={p.address} onChange={on('address')} />
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Country" value={p.country} onChange={on('country')} />
+        <Field label="Tax or registration no." value={p.taxId} onChange={on('taxId')} />
+        <Field label="Contact person" value={p.contact} onChange={on('contact')} />
+        <Field label="Phone" type="tel" value={p.phone} onChange={on('phone')} />
+      </div>
+      <Field label="Email" type="email" value={p.email} onChange={on('email')} />
+    </fieldset>
   )
 }
 

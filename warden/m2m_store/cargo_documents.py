@@ -45,7 +45,7 @@ PURGE_SQL = {"cargo_documents": "DELETE FROM m2m_cargo_documents WHERE tenant_id
 CLOSED_FOR = timedelta(days=1)
 SAVE_WITHIN = 300.0  # seconds from the start of the request to the write
 MAX_BYTES = 4_000_000
-MAX_PROJECTS, MAX_SHIPMENTS = 50, 100  # BOOK in portal/src/lib/cargoDocs.ts
+MAX_PROJECTS, MAX_SHIPMENTS, MAX_CONTAINERS = 50, 100, 50  # BOOK in portal/src/lib/cargoDocs.ts
 
 
 class CargoInvalidError(ValueError):
@@ -96,7 +96,15 @@ def parse(raw: bytes) -> tuple[str, int, dict[str, Any]]:
         raise CargoInvalidError("The book has another shape.")
     if len(projects) > MAX_PROJECTS or not 1 <= len(shipments) <= MAX_SHIPMENTS:
         raise CargoInvalidError(f"There is room for {MAX_SHIPMENTS} shipments and {MAX_PROJECTS} projects.")
-    return owner, revision, {"projects": projects, "shipments": shipments, "current": current}
+    kept = {"projects": projects, "shipments": shipments, "current": current}
+    if "containers" in book:  # a page opened before there were containers does not send them: see save()
+        containers = book["containers"]
+        if not isinstance(containers, list) or not all(isinstance(x, dict) for x in containers):
+            raise CargoInvalidError("The book has another shape.")
+        if len(containers) > MAX_CONTAINERS:
+            raise CargoInvalidError(f"There is room for {MAX_CONTAINERS} containers.")
+        kept["containers"] = containers
+    return owner, revision, kept
 
 
 def load(tenant_id: str) -> dict[str, Any]:
@@ -131,6 +139,8 @@ def save(tenant_id: str, revision: int, book: dict[str, Any], started: float | N
     ``started`` is ``time.monotonic()`` when the request began.
     """
     started = time.monotonic() if started is None else started
+    if "containers" not in book and ((_read(tenant_id)["book"] or {}).get("containers")):
+        raise CargoConflictError  # an old page would erase containers it does not know about
     # "replace": half of a surrogate pair is legal in JSON text but cannot be written as UTF-8.
     plain = json.dumps(book, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "replace")
     nonce = os.urandom(12)
