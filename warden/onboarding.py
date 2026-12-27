@@ -34,7 +34,10 @@ from pathlib import Path
 
 log = logging.getLogger("warden.onboarding")
 
-_KEYS_PATH = Path(os.getenv("WARDEN_API_KEYS_PATH", "/warden/data/api_keys.json"))
+# An empty value (docker-compose passes WARDEN_API_KEYS_PATH="" when the key store
+# is off) must fall back like an unset one: Path("") is ".", and the atomic write
+# below would fail on it.
+_KEYS_PATH = Path((os.getenv("WARDEN_API_KEYS_PATH") or "").strip() or "/warden/data/api_keys.json")
 _LOCK = threading.Lock()
 
 PLANS: dict[str, dict] = {
