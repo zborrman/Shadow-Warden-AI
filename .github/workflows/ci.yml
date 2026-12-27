@@ -1049,13 +1049,18 @@ jobs:
             -e MODEL_CACHE_DIR=/models-cache -v /tmp/warden-model-cache:/models-cache \
             "$IMAGE")"
           ready=0
+          deadline=$(( $(date +%s) + 180 ))
           for i in $(seq 1 90); do
-            if curl -sf -o /dev/null http://127.0.0.1:8001/health; then ready=1; break; fi
+            # Exactly 200: -f alone would accept a redirect. Each try is capped so a
+            # hung response cannot stall the job until its own timeout.
+            hc="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 http://127.0.0.1:8001/health || true)"
+            if [ "$hc" = "200" ]; then ready=1; break; fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then break; fi
             if [ "$(docker inspect -f '{{.State.Running}}' "$cid")" != "true" ]; then break; fi
             sleep 2
           done
           if [ "$ready" -ne 1 ]; then
-            echo "::error::gateway did not answer /health"
+            echo "::error::gateway did not answer /health with 200 (last: ${hc:-none})"
             docker logs --tail 80 "$cid" || true
             docker rm -f "$cid" >/dev/null || true
             exit 1
