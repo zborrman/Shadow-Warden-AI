@@ -360,7 +360,9 @@ class TestSecretsGovBillingGate:
 def client(tmp_path):
     import os
     os.environ["SECRETS_DB_PATH"] = str(tmp_path / "secrets_test.db")
-    os.environ["VAULT_MASTER_KEY"] = ""
+    # The router refuses to seal configs without a master key (503); give it one.
+    from cryptography.fernet import Fernet
+    os.environ["VAULT_MASTER_KEY"] = Fernet.generate_key().decode()
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 

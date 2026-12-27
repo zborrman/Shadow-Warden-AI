@@ -8,12 +8,27 @@ Tier:   Community Business+ (prompt_library_enabled)
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+import warden.communities.prompt_library as _prompt_store
+from warden.api.communities_v2 import require_community_access
+from warden.auth_guard import AuthResult, require_api_key
 from warden.billing.feature_gate import require_feature
 
-router = APIRouter(prefix="/prompt-library", tags=["Prompt Library"])
+# Every route needs an API key and a role in the prompt's community
+# (audit 2026-12-22, S8: the plan gate was the only check).
+router = APIRouter(prefix="/prompt-library", tags=["Prompt Library"],
+                   dependencies=[Depends(require_api_key)])
+AuthDep = Depends(require_api_key)
+
+
+def _prompt_in_community(prompt_id: str, auth: AuthResult) -> dict:
+    p = _prompt_store.get_prompt(prompt_id)
+    if not p:
+        raise HTTPException(status_code=404, detail=f"Prompt {prompt_id!r} not found")
+    require_community_access(str(p.get("community_id", "")), auth, "member")
+    return p
 _Gate  = require_feature("prompt_library_enabled")
 
 
@@ -39,15 +54,18 @@ async def list_prompts(
     query:        str | None = None,
     category:     str | None = None,
     limit:        int = 20,
+    auth: AuthResult = AuthDep,
 ) -> dict:
     from warden.communities.prompt_library import search_prompts
+    require_community_access(community_id, auth, "member")
     items = search_prompts(community_id, query=query or "", category=category, limit=limit)
     return {"prompts": items, "count": len(items)}
 
 
 @router.post("", summary="Add a prompt to the library", dependencies=[_Gate])
-async def create_prompt(body: PromptCreateRequest) -> dict:
+async def create_prompt(body: PromptCreateRequest, auth: AuthResult = AuthDep) -> dict:
     from warden.communities.prompt_library import add_prompt
+    require_community_access(body.community_id, auth, "member")
     try:
         entry = add_prompt(
             community_id=body.community_id,
@@ -65,32 +83,29 @@ async def create_prompt(body: PromptCreateRequest) -> dict:
 
 
 @router.get("/stats", summary="Prompt library stats for a community", dependencies=[_Gate])
-async def get_stats(community_id: str) -> dict:
+async def get_stats(community_id: str, auth: AuthResult = AuthDep) -> dict:
     from warden.communities.prompt_library import get_library_stats
+    require_community_access(community_id, auth, "member")
     return get_library_stats(community_id)
 
 
 @router.get("/{prompt_id}", summary="Get a specific prompt", dependencies=[_Gate])
-async def get_prompt(prompt_id: str) -> dict:
-    from warden.communities.prompt_library import get_prompt as _get
-    p = _get(prompt_id)
-    if not p:
-        raise HTTPException(status_code=404, detail=f"Prompt {prompt_id!r} not found")
-    return p
+async def get_prompt(prompt_id: str, auth: AuthResult = AuthDep) -> dict:
+    return _prompt_in_community(prompt_id, auth)
 
 
 @router.post("/{prompt_id}/use", summary="Record a use of a prompt", dependencies=[_Gate])
-async def record_use(prompt_id: str) -> dict:
-    from warden.communities.prompt_library import get_prompt, increment_use
-    if not get_prompt(prompt_id):
-        raise HTTPException(status_code=404, detail=f"Prompt {prompt_id!r} not found")
+async def record_use(prompt_id: str, auth: AuthResult = AuthDep) -> dict:
+    from warden.communities.prompt_library import increment_use
+    _prompt_in_community(prompt_id, auth)
     increment_use(prompt_id)
     return {"recorded": True, "prompt_id": prompt_id}
 
 
 @router.post("/{prompt_id}/version", summary="Create a new version of a prompt", dependencies=[_Gate])
-async def version_prompt(prompt_id: str, body: VersionRequest) -> dict:
+async def version_prompt(prompt_id: str, body: VersionRequest, auth: AuthResult = AuthDep) -> dict:
     from warden.communities.prompt_library import create_version
+    _prompt_in_community(prompt_id, auth)
     try:
         return create_version(prompt_id, body.new_text, body.updated_by)
     except ValueError as exc:
@@ -107,12 +122,14 @@ async def create_prompt_from_file(
     tags: str = Form(""),
     visibility: str = Form("community"),
     description: str = Form(""),
+    auth: AuthResult = AuthDep,
 ) -> dict:
     """Upload any supported file (PDF, DOCX, PPTX …), convert it to Markdown, and add it
     to the community Prompt Library with injection screening applied automatically."""
     from warden.communities.doc_converter import DocConverterUnavailable, convert_to_markdown
     from warden.communities.prompt_library import add_prompt
 
+    require_community_access(community_id, auth, "member")
     try:
         file_bytes = await file.read()
         converted = convert_to_markdown(file_bytes, file.filename or "upload.tmp")

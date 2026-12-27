@@ -12,6 +12,7 @@ from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, 
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+import warden.auth_guard as _ag
 from warden.auth_guard import AuthResult, require_api_key
 
 # ── Authentication ───────────────────────────────────────────────────────────
@@ -164,6 +165,36 @@ def _require_read(community_id: str, auth: AuthResult) -> Any:
         _403("You are not a member of this community")
     return c
 
+
+
+def require_community_access(community_id: str, auth: AuthResult, min_role: str = "read") -> None:
+    """Membership check for routes outside this router (SEP, Obsidian).
+
+    ``min_role="read"`` lets members and, for public communities, anyone read;
+    any other value is a role from ``_ROLE_RANK``. The operator (and the
+    dev/test posture) passes. Raises 404 for an unknown community and 403 for a
+    caller without the role (audit 2026-12-22, S7).
+    """
+    if _ag.tier_header_trusted() or _ag._is_operator(auth, None):
+        return
+    if min_role == "read":
+        _require_read(community_id, auth)
+    else:
+        _require_role(community_id, auth, min_role)
+
+
+def require_any_community_access(community_ids: list[str], auth: AuthResult, min_role: str) -> None:
+    """Like :func:`require_community_access`, satisfied by any one of *community_ids*."""
+    last: HTTPException | None = None
+    for cid in community_ids:
+        if not cid:
+            continue
+        try:
+            require_community_access(cid, auth, min_role)
+            return
+        except HTTPException as exc:
+            last = exc
+    raise last or HTTPException(status_code=403, detail="Not a member of this community")
 
 # ══════════════════════════════════════════════════════════════
 # 1. Community CRUD

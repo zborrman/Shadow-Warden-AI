@@ -24,6 +24,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+import warden.agent.approval as _approval_store
+import warden.agent.master as _master
+import warden.auth_guard as _ag
 from warden.auth_guard import AuthResult, require_api_key
 from warden.billing.feature_gate import require_feature
 
@@ -389,6 +392,17 @@ async def run_master_agent(
     )
 
 
+def _approval_visible_to(token: str, auth: AuthResult) -> bool:
+    """Only the operator, or the tenant the approval was issued for, may see or
+    resolve it (audit 2026-12-22: any key holding a token could approve another
+    tenant's high-impact action). Records without a tenant are operator-only."""
+    if _ag.tier_header_trusted() or _ag._is_operator(auth, None):
+        return True
+    record = _approval_store.get_pending(token) or _master.get_pending_approval(token) or {}
+    owner = record.get("tenant_id")
+    return bool(owner) and owner == auth.tenant_id
+
+
 @router.post(
     "/approve/{token}",
     response_model=ApprovalResponse,
@@ -412,6 +426,8 @@ async def approve_action(
     from warden.agent import approval as _approval
     from warden.agent.master import resolve_approval
 
+    if not _approval_visible_to(token, auth):
+        raise HTTPException(status_code=404, detail="Approval token not found or expired.")
     approved = (action == "approve")
     resolved = _approval.resolve(token, approved) or resolve_approval(token, approved)
     if not resolved:
@@ -484,7 +500,7 @@ async def get_approval(
     from warden.agent.master import get_pending_approval
 
     record = get_pending_approval(token)
-    if not record:
+    if not record or not _approval_visible_to(token, auth):
         raise HTTPException(status_code=404, detail="Approval token not found or already resolved.")
 
     return ApprovalResponse(

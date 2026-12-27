@@ -260,12 +260,16 @@ _CONFIG_ENV = ("SEMANTIC_THRESHOLD", "STRICT_MODE", "UNCERTAINTY_LOWER_THRESHOLD
 
 
 @pytest.fixture(autouse=True)
-def _restore_state():
+def _restore_state(monkeypatch):
     """Config tests mutate process-wide state — gateway_state, the runtime
     singleton slots, and the env vars POST /api/config writes. Snapshot and
     restore all three so a full-suite run isn't affected."""
     import os
 
+    # POST /api/config is operator-only; these tests exercise what it does, not
+    # who may call it (that is test_operator_only_settings.py). Other modules set
+    # ADMIN_KEY at import, so clear it here to run in the open dev posture.
+    monkeypatch.delenv("ADMIN_KEY", raising=False)
     saved_slots = dict(system_mod.runtime._slots)
     saved_env = {k: os.environ.get(k) for k in _CONFIG_ENV}
     yield

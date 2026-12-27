@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from warden.auth_guard import CallerTenant, optional_caller_binding, require_api_key
 from warden.kya.did import is_valid_did, sign_trust_assertion, verify_signature
 from warden.kya.profile import (
+    DidOwnershipError,
     get_profile,
     get_trust_score,
     list_profiles,
@@ -71,19 +72,22 @@ class VerifyRequest(BaseModel):
 
 @router.post("/register", response_model=dict)
 async def register(req: RegisterRequest, _tenant_binding: CallerTenant = Depends(optional_caller_binding)) -> dict:
-    """Register or upsert an agent DID."""
+    """Register a DID derived from its public key. An existing DID is never rebound."""
     req.owner_tenant_id = _tenant_binding.bind(req.owner_tenant_id)
     if not is_valid_did(req.did):
         raise HTTPException(422, f"Invalid DID format: {req.did!r}")
     try:
         profile = register_did(req.did, req.pubkey_b64, req.owner_tenant_id)
-        return profile.to_dict()
+    except DidOwnershipError:
+        raise HTTPException(409, "DID is already registered to another owner") from None
+    except ValueError:
+        raise HTTPException(422, "DID is not derived from the submitted public key") from None
     except Exception as exc:
-        log.warning("kya register fail-open: %s", exc)
-        return {
-            "did": req.did, "owner_tenant_id": req.owner_tenant_id,
-            "pubkey_b64": req.pubkey_b64, "trust_score": 0.5, "kya_status": "PENDING",
-        }
+        # Fail closed: a registration that did not persist must not be reported
+        # as one that did.
+        log.warning("kya register failed: %s", type(exc).__name__)
+        raise HTTPException(503, "Registration unavailable") from None
+    return profile.to_dict()
 
 
 @router.get("/profile/{did}", response_model=dict)

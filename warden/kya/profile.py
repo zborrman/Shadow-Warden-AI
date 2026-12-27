@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from warden.config import data_path
 from warden.db.connect import open_db
 from warden.db.ddl_registry import register
+from warden.kya.did import did_matches_pubkey
 
 log = logging.getLogger("warden.kya.profile")
 
@@ -96,13 +97,33 @@ def _conn(db_path: str | None = None) -> Generator[sqlite3.Connection, None, Non
 
 # ── Public API ─────────────────────────────────────────────────────────────────
 
+class DidOwnershipError(PermissionError):
+    """The DID is already registered to another owner."""
+
+
+_UNOWNED = ("", "anonymous")
+
+
 def register_did(
     did: str,
     pubkey_b64: str,
     owner_tenant_id: str = "",
     db_path: str | None = None,
 ) -> AgentProfile:
-    """Register or upsert a DID in the profile store."""
+    """Register a DID, or return it unchanged when it is already registered.
+
+    The DID must be the one derived from *pubkey_b64* (``ValueError`` otherwise),
+    so a registration can never swap in another key. An existing DID keeps its
+    owner, key, trust score and status: re-registering it is a no-op for the
+    same owner, and ``DidOwnershipError`` for a different one. Ownership of an
+    existing DID changes only through the operator, never through this route
+    (audit 2026-12-22, K1: re-registering a victim's DID used to overwrite its
+    key and owner while keeping its VERIFIED status and trust score).
+    """
+
+    if not did_matches_pubkey(did, pubkey_b64):
+        raise ValueError("DID is not derived from the submitted public key")
+    owner = (owner_tenant_id or "").strip()
     now = datetime.now(UTC).isoformat()
     with _db_lock, _conn(db_path) as con:
         con.execute(
@@ -111,17 +132,19 @@ def register_did(
               (did, owner_tenant_id, pubkey_b64, trust_score, reputation_json,
                kya_status, created_at, updated_at)
             VALUES (?,?,?,0.5,'{}','PENDING',?,?)
-            ON CONFLICT(did) DO UPDATE SET
-              owner_tenant_id = excluded.owner_tenant_id,
-              pubkey_b64      = excluded.pubkey_b64,
-              updated_at      = excluded.updated_at
+            ON CONFLICT(did) DO NOTHING
             """,
-            (did, owner_tenant_id, pubkey_b64, now, now),
+            (did, owner, pubkey_b64, now, now),
         )
-    return AgentProfile(
-        did=did, owner_tenant_id=owner_tenant_id, pubkey_b64=pubkey_b64,
-        trust_score=0.5, kya_status="PENDING", created_at=now, updated_at=now,
-    )
+    existing = get_profile(did, db_path=db_path)
+    if existing is None:  # pragma: no cover - insert above guarantees a row
+        raise RuntimeError("DID registration did not persist")
+    if (
+        owner not in _UNOWNED
+        and existing.owner_tenant_id != owner
+    ):
+        raise DidOwnershipError("DID is already registered to another owner")
+    return existing
 
 
 def get_profile(did: str, db_path: str | None = None) -> AgentProfile | None:

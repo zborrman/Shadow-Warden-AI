@@ -2,18 +2,27 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 from cryptography.fernet import Fernet
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from warden.auth_guard import require_api_key
+from warden.auth_guard import (
+    AuthResult,
+    _is_operator,
+    bind_tenant,
+    require_api_key,
+    tier_header_trusted,
+)
 from warden.config import data_path
 from warden.secrets_gov.inventory import SecretsInventory
 from warden.secrets_gov.lifecycle import LifecycleManager
 from warden.secrets_gov.policy import SecretsPolicy, SecretsPolicyEngine
 from warden.secrets_gov.vault_connector import CONNECTOR_TYPES, build_connector
+
+log = logging.getLogger("warden.api.secrets")
 
 router = APIRouter(tags=["secrets"], dependencies=[Depends(require_api_key)])
 
@@ -37,7 +46,8 @@ def _get_lifecycle(inv: SecretsInventory = Depends(_get_inventory)) -> Lifecycle
 def _fernet() -> Fernet:
     key = os.environ.get("VAULT_MASTER_KEY", "")
     if not key:
-        key = Fernet.generate_key().decode()
+        # A random key would seal configs nobody can ever open again.
+        raise HTTPException(503, "VAULT_MASTER_KEY is not configured.")
     return Fernet(key.encode() if isinstance(key, str) else key)
 
 
@@ -58,8 +68,29 @@ def _decrypt_config(vault_row: dict) -> dict:
         return {}
 
 
-def _get_tenant(x_tenant_id: str = "default") -> str:
-    return x_tenant_id
+def _get_tenant(
+    auth: AuthResult = Depends(require_api_key),
+    x_tenant_id: str | None = Query(default=None),
+    x_admin_key: str | None = Header(default=None),
+) -> str:
+    """The caller's own tenant, from its API key.
+
+    This used to return the ``x_tenant_id`` query parameter, defaulting to
+    ``"default"`` (the operator), so any key could list, sync, rotate and delete
+    another tenant's vaults by naming it (audit 2026-12-22, B1). A claim for a
+    different tenant is now honoured for the operator only.
+    """
+    return bind_tenant(auth, x_tenant_id, x_admin_key)
+
+
+def _require_operator_for_env(
+    vault_type: str, auth: AuthResult, x_admin_key: str | None
+) -> None:
+    """The ``env`` connector lists the gateway's own environment variable names."""
+    if vault_type != "env" or tier_header_trusted():
+        return
+    if not _is_operator(auth, x_admin_key):
+        raise HTTPException(403, "The env vault type is reserved for the operator.")
 
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
@@ -100,9 +131,12 @@ async def register_vault(
     body: VaultRegisterRequest,
     tenant_id: str = Depends(_get_tenant),
     inv: SecretsInventory = Depends(_get_inventory),
+    x_admin_key: str | None = Header(default=None),
+    auth: AuthResult = Depends(require_api_key),
 ):
     if body.vault_type not in CONNECTOR_TYPES:
         raise HTTPException(400, f"Unknown vault_type. Valid: {list(CONNECTOR_TYPES)}")
+    _require_operator_for_env(body.vault_type, auth, x_admin_key)
     config_enc = _encrypt_config(body.config)
     vault_id = inv.register_vault(
         tenant_id=tenant_id,
@@ -130,19 +164,23 @@ async def sync_vault(
     vault_id: str,
     tenant_id: str = Depends(_get_tenant),
     inv: SecretsInventory = Depends(_get_inventory),
+    x_admin_key: str | None = Header(default=None),
+    auth: AuthResult = Depends(require_api_key),
 ):
     vault_row = inv.get_vault(tenant_id, vault_id)
     if not vault_row:
         raise HTTPException(404, "Vault not found")
+    _require_operator_for_env(vault_row["vault_type"], auth, x_admin_key)
     decrypted = _decrypt_config(vault_row)
     vault_config = {"vault_id": vault_id, "vault_type": vault_row["vault_type"], **decrypted}
     try:
         connector = build_connector(vault_config)
         metas = await connector.list_secrets()
-    except RuntimeError as exc:
-        raise HTTPException(502, str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(502, f"Vault sync failed: {exc}") from exc
+        # The upstream's error text can describe hosts and services on the
+        # network the gateway sits in; the caller gets the kind of failure only.
+        log.warning("vault sync failed: vault=%s err=%s", vault_id, type(exc).__name__)
+        raise HTTPException(502, f"Vault sync failed ({type(exc).__name__}).") from None
     count = inv.upsert_secrets(tenant_id, vault_id, metas)
     return {"synced_count": count, "vault_id": vault_id}
 

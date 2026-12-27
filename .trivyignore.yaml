@@ -1,0 +1,30 @@
+# Waivers for the Trivy filesystem scan (.github/workflows/pr-security-reliability.yml).
+# The container-image gate in ci.yml keeps its own .trivyignore.
+#
+# Each entry is scoped to one path, says why the finding is not this product's risk,
+# and, where a fix will exist, expires so it comes back for review.
+
+misconfigurations:
+  # warden/Dockerfile ends as root on purpose: entrypoint.sh fixes volume ownership,
+  # then `exec gosu wardenuser` (uid 10001) for uvicorn and arq. No process serves
+  # traffic as root. Same pattern as the official postgres and redis images.
+  - id: DS-0002
+    paths:
+      - "warden/Dockerfile"
+    statement: "root only until entrypoint.sh drops to uid 10001 via gosu"
+
+vulnerabilities:
+  # domutils 3.2.2 in site/: astro -> svgo -> css-select 6 -> domutils ^3. Build-time
+  # only (svgo optimises the site's own SVGs); nothing parses untrusted HTML with it
+  # and the built site ships no JavaScript from it. The fix is domutils 4, which
+  # css-select 6 does not accept; it clears when astro moves svgo to css-select 7.
+  - id: CVE-2026-145164
+    paths:
+      - "site/package-lock.json"
+    expired_at: 2027-03-31
+    statement: "build-time only via astro/svgo; waits for css-select 7 upstream"
+  - id: CVE-2026-145165
+    paths:
+      - "site/package-lock.json"
+    expired_at: 2027-03-31
+    statement: "build-time only via astro/svgo; waits for css-select 7 upstream"

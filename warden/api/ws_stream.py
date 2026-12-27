@@ -47,7 +47,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, WebSocket, WebSoc
 
 from warden.auth_guard import require_api_key
 from warden.cache import _get_client as _get_redis
-from warden.cache import get_cached, set_cached
+from warden.cache import cache_scope, get_cached, set_cached
 from warden.metrics import observe_stage_timings as _observe_stage_timings
 from warden.obfuscation import decode as decode_obfuscation
 from warden.runtime import runtime as _runtime
@@ -465,7 +465,8 @@ async def ws_filter_stream(websocket: WebSocket):
 
     # ── Stage 0: Redis cache check ─────────────────────────────────────────────
     t0 = time.perf_counter()
-    cached_json = get_cached(payload.content)
+    _cache_scope = cache_scope(tenant_id, strict, payload.redaction_policy, payload.sector)
+    cached_json = get_cached(payload.content, _cache_scope)
     timings["cache_check"] = round((time.perf_counter() - t0) * 1000, 2)
     await _ws_send(websocket, {
         "type": "stage", "stage": "cache",
@@ -594,8 +595,11 @@ async def ws_filter_stream(websocket: WebSocket):
         processing_ms            = timings,
     )
 
-    if allowed:
-        set_cached(payload.content, response.model_dump_json())
+    # A masking session id is the key to unmask this caller's text: never
+    # hand it to the next caller who sends the same content.
+    _masking = getattr(response, "masking", None)
+    if allowed and not (_masking is not None and _masking.session_id):
+        set_cached(payload.content, response.model_dump_json(), _cache_scope)
 
     log.info(json.dumps({
         "event":      "ws_filter_done",

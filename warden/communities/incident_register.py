@@ -250,15 +250,19 @@ def update_status(
     status: str,
     resolved_at: str | None = None,
     db_path: str = _DB_PATH,
+    tenant_id: str | None = None,
 ) -> bool:
+    """With *tenant_id*, only that tenant's incident matches."""
     if status not in _STATUSES:
         return False
     now = datetime.now(UTC).isoformat()
+    sql = "UPDATE ai_incidents SET status = ?, resolved_at = ?, updated_at = ? WHERE incident_id = ?"
+    params: list = [status, resolved_at, now, incident_id]
+    if tenant_id is not None:
+        sql += " AND tenant_id = ?"
+        params.append(tenant_id)
     with _db_lock, _conn(db_path) as con:
-        cur = con.execute(
-            "UPDATE ai_incidents SET status = ?, resolved_at = ?, updated_at = ? WHERE incident_id = ?",
-            (status, resolved_at, now, incident_id),
-        )
+        cur = con.execute(sql, params)
     return cur.rowcount > 0
 
 

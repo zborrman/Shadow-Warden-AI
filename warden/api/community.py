@@ -185,7 +185,7 @@ def get_community_feed(
 
 
 @router.get("/posts/{post_id}", dependencies=_WRITE)
-def get_community_post(post_id: str, tenant_id: str = "default"):
+def get_community_post(post_id: str, tenant_id: str = Depends(caller_tenant)):
     post = get_post(post_id)
     if not post or post.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Post not found")
@@ -200,7 +200,7 @@ def get_community_post(post_id: str, tenant_id: str = "default"):
 
 
 @router.post("/posts/{post_id}/comment", status_code=201, dependencies=_WRITE)
-def add_comment(post_id: str, req: CommentRequest, tenant_id: str = "default"):
+def add_comment(post_id: str, req: CommentRequest, tenant_id: str = Depends(caller_tenant)):
     post = get_post(post_id)
     if not post or post.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Post not found")

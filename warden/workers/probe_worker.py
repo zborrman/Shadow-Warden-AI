@@ -25,7 +25,13 @@ import time
 from datetime import UTC, datetime
 
 from warden import cache
-from warden.net_guard import SSRFError, assert_public_url, send_pinned_async
+from warden.net_guard import (
+    SSRFError,
+    _select_pinned_ip,
+    assert_public_url,
+    resolve_validated_ips,
+    send_pinned_async,
+)
 from warden.observability import Reason, record_failopen
 
 log = logging.getLogger("warden.probe_worker")
@@ -77,14 +83,29 @@ async def _probe_http(url: str) -> dict:
         }
 
 
+async def _validated_ip(host: str) -> str:
+    """One public IP for *host*, resolved once; raises SSRFError otherwise.
+
+    The tcp, ssl and dns checks dialled or resolved whatever host a tenant
+    configured, so a monitor could map the internal network (audit 2026-12-22,
+    S10). They now connect to an IP that passed the same check the http probe
+    uses, and never re-resolve.
+    """
+    target = f"https://[{host}]" if ":" in host else f"https://{host}"
+    loop = asyncio.get_running_loop()
+    ips = await loop.run_in_executor(None, resolve_validated_ips, target)
+    return _select_pinned_ip(ips)
+
+
 async def _probe_ssl(host: str, port: int = 443) -> dict:
     t0 = time.perf_counter()
     try:
+        ip = await _validated_ip(host)
         ctx = ssl.create_default_context()
         loop = asyncio.get_running_loop()
 
         def _connect() -> int:
-            with socket.create_connection((host, port), timeout=_PROBE_TIMEOUT_S) as sock, \
+            with socket.create_connection((ip, port), timeout=_PROBE_TIMEOUT_S) as sock, \
                  ctx.wrap_socket(sock, server_hostname=host) as ssock:
                 cert = ssock.getpeercert()
             expiry = datetime.strptime(str(cert["notAfter"]), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=UTC)
@@ -109,8 +130,7 @@ async def _probe_ssl(host: str, port: int = 443) -> dict:
 async def _probe_dns(host: str) -> dict:
     t0 = time.perf_counter()
     try:
-        loop = asyncio.get_running_loop()
-        await loop.getaddrinfo(host, None)
+        await _validated_ip(host)
         return {
             "is_up":       True,
             "status_code": 200,
@@ -129,8 +149,9 @@ async def _probe_dns(host: str) -> dict:
 async def _probe_tcp(host: str, port: int) -> dict:
     t0 = time.perf_counter()
     try:
+        ip = await _validated_ip(host)
         reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(host, port),
+            asyncio.open_connection(ip, port),
             timeout=_PROBE_TIMEOUT_S,
         )
         writer.close()

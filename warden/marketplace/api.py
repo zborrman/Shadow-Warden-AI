@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import sqlite3
 import time
 import uuid
 from datetime import UTC, datetime
@@ -37,9 +38,9 @@ from warden.auth_guard import (
     require_api_key,
 )
 from warden.config import data_path
-from warden.db.connect import open_db
+from warden.db.connect import open_db, open_scratch_db
 from warden.db.ddl_registry import register
-from warden.marketplace.actor_binding import CallerAgent, caller_agent_binding
+from warden.marketplace.actor_binding import CallerAgent, agent_owners, caller_agent_binding
 from warden.marketplace.admin_guard import require_admin_key
 from warden.marketplace.analytics import agent_trade_totals, get_agent_leaderboard
 from warden.marketplace.service import VALID_ASSET_TYPES
@@ -1010,6 +1011,71 @@ class AnalyticsQuery(BaseModel):
     caller_agent_id: str | None = None  # set by MCP client or SOVA tool
 
 
+# Rows copied per table into the caller's private snapshot. A query runs on
+# that snapshot, never on the shared database.
+_SNAPSHOT_ROW_CAP = 5000
+
+# SQLite authorizer actions a read-only query needs (33 = SQLITE_RECURSIVE).
+_READ_ACTIONS = frozenset({
+    sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION,
+    getattr(sqlite3, "SQLITE_RECURSIVE", 33),
+})
+
+
+def _scoped_snapshot(con: Any, caller_id: str) -> sqlite3.Connection:
+    """An in-memory database holding only the caller's own rows.
+
+    The text guard (`_confused_deputy_check`) cannot see through `OR 1=1`, and it
+    never covered tables outside `_AGENT_SCOPED_TABLES` (credits, KYB records,
+    messages, pending x402 deductions), so a caller could read every tenant's
+    rows (audit 2026-12-22, K3). Instead of judging the SQL, the query now runs
+    against a copy that contains nothing else: the agent-partitioned tables,
+    filtered to rows where any identity column equals the caller. Any other
+    table simply does not exist there.
+    """
+    mem = open_scratch_db()
+    for table in sorted(_AGENT_SCOPED_TABLES):
+        try:
+            info = con.execute(f"PRAGMA table_info({table})").fetchall()
+        except Exception as exc:
+            # A table missing on this deployment is left out of the snapshot.
+            log.debug("analytics snapshot: skipping %s (%s)", table, type(exc).__name__)
+            continue
+        cols = [str(r["name"] if hasattr(r, "keys") else r[1]) for r in info]
+        id_cols = [c for c in cols if c in _AGENT_ID_COLUMNS]
+        if not cols or not id_cols:
+            continue
+        quoted = ", ".join(f'"{c}"' for c in cols)
+        where = " OR ".join(f'"{c}" = ?' for c in id_cols)
+        rows = con.execute(
+            f"SELECT {quoted} FROM {table} WHERE {where} LIMIT {_SNAPSHOT_ROW_CAP}",
+            [caller_id] * len(id_cols),
+        ).fetchall()
+        mem.execute(f"CREATE TABLE {table} ({quoted})")
+        if rows:
+            marks = ", ".join("?" for _ in cols)
+            mem.executemany(
+                f"INSERT INTO {table} ({quoted}) VALUES ({marks})",
+                [[r[c] if hasattr(r, "keys") else r[i] for i, c in enumerate(cols)] for r in rows],
+            )
+    mem.commit()
+
+    def _authorizer(action: int, *_args: Any) -> int:
+        if action in _READ_ACTIONS:
+            return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+
+    mem.set_authorizer(_authorizer)
+    # A recursive CTE can spin forever; stop any statement after ~100M VM steps.
+    budget = {"left": 100_000}
+
+    def _progress() -> int:
+        budget["left"] -= 1
+        return 1 if budget["left"] <= 0 else 0
+    mem.set_progress_handler(_progress, 1000)
+    return mem
+
+
 @router.post("/analytics/query")
 async def analytics_sql_query(
     body: AnalyticsQuery,
@@ -1017,21 +1083,21 @@ async def analytics_sql_query(
     _: AuthResult = Depends(require_api_key),
     _agent_binding: CallerAgent = Depends(caller_agent_binding),
 ) -> dict:
-    """Execute a read-only SQL SELECT against the marketplace DB.
+    """Execute a read-only SQL SELECT over the caller's own marketplace rows.
 
     Used by SOVA tool #32 (query_marketplace_db) and MCP marketplace-db server.
 
     Security layers:
-    1. Authentication — requires a valid API key (require_api_key dependency).
-    2. SELECT-only gate — rejects any non-SELECT statement, and additionally
-       rejects statements that smuggle a second statement or a DDL/DML keyword.
-    3. Confused Deputy guard — a `caller_agent_id` is MANDATORY (via body or
-       X-Agent-ID header) and every query must be scoped to it; a query that
-       references a different agent's DID literal, or omits scoping entirely,
-       is rejected.  This prevents one caller from reading another agent's
-       escrows, negotiations, credits, or x402 balances.
+    1. Authentication: a valid API key (require_api_key dependency).
+    2. Identity: `caller_agent_id` (body or X-Agent-ID) is mandatory and must be
+       an existing agent this tenant owns (the operator may name any agent).
+    3. Isolation: the statement runs on an in-memory snapshot holding only that
+       agent's rows from the agent-partitioned tables, behind a SQLite
+       authorizer that permits reads only. Other tenants' rows and other tables
+       are not reachable however the SQL is written.
+    4. The SELECT-only and foreign-literal checks stay as early, readable errors.
     """
-    body.caller_agent_id = _agent_binding.bind(body.caller_agent_id)
+    body.caller_agent_id = _agent_binding.bind(body.caller_agent_id, must_exist=True)
     stmt = body.sql.strip()
     upper = stmt.upper()
     if not upper.startswith("SELECT"):
@@ -1048,14 +1114,24 @@ async def analytics_sql_query(
         return {"error": "Only read-only SELECT statements are permitted.", "rows": []}
 
     # Resolve caller identity: body field takes priority over header.
-    # Scoping is MANDATORY — an unscoped query could read every tenant's data.
     # The header is a claim exactly like the body field, so it is bound too.
-    caller_id = body.caller_agent_id or _agent_binding.bind(request.headers.get("X-Agent-ID"))
+    caller_id = body.caller_agent_id or _agent_binding.bind(
+        request.headers.get("X-Agent-ID"), must_exist=True
+    )
     if not caller_id:
         return {
             "error": "caller_agent_id (or X-Agent-ID header) is required to scope the query.",
             "rows": [],
         }
+    # An agent nobody owns binds freely in CallerAgent.bind; here it must be
+    # this tenant's own (or the operator's call), since its rows are returned.
+    if not _agent_binding.acts_for_anyone():
+        try:
+            owners = agent_owners(caller_id)
+        except Exception:
+            raise HTTPException(503, "Agent ownership could not be verified.") from None
+        if _agent_binding.auth.tenant_id not in owners:
+            raise HTTPException(403, "This agent is not registered to your tenant.")
     err = _confused_deputy_check(stmt, caller_id)
     if err:
         log.warning("analytics_sql_query: confused deputy rejected caller=%s", caller_id[:40])
@@ -1066,12 +1142,20 @@ async def analytics_sql_query(
         with open_db(
             "marketplace", db_path, turso_name="marketplace", module_default_path=db_path
         ) as con:
-            cur = con.execute(stmt, body.params)
-            rows = [dict(r) for r in cur.fetchmany(500)]  # cap at 500 rows
-        return {"rows": rows, "count": len(rows), "scoped_by": caller_id}
+            snapshot = _scoped_snapshot(con, caller_id)
     except Exception as exc:
-        log.warning("analytics_sql_query error: %s", exc)
-        return {"error": str(exc), "rows": []}
+        log.warning("analytics_sql_query snapshot error: %s", type(exc).__name__)
+        return {"error": "Query unavailable.", "rows": []}
+    try:
+        cur = snapshot.execute(stmt, body.params)
+        rows = [dict(r) for r in cur.fetchmany(500)]  # cap at 500 rows
+        return {"rows": rows, "count": len(rows), "scoped_by": caller_id}
+    except sqlite3.Error as exc:
+        # The snapshot holds only the caller's rows, so its error text names
+        # nothing of anyone else's (e.g. "no such table: marketplace_credits").
+        return {"error": f"Query failed: {exc}", "rows": []}
+    finally:
+        snapshot.close()
 
 
 # ── Stats ─────────────────────────────────────────────────────────────────────

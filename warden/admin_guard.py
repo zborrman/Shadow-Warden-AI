@@ -46,9 +46,11 @@ from __future__ import annotations
 import hmac
 import os
 
-from fastapi import HTTPException
+from fastapi import Depends, Header, HTTPException
 
-__all__ = ["require_admin_key", "admin_key_configured"]
+from warden.auth_guard import AuthResult, require_api_key
+
+__all__ = ["require_admin_key", "admin_key_configured", "operator_only"]
 
 
 def admin_key_configured() -> bool:
@@ -70,3 +72,21 @@ def require_admin_key(provided: str | None) -> None:
 
     if not provided or not hmac.compare_digest(provided, admin_key):
         raise HTTPException(status_code=403, detail="Valid X-Admin-Key required.")
+
+
+def operator_only(
+    auth: AuthResult = Depends(require_api_key),
+    x_admin_key: str | None = Header(default=None),
+) -> None:
+    """FastAPI dependency: the route changes gateway-wide state, so only the operator.
+
+    A tenant's ``X-API-Key`` proves who the tenant is, not that it may retune the
+    product for every other tenant. Process-wide knobs (detection thresholds,
+    strict mode, the default rate limit) therefore need the operator: the
+    gateway's own key (tenant ``"default"``, the key SOVA's ``update_config``
+    tool and the internal Settings page call with) or a valid ``X-Admin-Key``.
+    This is the same rule as ``auth_guard._is_operator``.
+    """
+    if auth.tenant_id == "default":
+        return
+    require_admin_key(x_admin_key)

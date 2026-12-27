@@ -14,10 +14,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import secrets
 import string
 
 from warden.secret_keys import resolve_key
+
+log = logging.getLogger("warden.kya.did")
 
 _B62 = string.digits + string.ascii_uppercase + string.ascii_lowercase  # 0-9A-Za-z
 
@@ -41,6 +44,22 @@ def pubkey_to_did(pubkey_bytes: bytes) -> str:
     """Derive `did:shadow:{base62}` from a raw Ed25519 public key (32 bytes)."""
     digest = hashlib.sha256(pubkey_bytes).digest()
     return f"did:shadow:{_to_b62(digest)}"
+
+
+def did_matches_pubkey(did: str, pubkey_b64: str) -> bool:
+    """True when *did* is the DID derived from the raw Ed25519 key in *pubkey_b64*.
+
+    A DID is only an identity if it is bound to its key: without this check
+    anyone could register a victim's DID next to their own key and then pass the
+    challenge with it (audit 2026-12-22, K1).
+    """
+    try:
+        raw = base64.urlsafe_b64decode(pubkey_b64 + "=" * (-len(pubkey_b64) % 4))
+    except Exception:
+        return False
+    if len(raw) != 32:
+        return False
+    return hmac.compare_digest(pubkey_to_did(raw), did)
 
 
 def did_from_seed(seed: bytes) -> str:
@@ -91,7 +110,7 @@ def sign_challenge(private_b64: str, challenge: str) -> str:
 
 
 def verify_signature(pubkey_b64: str, challenge: str, signature_b64: str) -> bool:
-    """Verify an Ed25519 signature. Fail-open: returns True on library error."""
+    """Verify an Ed25519 signature. Fails closed on any error."""
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # noqa: PLC0415
             Ed25519PublicKey,
@@ -102,7 +121,10 @@ def verify_signature(pubkey_b64: str, challenge: str, signature_b64: str) -> boo
         pub.verify(sig, challenge.encode())
         return True
     except ImportError:
-        return True   # no crypto library → fail-open
+        # Fail closed: without the library nothing can be verified, and a
+        # "verified" answer here would promote any caller's DID.
+        log.error("kya: cryptography is not installed; signature refused")
+        return False
     except Exception:
         return False
 

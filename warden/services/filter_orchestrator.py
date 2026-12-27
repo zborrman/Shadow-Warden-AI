@@ -52,7 +52,7 @@ from warden.auth_guard import AuthResult
 from warden.background import spawn
 from warden.business_threat_neutralizer import analyze as _neutralizer_analyze
 from warden.cache import _get_client as _get_redis
-from warden.cache import get_cached, set_cached
+from warden.cache import cache_scope, get_cached, set_cached
 from warden.causal_arbiter import arbitrate as _causal_arbitrate
 from warden.gateway_state import gateway_state
 from warden.masking.engine import get_engine as _get_masking_engine
@@ -323,7 +323,8 @@ async def run_filter_pipeline(
 
     # ── Stage 0: Redis cache check ─────────────────────────────────────
     t0 = time.perf_counter()
-    cached_json = get_cached(payload.content)
+    _cache_scope = cache_scope(tenant_id, strict, payload.redaction_policy, payload.sector)
+    cached_json = get_cached(payload.content, _cache_scope)
     timings["cache_check"] = round((time.perf_counter() - t0) * 1000, 2)
     if cached_json:
         try:
@@ -1193,8 +1194,11 @@ async def run_filter_pipeline(
     _log_verdict(rid, tenant_id, guard_result.risk_level.value, payload, "filtered")
 
     # ── Cache write ───────────────────────────────────────────────────
-    if allowed:
-        set_cached(payload.content, response.model_dump_json())
+    # A masking session id is the key to unmask this caller's text: never
+    # hand it to the next caller who sends the same content.
+    _masking = getattr(response, "masking", None)
+    if allowed and not (_masking is not None and _masking.session_id):
+        set_cached(payload.content, response.model_dump_json(), _cache_scope)
 
     # ── ERS event recording (background — non-blocking) ───────────────
     if background_tasks is not None and auth.entity_key:
