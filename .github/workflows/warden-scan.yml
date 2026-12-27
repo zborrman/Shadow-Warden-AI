@@ -78,9 +78,13 @@ jobs:
           path:            scan_result.json
           retention-days:  90
 
-      # ── 4b. Upload SARIF to the Code Scanning tab (always) ────────────────────
+      # ── 4b. Upload SARIF to the Code Scanning tab ─────────────────────────────
+      # Only after a scan that ran and wrote a report, including one whose findings
+      # failed the job. Skipped when the run was cancelled or the scan did not run
+      # (no WARDEN_API_KEY): an empty report would close real alerts, and a stray
+      # warden_scan.sarif in the tree must not be uploaded as this run's result.
       - name: Upload SARIF to GitHub Security tab
-        if: always()
+        if: ${{ !cancelled() && steps.scan.outputs.scan_ran == 'true' && hashFiles('warden_scan.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: warden_scan.sarif
@@ -90,6 +94,8 @@ jobs:
       - name: Post PR comment
         if: github.event_name == 'pull_request' && always()
         uses: actions/github-script@v9
+        env:
+          SCAN_RAN: ${{ steps.scan.outputs.scan_ran }}   # same source as the SARIF step
         with:
           script: |
             const fs = require('fs');
@@ -110,14 +116,17 @@ jobs:
               }
             }
 
-            // No key: nothing was checked. The step summary says so; the PR gets
-            // no comment, so a skipped scan never reads as a clean one.
-            let result = {};
-            try { result = JSON.parse(fs.readFileSync('scan_result.json', 'utf8')); } catch {}
-            if (result.scan_ran === false) {
-              core.notice('Shadow Warden scan not run: WARDEN_API_KEY is not set.');
+            // Only a scan that ran gets a comment, so a skipped or crashed scan never
+            // reads as a clean one. scan_ran comes from the scan step's output, the
+            // same value the SARIF upload step checks.
+            if (process.env.SCAN_RAN !== 'true') {
+              core.notice(process.env.SCAN_RAN === 'false'
+                ? 'Shadow Warden scan not run: WARDEN_API_KEY is not set.'
+                : 'Shadow Warden scan did not complete; see the scan step log.');
               return;
             }
+            let result = {};
+            try { result = JSON.parse(fs.readFileSync('scan_result.json', 'utf8')); } catch {}
 
             // Read the comment body written by the scan script
             let body;

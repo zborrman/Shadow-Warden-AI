@@ -382,6 +382,13 @@ def run_ci(args: argparse.Namespace, api_url: str, api_key: str, tenant_id: str)
         output["not_run_reason"] = NOT_RUN_REASON
     Path(args.out).write_text(json.dumps(output, indent=2), encoding="utf-8")
 
+    # Step output for the workflow, written before the exit code is decided so a
+    # run whose findings fail the job still reports that it ran.
+    gh_output = os.environ.get("GITHUB_OUTPUT")
+    if gh_output:
+        with open(gh_output, "a", encoding="utf-8") as f:
+            f.write(f"scan_ran={'false' if not_run else 'true'}\n")
+
     # GitHub step summary
     if args.summary_file:
         summary = build_not_run_summary(len(results)) if not_run else build_step_summary(results, agg)
@@ -397,9 +404,11 @@ def run_ci(args: argparse.Namespace, api_url: str, api_key: str, tenant_id: str)
         comment = build_pr_comment(results, agg, meta)
         Path("warden_pr_comment.md").write_text(comment, encoding="utf-8")
 
-    # SARIF for the GitHub Code Scanning tab (always emit, even if empty —
-    # upload-sarif needs a valid file to clear stale alerts on a clean run)
-    if args.sarif:
+    # SARIF for the GitHub Code Scanning tab. Emitted even when empty after a real
+    # scan (upload-sarif needs a valid file to clear alerts a clean run fixed), but
+    # never after a scan that did not run: an empty SARIF would close real alerts
+    # as if the code had been checked and found clean.
+    if args.sarif and not not_run:
         sarif = build_sarif(results, meta)
         Path(args.sarif).write_text(json.dumps(sarif, indent=2), encoding="utf-8")
         print(f"  wrote SARIF ({len(sarif['runs'][0]['results'])} findings) -> {args.sarif}")
