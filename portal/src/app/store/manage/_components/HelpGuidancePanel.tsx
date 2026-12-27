@@ -1,41 +1,47 @@
 'use client'
 // Help Assistant step 2a (PR-HA2a): read-only guidance for Payments, Shipping & 3PL, Connected sites
 // and AI Feeds. English only. Nothing here changes an order, a refund, a shipment, a quarantine or a
-// feed: each item explains what the screen shows and links to the screen that handles it.
+// feed: each item explains what the screen shows and links to the screen that handles it. Cargo
+// Documents is the one view that asks no assistant route: HelpCargoPanel works it out in the browser.
 import { useState } from 'react'
+import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, ArrowRight, Loader2, ShieldAlert } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { errorMessage, storeApi, type HelpContextRubric, type Store } from '@/lib/storeApi'
+import { HelpCargoPanel } from './HelpCargoPanel'
 import type { TabId } from './StoreEditor'
 
 const BOX = 'rounded-xl border border-white/10 bg-dark-800 p-4'
 const FIELD = 'w-full rounded-lg border border-white/15 bg-dark-900 px-3 py-2 text-sm text-white placeholder:text-slate-500'
-const VIEWS: { id: HelpContextRubric; label: string; tab: TabId }[] = [
+export type HelpView = HelpContextRubric | 'cargo'
+const VIEWS: { id: HelpView; label: string; tab?: TabId }[] = [
   { id: 'payments_checkout', label: 'Payments & Checkout', tab: 'payments' },
   { id: 'shipping_3pl', label: 'Shipping & 3PL', tab: 'shipping' },
   { id: 'connected_sites', label: 'Connected sites', tab: 'sites' },
   { id: 'ai_feeds', label: 'AI Feeds', tab: 'feeds' },
+  { id: 'cargo', label: 'Cargo Documents' },
 ]
 
 type Row = Record<string, unknown>
 const list = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : [])
 const text = (v: unknown): string => (typeof v === 'string' ? v : v === null || v === undefined ? '' : String(v))
 
-export function HelpGuidancePanel({ store, onOpenTab }: { store: Store; onOpenTab: (tab: TabId) => void }) {
-  const [view, setView] = useState<HelpContextRubric>('payments_checkout')
+export function HelpGuidancePanel({ store, onOpenTab, initialView = 'payments_checkout' }: { store: Store; onOpenTab: (tab: TabId) => void; initialView?: HelpView }) {
+  const [view, setView] = useState<HelpView>(initialView)
   const [url, setUrl] = useState('')
   const [asked, setAsked] = useState('')
   const q = useQuery({
     queryKey: ['help-context', store.id, view, view === 'connected_sites' ? asked : ''],
-    queryFn: () => storeApi.helpContext(store.id, view, view === 'connected_sites' ? asked : ''),
+    queryFn: () => storeApi.helpContext(store.id, view as HelpContextRubric, view === 'connected_sites' ? asked : ''),
+    enabled: view !== 'cargo',
   })
   const d = q.data as Row | undefined
-  const tab = VIEWS.find(v => v.id === view)!.tab
+  const { tab, label } = VIEWS.find(v => v.id === view)!
 
   return (
     <section aria-labelledby="guidance" className={BOX}>
-      <h3 id="guidance" className="text-sm font-medium text-white">Explain a screen</h3>
+      <h3 id="guidance" className="scroll-mt-32 text-sm font-medium text-white">Explain a screen</h3>
       <p className="mt-1 text-xs text-slate-400">Read-only. The Assistant explains these screens; you act on them there.</p>
       <div className="mt-3 flex flex-wrap gap-2" role="tablist" aria-label="Screen to explain">
         {VIEWS.map(v => (
@@ -56,7 +62,7 @@ export function HelpGuidancePanel({ store, onOpenTab }: { store: Store; onOpenTa
         </form>
       )}
       <div className="mt-3 space-y-2 text-sm text-slate-300">
-        {q.isPending ? (
+        {view === 'cargo' ? <HelpCargoPanel /> : q.isPending ? (
           <p className="flex items-center gap-2 text-xs text-slate-400"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> Reading…</p>
         ) : q.isError ? (
           <p className="text-xs text-red-300">{errorMessage(q.error)}</p>
@@ -110,9 +116,15 @@ export function HelpGuidancePanel({ store, onOpenTab }: { store: Store; onOpenTa
           </>
         ) : null}
       </div>
-      <Button className="mt-3" size="sm" variant="outline" onClick={() => onOpenTab(tab)}>
-        Open {VIEWS.find(v => v.id === view)!.label} <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden />
-      </Button>
+      {tab ? (
+        <Button className="mt-3" size="sm" variant="outline" onClick={() => onOpenTab(tab)}>
+          Open {label} <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden />
+        </Button>
+      ) : (
+        <Link href="/cargo-documents/" className="mt-3 inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-1.5 text-xs text-slate-200 hover:border-brand-400/50">
+          Open {label} <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+        </Link>
+      )}
     </section>
   )
 }

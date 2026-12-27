@@ -994,6 +994,7 @@
     "DELETE /portal/stores/{store_id}/products/{product_id}/variants/{variant_id}",
     "GET /portal/auth/totp/status",
     "GET /portal/billing",
+    "GET /portal/cargo-documents",
     "GET /portal/executive/pulse",
     "GET /portal/integrations/slack/channels",
     "GET /portal/integrations/slack/pending-approvals",
@@ -1061,6 +1062,7 @@
     "POST /portal/stores/{store_id}/products/{product_id}/duplicate",
     "POST /portal/stores/{store_id}/products/{product_id}/variants",
     "POST /portal/waitlist",
+    "PUT /portal/cargo-documents",
     "PUT /portal/integrations/slack/routing",
     "PUT /portal/me/preferences",
     "PUT /portal/stores/{store_id}/payment-config"

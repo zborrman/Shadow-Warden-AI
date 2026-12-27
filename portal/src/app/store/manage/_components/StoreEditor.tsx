@@ -18,6 +18,7 @@ import { LiveTab } from './LiveTab'
 import { ConnectedSitesTab } from './ConnectedSitesTab'
 import { PaymentsTab } from './PaymentsTab'
 import { HelpAssistantTab } from './HelpAssistantTab'
+import type { HelpView } from './HelpGuidancePanel'
 import { ShopProductivityView } from '@/components/productivity/ShopProductivityView'
 
 export type TabId = 'help' | 'productivity' | 'products' | 'sites' | 'feeds' | 'agent' | 'live' | 'categories' | 'orders' | 'customers' | 'payments' | 'shipping' | 'documents' | 'settings'
@@ -47,8 +48,8 @@ const GROUPS: NavGroup[] = [
   ] },
 ]
 
-export function StoreEditor({ store, onBack, initialTab = 'products', initialProduct = '' }: {
-  store: Store; onBack: () => void; initialTab?: TabId; initialProduct?: string
+export function StoreEditor({ store, onBack, initialTab = 'products', initialProduct = '', initialHelp }: {
+  store: Store; onBack: () => void; initialTab?: TabId; initialProduct?: string; initialHelp?: HelpView
 }) {
   const [tab, setTab] = useState<TabId>(initialTab)
   const [openProduct, setOpenProduct] = useState(initialProduct)  // a product a link asked to open, once
@@ -96,7 +97,7 @@ export function StoreEditor({ store, onBack, initialTab = 'products', initialPro
           {tab === 'shipping'   && <ShippingTab store={store} />}
           {tab === 'documents'  && <DocumentsTab store={store} />}
           {tab === 'settings'   && <SettingsTab store={store} onDeleted={onBack} />}
-          {tab === 'help'       && <HelpAssistantTab store={store} onOpenTab={setTab} />}
+          {tab === 'help'       && <HelpAssistantTab store={store} onOpenTab={setTab} initialView={initialHelp} />}
         </div>
       </div>
     </div>

@@ -295,6 +295,10 @@ jobs:
         run: node --test e2e/packaging.test.mjs e2e/pack-styles.test.mjs e2e/pack-sets.test.mjs e2e/pack-designs.test.mjs
         working-directory: portal
 
+      - name: Trade documents
+        run: node --test e2e/cargo-docs.test.mjs
+        working-directory: portal
+
       - name: Storefront card helpers in every language
         run: node --test e2e/storefront-card.test.mjs
         working-directory: portal
