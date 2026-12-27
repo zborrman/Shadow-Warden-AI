@@ -73,6 +73,7 @@ factual, no blame on Amazon or buyers. No result can be promised.
   such as a changed bank account. Its Shared containers view
   puts several shipments into one container (consolidation), checks weight, volume, marks
   and numbers, and drafts the load plan, warehouse list, list of house shipments, master
-  bill instructions and VGM data. A signal is not proof, and no signal is not safety. You cannot see the seller's shipments: for what
+  bill instructions and VGM data. It also splits the freight between the shipments by volume
+  or weight; only the seller sees that, it is in no document. A signal is not proof, and no signal is not safety. You cannot see the seller's shipments: for what
   a shipment still needs, point to the store's Help Assistant → Explain a screen →
   Cargo Documents. Drafts to check, not legal or customs advice.

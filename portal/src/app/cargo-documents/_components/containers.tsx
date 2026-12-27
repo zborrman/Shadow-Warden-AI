@@ -3,8 +3,8 @@
 import { useMemo, useState } from 'react'
 import { AlertTriangle, ArrowDown, ArrowUp, Download, Eye, Plus } from 'lucide-react'
 import { Panel } from '@/components/ui/settings'
-import { BOOK, BOX_SIZES, FREIGHT, addContainer, blankContainer, count, cubic, editContainer, fingerprint, kilos, moveItem, putIn, removeContainer, scaled, takeOut, type Book, type Container } from '@/lib/cargoDocs'
-import { BOXES, BOX_DOCS, boxName, boxProblems, boxState, copyToShipments, loads, others, sums } from '@/lib/consolidation'
+import { BOOK, BOX_SIZES, CURRENCIES, FREIGHT, SPLITS, addContainer, blankContainer, count, cubic, editContainer, fingerprint, kilos, moveItem, putIn, removeContainer, scaled, takeOut, type Book, type Container } from '@/lib/cargoDocs'
+import { BOXES, BOX_DOCS, boxName, boxProblems, boxState, copyToShipments, loads, others, splitCosts, sums } from '@/lib/consolidation'
 import { Preview } from './documents'
 import { Area, Box, Field, Grid, PartyFields, Pick, Tick } from './fields'
 import { savePdf, slug } from './files'
@@ -21,6 +21,7 @@ function Editor({ c, book, change, open }: { c: Container; book: Book; change: C
   const [failed, setFailed] = useState('')
   const list = useMemo(() => loads(c, book), [c, book]), found = useMemo(() => boxProblems(c, book), [c, book])
   const docs = BOX_DOCS.map(e => ({ e, s: boxState(c, book, e.id, found) }))
+  const parts = splitCosts(c, list), digits = CURRENCIES[c.currency]
   const s = sums(c, list), room = BOXES[c.size], free = others(c, book)
   const errors = found.filter(p => p.level === 'error'), notes = found.filter(p => p.level === 'note')
   const typical = (g: number | undefined) => (g ? `Often about ${kilos(BigInt(g))} kg for this kind.` : undefined)
@@ -104,6 +105,30 @@ function Editor({ c, book, change, open }: { c: Container; book: Book; change: C
             </div>
             <Area label="Where the container is packed: name and address" rows={2} value={c.stuffing} onChange={v => set(x => ({ ...x, stuffing: v }))} />
             <Area label="Remarks (printed)" rows={2} value={c.remarks} onChange={v => set(x => ({ ...x, remarks: v }))} />
+          </Box>
+        </Panel>
+        <Panel title="Split of the freight">
+          <Box>
+            <p className="max-w-3xl text-sm text-slate-300">Only for you: this is in no document of the container or of a shipment, and nothing is sent to your customers. Room that stays empty is paid for by all shipments in the same proportion.</p>
+            <Grid>
+              {([['cost', 'Freight for the container'], ['costOther', 'Other shared costs (optional)']] as const).map(([k, label]) => (
+                <Field key={k} label={label} value={c[k]} numeric bad={!!c[k].trim() && scaled(c[k], digits) === null} help={k === 'costOther' ? 'Terminal, packing, papers.' : undefined} onChange={v => set(x => ({ ...x, [k]: v }))} />
+              ))}
+              <Pick label="Currency of these costs" value={c.currency} options={Object.keys(CURRENCIES).map(x => [x, x] as const)} onChange={v => set(x => ({ ...x, currency: v }))} />
+            </Grid>
+            <div className="max-w-xl"><Pick label="Split by" value={c.split} options={SPLITS} onChange={v => set(x => ({ ...x, split: v as Container['split'] }))} /></div>
+            {parts.problem ? <p className="text-sm text-slate-300">{parts.problem}</p> : (
+              <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Shares of the shipments">
+                <table className="w-full text-sm text-slate-200">
+                  <thead className="text-left text-xs text-slate-400"><tr>{['Shipment', 'Counts as', 'Share', `Amount, ${c.currency}`].map((h, i) => <th key={h} scope="col" className={`py-1 pr-3 font-medium ${i ? 'text-right' : ''}`}>{h}</th>)}</tr></thead>
+                  <tbody className="tabular-nums">
+                    {parts.shares.map(x => <tr key={x.load.item.shipment} className="border-t border-white/[0.06]"><th scope="row" className="break-words py-1.5 pr-3 text-left font-normal">{x.load.ref}</th>{[x.units, x.percent, x.amount].map((v, i) => <td key={i} className="py-1.5 pr-3 text-right">{v}</td>)}</tr>)}
+                    <tr className="border-t border-white/10 font-medium text-slate-100"><th scope="row" className="py-1.5 pr-3 text-left font-medium">Total</th><td /><td className="py-1.5 pr-3 text-right">100.00%</td><td className="py-1.5 pr-3 text-right">{parts.total}</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="text-xs text-slate-400">A calculation from your weights and sizes, not the forwarder’s bill. Pallets add weight here, but not volume. A forwarder may use another weight for 1 m³ or a minimum charge.</p>
           </Box>
         </Panel>
         <Panel title="Documents of the container">

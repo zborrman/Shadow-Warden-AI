@@ -2,7 +2,7 @@
 // forwarder and the carrier. Weights, packages and goods come from the shipments and are never typed again,
 // and no price is ever passed on. Pure: nothing is sent or stored here. Sources: docs/cargo-documents-plan.md, point 12.
 import {
-  BOX_SIZES, count, cubic, fingerprint, kilos, packing, partyLines, problems, real, say, scaled, shipmentName,
+  BOX_SIZES, CURRENCIES, count, cubic, fingerprint, kilos, packing, partyLines, problems, real, say, scaled, shipmentName, show,
   type Book, type BoxSize, type Container, type Deal, type Doc, type Item, type Problem, type State, type Table,
 } from './cargoDocs'
 import { containerFits } from './dealRisk'
@@ -36,6 +36,38 @@ export function sums(c: Container, list: Load[]) {
   const gross = add(l => l.packed.gross), dunnage = scaled(c.dunnage, 3), tare = scaled(c.tare, 3), weighed = scaled(c.weighed, 3)
   const added = gross === null || dunnage === null || tare === null ? null : gross + dunnage + tare
   return { packages: add(l => l.packed.packages), net: add(l => l.packed.net), gross, volume: add(l => l.packed.volume), dunnage, tare, weighed, added, vgm: c.method === 'scale' ? weighed : added }
+}
+export type Share = { load: Load; units: string; percent: string; amount: string }
+export type Split = { shares: Share[]; total: string; problem: string }
+/** The shared costs divided between the shipments. For the seller's eyes only: no document calls this.
+ *  Whole minor units, and the parts always add up to the total: what rounding leaves goes to the largest remainders. */
+export function splitCosts(c: Container, list: Load[]): Split {
+  const no = (problem: string): Split => ({ shares: [], total: '', problem }), digits = CURRENCIES[c.currency] ?? 2
+  const sum = (v: string) => (v.trim() ? scaled(v, digits) : ZERO), freight = sum(c.cost), other = sum(c.costOther)
+  if (!list.length) return no('Add a shipment first.')
+  if (freight === null || other === null) return no(`We cannot read the costs. Use a point for decimals${digits ? `, up to ${digits} of them,` : ''} and no spaces or commas.`)
+  const total = freight + other
+  if (total === ZERO) return no('Type the costs to see the shares.')
+  const lacks = list.filter(l => (c.split !== 'weight' && l.packed.volume === null) || (c.split !== 'volume' && l.packed.gross === null)).map(l => l.ref)
+  if (lacks.length) return no(`Fill in the packages, sizes and weights first: ${lacks.join(', ')}.`)
+  // In mm³ or grams. By volume or weight, a gram counts as 1,000 mm³: that makes 1,000 kg one cubic metre.
+  const units = list.map(l => {
+    if (c.split === 'weight') return l.packed.gross!
+    const volume = l.packed.volume!, heavy = c.split === 'wm' ? l.packed.gross! * BigInt(1000) : ZERO
+    return heavy > volume ? heavy : volume
+  })
+  const all = units.reduce((a, u) => a + u, ZERO)
+  if (all === ZERO) return no('The shipments have no volume or weight to split by.')
+  const parts = (whole: bigint) => {
+    const got = units.map(u => whole * u / all), left = Number(whole - got.reduce((a, g) => a + g, ZERO))
+    const order = units.map((u, i) => [whole * u % all, i] as const).sort((a, b) => (a[0] === b[0] ? a[1] - b[1] : a[0] > b[0] ? -1 : 1))
+    for (const [, i] of order.slice(0, left)) got[i] += BigInt(1)
+    return got
+  }
+  const amounts = parts(total), percents = parts(BigInt(10000))
+  return { problem: '', total: show(total, digits, digits), shares: list.map((load, i) => ({
+    load, units: c.split === 'weight' ? `${kilos(units[i])} kg` : `${cubic(units[i])} m³`, percent: `${show(percents[i], 2, 2)}%`, amount: show(amounts[i], digits, digits),
+  })) }
 }
 export const boxName = (c: Container) => say(c.label) || say(c.container) || say(c.booking) || 'Container without a name'
 const receiver = (d: Deal) => (d.consigneeIsBuyer ? d.buyer : d.consignee)

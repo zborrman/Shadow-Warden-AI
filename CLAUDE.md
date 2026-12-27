@@ -196,6 +196,7 @@ browser only. Signals to check, never a verdict or a score, no detection rate; s
 **Shared containers (owner, 2026-12-27):** `lib/consolidation.ts`, several shipments in one container, kept in the same
 sealed record (`containers`, at most 50; a save without that key is a 409 when some are stored). Drafts for the warehouse,
 forwarder and carrier only: no booking, no filing, no VGM declaration, no price in any of them, no integration.
+The split of the freight (`splitCosts`) is for the seller's screen only: no document may read it.
 **Warnings (owner, the same day):** `lib/docWarnings.ts`, fixed rules against common document mistakes and a checklist
 saved in the shipment (`steps`); shown on the screen only, nothing is sent. **HS code check (owner, the same day):**
 `lib/hsCheck.ts` compares the code with the description; it never confirms a code, and no copy may say it does.

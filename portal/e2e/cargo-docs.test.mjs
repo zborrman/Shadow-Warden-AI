@@ -1004,3 +1004,32 @@ test('the container documents are printed with nothing cut', () => {
   assert.ok(pdf.getNumberOfPages() >= K.BOX_DOCS.length)
   if (process.env.CARGO_PDF) writeFileSync(process.env.CARGO_PDF, Buffer.from(pdf.output('arraybuffer')))
 })
+
+test('shared costs are split by volume or weight, and the parts add up to the last cent', () => {
+  // INV-12: 1.53 m³ and 362.5 kg, so its volume counts. INV-13: 1.53 m³ and 3,060 kg, so its weight counts, twice as much.
+  const heavy = boxDeal({ invoiceNo: 'INV-13' }); heavy.packs[0].gross = '61.2'
+  const at = (over, deals = [boxDeal(), heavy]) => { const b = shared(over, deals); return K.splitCosts(b.containers[0], K.loads(b.containers[0], b)) }
+  const rows = x => x.shares.map(s => [s.units, s.percent, s.amount])
+  const wm = at({ cost: '1000', costOther: '0.01' })
+  assert.deepEqual(rows(wm), [['1.530 m³', '33.33%', '333.34'], ['3.060 m³', '66.67%', '666.67']])
+  assert.equal(wm.total, '1,000.01')
+  assert.deepEqual(rows(at({ cost: '100', split: 'volume' })).map(r => r[2]), ['50.00', '50.00'])
+  assert.deepEqual(rows(at({ cost: '100', split: 'weight' })), [['362.5 kg', '10.59%', '10.59'], ['3,060 kg', '89.41%', '89.41']])
+  const three = at({ cost: '100', currency: 'JPY' }, ['A', 'B', 'C'].map(n => boxDeal({ invoiceNo: n })))
+  assert.deepEqual(three.shares.map(s => s.amount), ['34', '33', '33'])            // equal parts: the first takes what is left
+  assert.deepEqual(three.shares.map(s => s.percent), ['33.34%', '33.33%', '33.33%'])
+  assert.deepEqual(rows(at({ cost: '7' }, [boxDeal()])).map(r => r[2]), ['7.00'])
+})
+
+test('the split says what it lacks, and never reaches a document', () => {
+  const at = (over, deals) => { const b = shared(over, deals); return K.splitCosts(b.containers[0], K.loads(b.containers[0], b)) }
+  const noSize = boxDeal({ invoiceNo: 'INV-13' }); noSize.packs[0].h = ''
+  for (const [x, re] of [[at({}), /Type the costs/], [at({ cost: '1,000' }), /cannot read/], [at({ cost: '1.5', currency: 'JPY' }), /cannot read/], [at({ cost: '5' }, [boxDeal(), noSize]), /first: INV-13/], [at({ cost: '5' }, []), /Add a shipment/]]) { assert.match(x.problem, re); assert.deepEqual(x.shares, []) }
+  assert.equal(at({ cost: '5', split: 'weight' }, [boxDeal(), noSize]).problem, '')  // sizes are not needed for this one
+  const b = shared({ cost: '98765.43', costOther: '12.34', currency: 'CHF' }), plain = shared()
+  for (const e of K.BOX_DOCS) assert.deepEqual(boxDoc(b, e.id), boxDoc(plain, e.id), e.id)
+  const back = C.readBook(JSON.parse(JSON.stringify(b))).containers[0]
+  assert.deepEqual([back.cost, back.costOther, back.currency, back.split], ['98765.43', '12.34', 'CHF', 'wm'])
+  const odd = C.readBook({ ...JSON.parse(JSON.stringify(b)), containers: [{ items: [], currency: '__proto__', split: 'x' }] }).containers[0]
+  assert.deepEqual([odd.currency, odd.split], ['USD', 'wm'])
+})

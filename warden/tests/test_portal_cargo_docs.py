@@ -84,6 +84,8 @@ def test_container_facts_are_dated_and_no_container_paper_imitates_the_carriers(
     date = re.search(r"Hapag-Lloyd, read (\d{4}-\d{2}-\d{2})", BOX).group(1)
     assert f"read on {date}" in FILES["containers.tsx"] and f"read {date}" in DOC
     assert "This is not a transport document" in BOX and "This is not a customs declaration" in BOX
+    documents = BOX.split("export function buildBox")[1].split("\nexport function ")[0]
+    assert not re.search(r"splitCosts|\bcost|c\.split|c\.currency", documents)  # the seller's costs stay on the screen
     assert "Do not send it to a customer" in BOX  # the list names every customer in the container
 
 

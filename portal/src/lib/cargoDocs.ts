@@ -766,11 +766,15 @@ export function removeShipment(b: Book, id: string): Book {
 export const BOX_SIZES = [['20', '20-foot standard'], ['40', '40-foot standard'], ['40HC', '40-foot high cube'], ['other', 'Another kind']] as const
 export type BoxSize = (typeof BOX_SIZES)[number][0]
 export const FREIGHT = [['', 'Not decided yet'], ['Prepaid', 'Prepaid, at the place of departure'], ['Collect', 'Collect, at destination']] as const
-const BOX_TEXTS = ['label', 'container', 'seal', 'booking', 'masterNo', 'carrier', 'vessel', 'loading', 'discharge', 'shipDate', 'cutoff', 'stuffing', 'tare', 'maxGross', 'dunnage', 'weighed', 'remarks'] as const
+const BOX_TEXTS = ['label', 'container', 'seal', 'booking', 'masterNo', 'carrier', 'vessel', 'loading', 'discharge', 'shipDate', 'cutoff', 'stuffing', 'tare', 'maxGross', 'dunnage', 'weighed', 'remarks', 'cost', 'costOther'] as const
+/** How shared costs are split. Sea freight for part of a container is usually charged by the first one. */
+export const SPLITS = [['wm', 'Volume or weight, whichever is more (1 m³ counts as 1,000 kg)'], ['volume', 'Volume only'], ['weight', 'Gross weight only']] as const
 /** A shipment in a container: its house bill number, and whether it holds dangerous goods. */
 export type Item = { shipment: string; house: string; danger: boolean }
 export type Container = Record<(typeof BOX_TEXTS)[number], string> & {
   id: string; size: BoxSize; freight: string
+  /** The seller's own sums (`cost`, `costOther`): shown on the screen only, in no document. */
+  currency: string; split: (typeof SPLITS)[number][0]
   /** How the verified gross mass is found: the packed container is weighed, or its parts are added up. */
   method: 'sum' | 'scale'
   /** The shipper and the receiver on the carrier's own (master) bill. */
@@ -781,7 +785,7 @@ export type Container = Record<(typeof BOX_TEXTS)[number], string> & {
 }
 export const blankContainer = (): Container => ({
   ...(Object.fromEntries(BOX_TEXTS.map(k => [k, ''])) as Record<(typeof BOX_TEXTS)[number], string>),
-  id: newId(), size: '40HC', freight: '', method: 'sum', shipper: blankParty(), agent: blankParty(), items: [], agreed: {},
+  id: newId(), size: '40HC', freight: '', currency: 'USD', split: 'wm', method: 'sum', shipper: blankParty(), agent: blankParty(), items: [], agreed: {},
 })
 /** The same list when the shipment is in none of them, so that nothing counts as an edit. */
 const without = (list: Container[], shipment: string): Container[] =>
@@ -822,6 +826,7 @@ function readContainers(raw: unknown, ids: Map<string, string>): Container[] | n
       ...blankContainer(), ...(Object.fromEntries(BOX_TEXTS.map(k => [k, str(c[k])])) as Record<(typeof BOX_TEXTS)[number], string>),
       id: typeof c.id === 'string' && /^[a-z0-9]{1,40}$/.test(c.id) && !out.some(x => x.id === c.id) ? c.id : newId(),
       size: BOX_SIZES.find(x => x[0] === c.size)?.[0] ?? 'other', freight: FREIGHT.find(x => x[0] === c.freight)?.[0] ?? '', method: c.method === 'scale' ? 'scale' : 'sum',
+      currency: typeof c.currency === 'string' && Object.hasOwn(CURRENCIES, c.currency) ? c.currency : 'USD', split: SPLITS.find(x => x[0] === c.split)?.[0] ?? 'wm',
       shipper: party(c.shipper), agent: party(c.agent), items,
       agreed: isRecord(c.agreed) ? Object.fromEntries(Object.entries(c.agreed).flatMap(([k, v]) => (/^[a-z]{1,20}$/.test(k) && typeof v === 'string' ? [[k, v.slice(0, 40)]] : [])).slice(0, 20)) : {},
     })

@@ -74,8 +74,13 @@ quantities and sums cannot differ between them.
     receivers, house and master bill numbers, air shipments; notes on dangerous goods, letters of credit, pallets, countries.
     One button writes the number, seal and vessel into the shipments.
     Limits: volume is a sum, not a packing calculation, and pallets are not in it. The 85% warning is our own choice. Road
-    limits are not known. We issue no bill, no VGM declaration and no packing certificate, file nothing with customs, and do
-    not split the freight between shipments. Dangerous goods are found by English words only.
+    limits are not known. We issue no bill, no VGM declaration and no packing certificate, file nothing with customs.
+    Dangerous goods are found by English words only.
+    **Split of the freight** (owner request, 2026-12-27). The freight and other shared costs are divided between the shipments
+    by volume or weight, whichever is more (1 m³ counts as 1,000 kg, the usual sea rule), or by one of the two. The parts add up
+    to the total to the last minor unit. It is on the screen only, for the seller: no document reads it and nothing is sent. The
+    amounts are kept in the sealed record, so they are in the account export and in a file saved from the screen. It is a
+    calculation, not the forwarder's bill: minimum charges, pallets' volume and other weight rules are not in it.
 
 ## Data
 
