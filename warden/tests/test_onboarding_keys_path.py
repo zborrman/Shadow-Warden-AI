@@ -14,8 +14,12 @@ from pathlib import Path
 import pytest
 
 import warden.onboarding as onboarding
+from warden.config import data_path
 
-DEFAULT = Path("/warden/data/api_keys.json")
+
+def _default() -> Path:
+    # The fallback follows WARDEN_DATA_DIR (/warden/data in the container).
+    return Path(data_path("api_keys.json"))
 
 
 @pytest.fixture
@@ -34,11 +38,16 @@ def reload_with(monkeypatch):
 
 @pytest.mark.parametrize("value", ["", "   "])
 def test_empty_value_falls_back_to_the_default_path(reload_with, value):
-    assert reload_with(value) == DEFAULT
+    assert reload_with(value) == _default()
 
 
 def test_unset_value_falls_back_to_the_default_path(reload_with):
-    assert reload_with(None) == DEFAULT
+    assert reload_with(None) == _default()
+
+
+def test_the_container_default_is_the_data_volume(reload_with, monkeypatch):
+    monkeypatch.setenv("WARDEN_DATA_DIR", "/warden/data")
+    assert reload_with("") == Path("/warden/data") / "api_keys.json"
 
 
 def test_a_set_value_is_used(reload_with, tmp_path):
