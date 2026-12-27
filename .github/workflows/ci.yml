@@ -944,10 +944,11 @@ jobs:
   #     broken deps, bad imports, and Python syntax errors before they reach
   #     the runtime phase.
   #
-  #   Phase 2 — Runtime health check  (< 3 min; fast on warm model cache)
-  #     Runs the full uvicorn server and polls GET /health until it returns
-  #     HTTP 200.  The ML model (~80 MB) is persisted across CI runs via
-  #     actions/cache, so only the first ever run pays the download cost.
+  #   Phase 2 — Runtime smoke  (< 3 min; fast on warm model cache)
+  #     Runs the image through its entrypoint, polls GET /health until it
+  #     returns HTTP 200, then `docker stop` and requires exit 0/143 (a clean
+  #     SIGTERM shutdown, not a SIGKILL).  The ML model (~80 MB) is shared
+  #     with the test jobs via actions/cache.
   #
   docker-build:
     name: Docker Build (smoke test)
@@ -1019,8 +1020,61 @@ jobs:
           print('Import smoke test: PASSED')
           "
 
-      # Phase 2 (runtime health check) disabled — model download from HuggingFace
-      # exceeds CI timeout. Import smoke test above is sufficient gate.
+      # ── Phase 2: start, /health, clean exit on SIGTERM ────────────────────────
+      # Runs the image the way compose does (entrypoint -> gosu -> uvicorn as
+      # PID 1), with keys made fresh for this job, and checks three things a
+      # deploy depends on: the boot guards accept a valid config, /health answers,
+      # and `docker stop` (SIGTERM) ends uvicorn cleanly inside the grace period
+      # instead of being SIGKILLed. The model comes from the cache the test jobs
+      # fill (same key), so the run does not wait on a HuggingFace download.
+      - name: Restore ML model cache (all-MiniLM-L6-v2)
+        uses: actions/cache@v6
+        with:
+          path: /tmp/warden-model-cache
+          key: warden-model-all-minilm-l6-v2-v1
+
+      - name: Runtime smoke — start, /health, SIGTERM
+        env:
+          IMAGE: warden-ci:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/warden-model-cache && chmod -R a+rwX /tmp/warden-model-cache
+          fernet="$(openssl rand -base64 32 | tr '+/' '-_')"
+          cid="$(docker run -d -p 127.0.0.1:8001:8001 \
+            -e WARDEN_API_KEY="$(openssl rand -hex 24)" \
+            -e PORTAL_JWT_SECRET="$(openssl rand -hex 32)" \
+            -e VAULT_MASTER_KEY="$fernet" \
+            -e REDIS_URL=memory:// -e S3_ENABLED=false -e ANTHROPIC_API_KEY= \
+            -e UVICORN_WORKERS=1 \
+            -e MODEL_CACHE_DIR=/models-cache -v /tmp/warden-model-cache:/models-cache \
+            "$IMAGE")"
+          ready=0
+          for i in $(seq 1 90); do
+            if curl -sf -o /dev/null http://127.0.0.1:8001/health; then ready=1; break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$cid")" != "true" ]; then break; fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::gateway did not answer /health"
+            docker logs --tail 80 "$cid" || true
+            docker rm -f "$cid" >/dev/null || true
+            exit 1
+          fi
+          echo "/health answered after ~$((i * 2)) s"
+          start=$(date +%s)
+          docker stop --time=20 "$cid" >/dev/null
+          took=$(( $(date +%s) - start ))
+          code="$(docker inspect -f '{{.State.ExitCode}}' "$cid")"
+          oom="$(docker inspect -f '{{.State.OOMKilled}}' "$cid")"
+          docker logs --tail 15 "$cid" || true
+          docker rm -f "$cid" >/dev/null || true
+          echo "exit code $code after SIGTERM, ${took}s, OOMKilled=$oom"
+          # 0 = uvicorn shut down; 143 = 128+SIGTERM. 137 means the grace period
+          # ran out and Docker sent SIGKILL: in-flight requests would be cut.
+          if [ "$oom" = "true" ] || { [ "$code" -ne 0 ] && [ "$code" -ne 143 ]; }; then
+            echo "::error::not a graceful shutdown (exit $code)"
+            exit 1
+          fi
 
       # ── Docker Scout CVE scan (Docker Desktop Pro) ────────────────────────
       # Scans the built warden image for known CVEs. Informational — does not

@@ -1,0 +1,10 @@
+# Security-scanner waivers and CI definitions need the owner's review, so a PR
+# cannot quietly switch off a rule it would otherwise fail.
+/.gitleaks.toml          @zborrman
+/.gitleaksignore         @zborrman
+/.trivyignore            @zborrman
+/.trivyignore.yaml       @zborrman
+/.semgrepignore          @zborrman
+/.hadolint.yaml          @zborrman
+/.github/workflows/      @zborrman
+/.github/CODEOWNERS      @zborrman
