@@ -46,6 +46,7 @@ def _sending_enabled(monkeypatch):
     """
     from warden.config import settings
     monkeypatch.setattr(settings, "escrow_settle_chains", "sepolia,base_sepolia")
+    monkeypatch.setattr(EscrowService, "_check_rpc_with_retry", lambda self, chain, max_retries=3: True)  # no live RPC in tests
 
 
 @pytest.fixture()

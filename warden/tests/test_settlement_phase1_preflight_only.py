@@ -32,6 +32,8 @@ _USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
 def settle_chains(monkeypatch):
     from warden.config import settings
 
+    monkeypatch.setattr(EscrowService, "_check_rpc_with_retry", lambda self, chain, max_retries=3: True)  # no live RPC in tests
+
     def _set(value: str) -> None:
         monkeypatch.setattr(settings, "escrow_settle_chains", value)
 
