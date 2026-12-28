@@ -45,9 +45,12 @@ def test_unset_value_falls_back_to_the_default_path(reload_with):
     assert reload_with(None) == _default()
 
 
-def test_the_container_default_is_the_data_volume(reload_with, monkeypatch):
-    monkeypatch.setenv("WARDEN_DATA_DIR", "/warden/data")
-    assert reload_with("") == Path("/warden/data") / "api_keys.json"
+def test_the_default_follows_the_data_dir(reload_with, monkeypatch, tmp_path):
+    # The container sets WARDEN_DATA_DIR=/warden/data; a temporary directory stands in
+    # for it, so the test never creates or re-permissions a real host directory.
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("WARDEN_DATA_DIR", str(data_dir))
+    assert reload_with("") == data_dir / "api_keys.json"
 
 
 def test_a_set_value_is_used(reload_with, tmp_path):
