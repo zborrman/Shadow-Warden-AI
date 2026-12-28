@@ -10,12 +10,21 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 # Add scripts/ to path so the module is importable without installation.
 _SCRIPTS = Path(__file__).parents[2] / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
 import warden_github_scan as scan  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_step_output(monkeypatch):
+    # Under GitHub Actions GITHUB_OUTPUT is set for the pytest step too; run_ci must
+    # not append scan_ran lines to the real step output file.
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -225,6 +234,98 @@ class TestRunCI:
             return ""
 
         return _git_side_effect
+
+    def test_no_key_reports_not_run_and_posts_no_comment(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        out = tmp_path / "result.json"
+        summary = tmp_path / "summary.md"
+        args = _args(out=str(out), sha="abc", fail_on="BLOCK", pr="7", summary_file=str(summary))
+
+        with patch.object(scan, "_git", side_effect=self._mock_git()), \
+             patch("httpx.post") as post:
+            rc = scan.run_ci(args, "http://api", "", "tenant")
+
+        assert rc == 0
+        post.assert_not_called()                                   # nothing was sent
+        data = json.loads(out.read_text())
+        assert data["aggregate_verdict"] == scan.NOT_RUN           # never ALLOW
+        assert data["scan_ran"] is False
+        assert "WARDEN_API_KEY" in data["not_run_reason"]
+        text = summary.read_text(encoding="utf-8")
+        assert "not run" in text and "BLOCK" not in text           # no "0 BLOCK" line
+        assert not (tmp_path / "warden_pr_comment.md").exists()    # no PR comment
+
+    def test_no_key_writes_no_sarif(self, tmp_path, monkeypatch):
+        # An empty SARIF from a scan that never ran would close real Code Scanning
+        # alerts as if the code had been checked; the workflow uploads only a file
+        # that exists, so none must be written.
+        monkeypatch.chdir(tmp_path)
+        sarif = tmp_path / "warden_scan.sarif"
+        args = _args(out=str(tmp_path / "result.json"), sha="abc", fail_on="BLOCK",
+                     sarif=str(sarif))
+        with patch.object(scan, "_git", side_effect=self._mock_git()), \
+             patch("httpx.post") as post:
+            assert scan.run_ci(args, "http://api", "", "tenant") == 0
+        post.assert_not_called()
+        assert not sarif.exists()
+
+    def test_a_keyed_run_writes_sarif_even_when_clean(self, tmp_path):
+        sarif = tmp_path / "warden_scan.sarif"
+        args = _args(out=str(tmp_path / "result.json"), sha="abc", fail_on="BLOCK",
+                     sarif=str(sarif))
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"risk_level": "ALLOW", "flags": [], "secrets_found": [],
+                                       "processing_ms": 1.0}
+        mock_resp.raise_for_status = MagicMock()
+        with patch.object(scan, "_git", side_effect=self._mock_git()), \
+             patch("httpx.post", return_value=mock_resp):
+            scan.run_ci(args, "http://api", "key", "tenant")
+        doc = json.loads(sarif.read_text())          # a valid SARIF document, not an empty file
+        assert doc["version"] == "2.1.0"
+        assert doc["runs"][0]["tool"]["driver"]["name"] == "ShadowWardenAI"
+        assert doc["runs"][0]["results"] == []
+
+    def test_scan_ran_step_output(self, tmp_path, monkeypatch):
+        # The SARIF upload step reads steps.scan.outputs.scan_ran.
+        gh_out = tmp_path / "gh_output"
+        monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+        args = _args(out=str(tmp_path / "result.json"), sha="abc", fail_on="BLOCK")
+        with patch.object(scan, "_git", side_effect=self._mock_git()), patch("httpx.post"):
+            scan.run_ci(args, "http://api", "", "tenant")
+        assert gh_out.read_text() == "scan_ran=false\n"
+
+    def test_scan_ran_output_survives_a_failing_scan(self, tmp_path, monkeypatch):
+        # Findings fail the job (exit 1); the output must already be written.
+        gh_out = tmp_path / "gh_output"
+        monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+        args = _args(out=str(tmp_path / "result.json"), sha="abc", fail_on="BLOCK")
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"risk_level": "BLOCK", "flags": [], "secrets_found": [],
+                                       "processing_ms": 1.0}
+        mock_resp.raise_for_status = MagicMock()
+        with patch.object(scan, "_git", side_effect=self._mock_git()), \
+             patch("httpx.post", return_value=mock_resp):
+            assert scan.run_ci(args, "http://api", "key", "tenant") == 1
+        assert gh_out.read_text() == "scan_ran=true\n"
+
+    def test_empty_github_output_is_skipped(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GITHUB_OUTPUT", "")
+        monkeypatch.chdir(tmp_path)
+        args = _args(out=str(tmp_path / "result.json"), sha="abc", fail_on="BLOCK")
+        with patch.object(scan, "_git", side_effect=self._mock_git()), patch("httpx.post"):
+            assert scan.run_ci(args, "http://api", "", "tenant") == 0
+
+    def test_a_keyed_run_says_it_ran(self, tmp_path):
+        out = tmp_path / "result.json"
+        args = _args(out=str(out), sha="abc", fail_on="BLOCK")
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"risk_level": "ALLOW", "flags": [], "secrets_found": [],
+                                       "processing_ms": 1.0}
+        mock_resp.raise_for_status = MagicMock()
+        with patch.object(scan, "_git", side_effect=self._mock_git()), \
+             patch("httpx.post", return_value=mock_resp):
+            scan.run_ci(args, "http://api", "key", "tenant")
+        assert json.loads(out.read_text())["scan_ran"] is True
 
     def test_allow_verdict_exits_zero(self, tmp_path):
         out = tmp_path / "result.json"

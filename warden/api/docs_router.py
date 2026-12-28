@@ -42,6 +42,7 @@ from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
+from warden.config import settings
 from warden.runtime import runtime
 
 # ── API Docs auth (HTTP Basic) ────────────────────────────────────────────────
@@ -59,6 +60,9 @@ async def _docs_auth(
 ) -> None:
     """Dependency: pass-through in dev, HTTP Basic in production."""
     if not _DOCS_PASSWORD:
+        if settings.is_prod:
+            # Production with no password: the docs stay closed, not public.
+            raise HTTPException(status_code=404, detail="Not Found")
         return  # dev mode — no password configured → open access
     if credentials is None:
         raise HTTPException(

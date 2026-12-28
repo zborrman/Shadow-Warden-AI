@@ -143,27 +143,54 @@ class OutcomePricingService:
             raise ValueError(f"Outcome listing not found: {listing_id!r}")
         if listing["status"] != "open":
             raise ValueError(f"Listing {listing_id!r} is already {listing['status']!r}.")
+        if buyer_agent_id == listing["seller_agent_id"]:
+            raise ValueError("A listing cannot be settled by its seller.")
 
-        ratio        = min(achieved_value / max(listing["target_value"], 1e-9), 1.0)
+        # Ratio stays in [0, 1]: a negative achieved value used to make the
+        # price negative, which paid the buyer (audit 2026-12-22, S9).
+        ratio        = max(0.0, min(achieved_value / max(listing["target_value"], 1e-9), 1.0))
         final_price  = round(listing["base_price_usd"] * ratio, 4)
         now          = datetime.now(UTC).isoformat()
 
-        # WAT transfer (fail-open on token error)
-        tx = {}
-        try:
-            token = get_agent_token()
-            tx    = token.transfer(buyer_agent_id, listing["seller_agent_id"], final_price)
-        except Exception as exc:
-            log.warning("OutcomePricingService: WAT transfer failed: %s", exc)
-            tx = {"error": str(exc)}
+        # Claim the listing first, so two concurrent settles cannot both pay.
+        con = self._get_conn()
+        with _db_lock:
+            cur = con.execute(
+                "UPDATE outcome_listings SET status='settling' WHERE listing_id=? AND status='open'",
+                (listing_id,),
+            )
+            con.commit()
+            claimed = cur.rowcount == 1
+            if self._mem_conn is None:
+                con.close()
+        if not claimed:
+            raise ValueError(f"Listing {listing_id!r} is already being settled.")
 
-        # Persist settlement
+        tx: dict = {}
+        if final_price > 0:
+            try:
+                tx = get_agent_token().transfer(buyer_agent_id, listing["seller_agent_id"], final_price)
+            except Exception as exc:
+                # The listing is not marked settled when the payment did not
+                # go through; it goes back to open.
+                con = self._get_conn()
+                with _db_lock:
+                    con.execute(
+                        "UPDATE outcome_listings SET status='open' WHERE listing_id=? AND status='settling'",
+                        (listing_id,),
+                    )
+                    con.commit()
+                    if self._mem_conn is None:
+                        con.close()
+                log.warning("OutcomePricingService: WAT transfer failed: %s", type(exc).__name__)
+                raise ValueError("Payment for this listing did not go through.") from exc
+
         con = self._get_conn()
         with _db_lock:
             con.execute(
                 """UPDATE outcome_listings SET
                    status='settled', settled_price=?, achieved_value=?, settled_at=?
-                   WHERE listing_id=?""",
+                   WHERE listing_id=? AND status='settling'""",
                 (final_price, achieved_value, now, listing_id),
             )
             con.commit()

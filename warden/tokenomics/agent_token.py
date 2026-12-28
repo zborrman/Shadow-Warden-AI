@@ -89,6 +89,8 @@ class AgentToken:
 
     def mint(self, agent_id: str, amount: float) -> dict:
         """Admin — mint *amount* WAT to *agent_id*. Returns tx metadata."""
+        if not amount > 0:
+            raise ValueError("amount must be positive")
         if self._simulating:
             return self._sim_mint(agent_id, amount)
         try:
@@ -111,6 +113,12 @@ class AgentToken:
 
     def transfer(self, from_agent: str, to_agent: str, amount: float) -> dict:
         """Transfer *amount* WAT from *from_agent* to *to_agent*."""
+        # A negative amount reversed the direction of the transfer, and the
+        # balance check below only looks at the sender (audit 2026-12-22, S9).
+        if not amount > 0:
+            raise ValueError("amount must be positive")
+        if from_agent == to_agent:
+            raise ValueError("sender and recipient must differ")
         if self._simulating:
             return self._sim_transfer(from_agent, to_agent, amount)
         try:

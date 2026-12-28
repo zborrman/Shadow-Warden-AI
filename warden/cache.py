@@ -86,32 +86,46 @@ def check_redis_health() -> dict:
         return {"status": "degraded: redis unavailable", "latency_ms": None}
 
 
-def _key(content: str) -> str:
-    return _PREFIX + hashlib.sha256(content.encode()).hexdigest()
+def cache_scope(tenant_id: str, strict: bool, redaction_policy: object, sector: str | None = None) -> str:
+    """Everything besides the text that decides a filter verdict.
+
+    The cache used to be keyed on the content alone, so a strict tenant got a
+    lenient tenant's "allowed" verdict and less-redacted text, the cached
+    masking session id went to whoever sent the same text next, and the hit
+    timing told one tenant what another had sent (audit 2026-12-22, B6).
+    """
+    policy = getattr(redaction_policy, "value", redaction_policy)
+    return f"{tenant_id}|{int(bool(strict))}|{policy}|{sector or ''}"
+
+
+def _key(content: str, scope: str = "") -> str:
+    digest = hashlib.sha256(f"{scope}\x00{content}".encode()).hexdigest()
+    # "v2:" retires every entry written under the content-only key.
+    return f"{_PREFIX}v2:{digest}"
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
-def get_cached(content: str) -> str | None:
+def get_cached(content: str, scope: str = "") -> str | None:
     """Return the cached FilterResponse JSON string, or None on miss/error."""
     r = _get_client()
     if r is None:
         return None
     try:
-        return r.get(_key(content))
+        return r.get(_key(content, scope))
     except Exception as exc:  # noqa: BLE001
         log.debug("Cache get error: %s", exc)
         record_failopen("cache", Reason.BACKEND_ERROR, exc)
         return None
 
 
-def set_cached(content: str, response_json: str) -> None:
+def set_cached(content: str, response_json: str, scope: str = "") -> None:
     """Store a FilterResponse JSON string for *content* with the configured TTL."""
     r = _get_client()
     if r is None:
         return
     try:
-        r.setex(_key(content), _TTL, response_json)
+        r.setex(_key(content, scope), _TTL, response_json)
     except Exception as exc:  # noqa: BLE001
         log.debug("Cache set error: %s", exc)
         record_failopen("cache", Reason.BACKEND_ERROR, exc)

@@ -636,8 +636,8 @@ async def run_master(
             approval_tokens.append(tok)
             await _post_approval_request(
                 tok, f"{pa.get('agent')}:{pa.get('action')}", str(pa.get("action", "")))
-            log.info("master: gated action pending agent=%s action=%s token=%s",
-                     pa.get("agent"), pa.get("action"), tok)
+            log.info("master: gated action pending agent=%s action=%s token=%s…",
+                     pa.get("agent"), pa.get("action"), tok[:6])
 
     # 3b. Legacy REQUIRES_APPROVAL text / autonomy-policy convention.
     if not auto_approve:
@@ -675,7 +675,7 @@ async def run_master(
                 _store_pending(token, agent_name, context, cb_key)
                 await _post_approval_request(token, agent_name, context)
                 approval_tokens.append(token)
-                log.info("master: approval required agent=%s token=%s", agent_name, token)
+                log.info("master: approval required agent=%s token=%s…", agent_name, token[:6])
 
     # ── Step 4: Synthesize all outputs ────────────────────────────────────────
     sub_summary = "\n\n".join(

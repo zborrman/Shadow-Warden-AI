@@ -77,7 +77,7 @@ secrets:
   wardenApiKey: ""
   anthropicApiKey: ""
   vaultMasterKey: ""
-  postgresPassword: "changeme"
-  minioRootPassword: "changeme"
+  postgresPassword: ""   # required: set with --set or values.secret.yaml
+  minioRootPassword: ""  # required
   slackWebhookUrl: ""
   sovereignAttestKey: ""

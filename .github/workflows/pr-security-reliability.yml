@@ -1,0 +1,104 @@
+name: PR Security & Server Reliability
+
+# The PR security contour, five layers. Three run here; two already run in ci.yml
+# and are not duplicated:
+#   1. Secrets in the PR's commits ............ secrets-scan (here)
+#      (full-history scan: ci.yml `sast` + secret-history-scan.yml)
+#   2. SAST, diff-aware OWASP Top 10 ........... sast-semgrep (here)
+#      (bandit + semgrep on warden/: ci.yml `sast`)
+#   3. CVEs in dependencies + IaC misconfig .... sca-and-iac-trivy (here)
+#      (pip-audit: ci.yml `pip-audit`)
+#   4. Container: hadolint on every Dockerfile, Trivy/Scout on the built image
+#      ............................................ ci.yml `lint` + `docker-build`
+#   5. Server start, /health and a clean exit on SIGTERM
+#      ............................................ ci.yml `docker-build` (runtime phase)
+#
+# Thresholds block only what is actionable: any secret, a semgrep ERROR, a
+# CRITICAL/HIGH CVE or misconfig with a fix (--ignore-unfixed). Waivers live in
+# .trivyignore.yaml / .gitleaks.toml / .semgrepignore, each owned in CODEOWNERS.
+#
+# Every third-party image is pinned by digest (the 2026-03 trivy-action tag
+# compromise is why nothing here trusts a mutable tag).
+
+on:
+  pull_request:
+    branches: [main, master]
+  schedule:
+    - cron: "17 4 * * *"   # daily: new CVEs land without new commits
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  SEMGREP_IMAGE: semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+jobs:
+  secrets-scan:
+    name: Secrets (Gitleaks, PR commits)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The CLI image, not gitleaks/gitleaks-action (that action needs a paid
+      # licence on organisation repositories). Uses the repo's .gitleaks.toml.
+      - name: Scan the PR's commits for secrets
+        env:
+          RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/repo" -w /repo \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            "$GITLEAKS_IMAGE" \
+            git /repo --log-opts="$RANGE" --redact --verbose --exit-code 1
+
+  sast-semgrep:
+    name: SAST (Semgrep, OWASP Top 10, new findings only)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # --baseline-commit reports only findings this PR introduces, so the
+      # existing backlog does not block every PR and nobody is pushed to add
+      # blanket ignores.
+      - name: Run Semgrep against the PR base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            -e SEMGREP_SEND_METRICS=off "$SEMGREP_IMAGE" \
+            semgrep scan --config p/security-audit --config p/owasp-top-ten \
+              --baseline-commit "$BASE" --severity ERROR --error --metrics off
+
+  sca-and-iac-trivy:
+    name: Dependencies & IaC (Trivy fs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      # terraform/aws, terraform/azure and app/ are example templates that are
+      # not deployed (production is docker compose on one VPS), so their cloud
+      # misconfigurations are not this product's risk. Everything else is scanned.
+      - name: Scan lock files, Dockerfiles, compose, Helm and Terraform
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" "$TRIVY_IMAGE" fs \
+            --scanners vuln,misconfig,secret \
+            --severity CRITICAL,HIGH --ignore-unfixed \
+            --ignorefile /repo/.trivyignore.yaml \
+            --skip-dirs /repo/terraform/aws --skip-dirs /repo/terraform/azure --skip-dirs /repo/app \
+            --timeout 20m --exit-code 1 /repo

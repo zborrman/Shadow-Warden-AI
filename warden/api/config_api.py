@@ -33,6 +33,7 @@ import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from warden.admin_guard import operator_only
 from warden.auth_guard import caller_tenant, require_api_key
 from warden.config import settings
 from warden.site.approval import (
@@ -270,7 +271,9 @@ def get_settings(tenant_id: str = Depends(caller_tenant)) -> dict:
     return _full_config()
 
 
-@router.post("")
+# Hot-reload keys rebind the running guards for every tenant, and Tier-1 keys
+# open an approval request in the operator's Slack: both are operator actions.
+@router.post("", dependencies=[Depends(operator_only)])
 async def update_settings(
     req: SettingsUpdate,
     x_forwarded_for: Annotated[str | None, Header()] = None,

@@ -8,13 +8,31 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+import warden.auth_guard as _ag
+import warden.blockchain.mandate_contract as _mandate_contract
+from warden.auth_guard import AuthResult, CallerTenant, caller_binding, require_api_key
 from warden.billing.feature_gate import require_feature
 
-router = APIRouter(prefix="/web3/mandates", tags=["Web3 Commerce"])
+# Every route needs an API key and acts on the caller's own mandates
+# (audit 2026-12-22, S8: the plan gate was the only check, so a mandate id was
+# enough to read, spend from or revoke another tenant's on-chain mandate).
+router = APIRouter(prefix="/web3/mandates", tags=["Web3 Commerce"],
+                   dependencies=[Depends(require_api_key)])
 _Gate  = require_feature("agentic_commerce_enabled")
+AuthDep = Depends(require_api_key)
+
+
+def _owned_mandate(mandate_id: str, auth: AuthResult) -> dict:
+    """The on-chain mandate if it belongs to the caller's tenant; 404 otherwise."""
+    data = _mandate_contract.MandateContract().get(mandate_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="Mandate not found on chain")
+    if not (_ag.tier_header_trusted() or _ag._is_operator(auth, None)) and data.get("tenant_id") != auth.tenant_id:
+        raise HTTPException(status_code=404, detail="Mandate not found on chain")
+    return data
 
 
 class Web3MandateRequest(BaseModel):
@@ -31,7 +49,10 @@ class Web3PaymentRequest(BaseModel):
 
 
 @router.post("/create", summary="Create on-chain mandate", dependencies=[_Gate])
-async def create_onchain_mandate(body: Web3MandateRequest) -> dict:
+async def create_onchain_mandate(
+    body: Web3MandateRequest, _tenant_binding: CallerTenant = Depends(caller_binding),
+) -> dict:
+    body.tenant_id = _tenant_binding.bind(body.tenant_id)
     from warden.blockchain.ipfs_storage import IPFSStorage
     from warden.blockchain.mandate_contract import MandateContract
 
@@ -57,17 +78,16 @@ async def create_onchain_mandate(body: Web3MandateRequest) -> dict:
 
 
 @router.get("/{mandate_id}", summary="Read on-chain mandate status", dependencies=[_Gate])
-async def get_onchain_mandate(mandate_id: str) -> dict:
-    from warden.blockchain.mandate_contract import MandateContract
-    data = MandateContract().get(mandate_id)
-    if not data:
-        raise HTTPException(status_code=404, detail="Mandate not found on chain")
-    return data
+async def get_onchain_mandate(mandate_id: str, auth: AuthResult = AuthDep) -> dict:
+    return _owned_mandate(mandate_id, auth)
 
 
 @router.post("/{mandate_id}/execute", summary="Execute payment on-chain", dependencies=[_Gate])
-async def execute_onchain_payment(mandate_id: str, body: Web3PaymentRequest) -> dict:
+async def execute_onchain_payment(
+    mandate_id: str, body: Web3PaymentRequest, auth: AuthResult = AuthDep,
+) -> dict:
     from warden.blockchain.mandate_contract import MandateContract
+    _owned_mandate(mandate_id, auth)
     result = MandateContract().execute_payment(
         mandate_uuid=mandate_id,
         amount_cents=int(body.amount_usd * 100),
@@ -79,8 +99,9 @@ async def execute_onchain_payment(mandate_id: str, body: Web3PaymentRequest) -> 
 
 
 @router.delete("/{mandate_id}", summary="Revoke on-chain mandate", dependencies=[_Gate])
-async def revoke_onchain_mandate(mandate_id: str) -> dict:
+async def revoke_onchain_mandate(mandate_id: str, auth: AuthResult = AuthDep) -> dict:
     from warden.blockchain.mandate_contract import MandateContract
+    _owned_mandate(mandate_id, auth)
     result = MandateContract().revoke(mandate_id)
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result)

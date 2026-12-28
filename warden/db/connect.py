@@ -335,6 +335,20 @@ def open_persistent_db(
     return con
 
 
+def open_scratch_db(*, row_factory: bool = True) -> sqlite3.Connection:
+    """A private in-memory database for the duration of one request.
+
+    It has no file, so the WAL/busy-timeout pragmas and the schema registry that
+    :func:`open_db` applies do not apply; the caller builds what it needs and
+    closes it. Used to run caller-supplied read queries against a copy that
+    holds only the caller's own rows.
+    """
+    con = sqlite3.connect(":memory:", check_same_thread=False)
+    if row_factory:
+        con.row_factory = sqlite3.Row
+    return con
+
+
 def open_db_readonly(
     db_path: str,
     *,

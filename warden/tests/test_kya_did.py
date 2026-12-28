@@ -119,12 +119,16 @@ class TestProfileStore:
         assert did1 in dids
         assert did2 not in dids
 
-    def test_upsert_updates_pubkey(self, tmp_path):
+    def test_reregister_cannot_swap_the_key(self, tmp_path):
+        """K1 (audit 2026-12-22): a DID is bound to the key it was derived from."""
+        import pytest
+
         db = str(tmp_path / "kya.db")
         from warden.kya.profile import get_profile, register_did
         _, pub1, did = generate_keypair()
         _, pub2, _   = generate_keypair()
         register_did(did, pub1, db_path=db)
-        register_did(did, pub2, db_path=db)  # upsert
+        with pytest.raises(ValueError):
+            register_did(did, pub2, db_path=db)
         p = get_profile(did, db_path=db)
-        assert p is not None and p.pubkey_b64 == pub2
+        assert p is not None and p.pubkey_b64 == pub1

@@ -460,8 +460,12 @@ async def lifespan(app: FastAPI):
         for _p in _cfg_problems:
             log.warning("config: %s", _p)
         log.info("effective config: %s", _cfg.redacted_dump())
-        if _cfg_problems and os.getenv("CONFIG_FAILCLOSED", "false").lower() == "true":
+        _cfg_fatal = _cfg.fatal_problems()
+        _failclosed = os.getenv("CONFIG_FAILCLOSED", "false").lower() == "true"
+        if _cfg_fatal or (_cfg_problems and _failclosed):
             from warden.config import ConfigValidationError  # noqa: PLC0415
+            if _cfg_fatal:
+                raise ConfigValidationError("refusing to start: " + "; ".join(_cfg_fatal))
             raise ConfigValidationError("; ".join(_cfg_problems))
     except ImportError as _cfg_err:
         log.warning("config validation skipped: %r", _cfg_err)
@@ -981,7 +985,7 @@ async def lifespan(app: FastAPI):
             "SECURITY: WARDEN_ENV=%s — set WARDEN_ENV=production in .env before public deployment",
             settings.warden_env,
         )
-    if not os.getenv("WARDEN_API_KEY") and not os.getenv("WARDEN_API_KEYS_PATH"):
+    if not settings.warden_api_key and not settings.warden_api_keys_path:
         log.warning(
             "SECURITY: WARDEN_API_KEY is not set — POST /filter is open to unauthenticated requests"
         )

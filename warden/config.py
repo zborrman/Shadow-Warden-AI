@@ -52,6 +52,17 @@ from dataclasses import dataclass, field, fields
 __all__ = ["settings", "Settings", "ConfigValidationError", "data_dir", "data_path"]
 
 
+# Secret values printed in this public repository (docker-compose defaults,
+# docs). A deploy that runs with one of them signs tokens anybody can forge.
+PUBLIC_DEFAULT_SECRETS: frozenset[str] = frozenset({
+    "change-me-generate-a-strong-secret-key-32ch",
+    "change-me-generate-a-strong-random-key",
+    "change-me",
+    "changeme",
+    "minioadmin",
+})
+
+
 class ConfigValidationError(RuntimeError):
     """Raised by Settings.validate_or_raise() when configuration is invalid."""
 
@@ -299,8 +310,10 @@ class Settings:
         default_factory=lambda: _env("WARDEN_API_KEY", "")
     )
     # Path to JSON file mapping API keys → tenant config (multi-tenant mode).
+    # Stripped here, where it is read, so the startup fail-closed checks and
+    # auth_guard see the same value: a blank path is "not set" for both.
     warden_api_keys_path: str = field(
-        default_factory=lambda: _env("WARDEN_API_KEYS_PATH", "")
+        default_factory=lambda: _env("WARDEN_API_KEYS_PATH", "").strip()
     )
     # Default rate limit per tenant (requests per minute).
     tenant_rate_limit: int = field(
@@ -2050,6 +2063,36 @@ class Settings:
                     "Set WARDEN_DATA_DIR to a persisted, mode-0700 volume."
                 )
 
+        problems.extend(self.fatal_problems())
+
+        # Operator-only surfaces must not be open on a deployment with real keys.
+        if self.is_prod and self.allow_unauthenticated and (
+            self.warden_api_key or self.warden_api_keys_path
+        ):
+            problems.append(
+                "ALLOW_UNAUTHENTICATED=true in production with API keys configured: "
+                "tenant headers become trusted and admin checks open"
+            )
+        if self.is_prod and self.s3_enabled and self.s3_secret_key in PUBLIC_DEFAULT_SECRETS:
+            problems.append("S3_SECRET_KEY is a public default (minioadmin) in production")
+
+        return problems
+
+    def fatal_problems(self) -> list[str]:
+        """Problems the gateway refuses to start with, whatever CONFIG_FAILCLOSED says.
+
+        A portal JWT secret printed in this public repository lets anyone sign
+        an access token for any user, tenant and role (audit 2026-12-22, B7).
+        """
+        problems: list[str] = []
+        secret = self.portal_jwt_secret or ""
+        if secret in PUBLIC_DEFAULT_SECRETS:
+            problems.append(
+                "PORTAL_JWT_SECRET is a public default value; set a random secret "
+                "(e.g. openssl rand -base64 48)"
+            )
+        elif len(secret) < 32:
+            problems.append("PORTAL_JWT_SECRET is shorter than 32 characters")
         return problems
 
     def validate_or_raise(self) -> None:

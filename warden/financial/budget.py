@@ -210,19 +210,33 @@ def request_approval(
     return approval_id
 
 
+def get_approval(approval_id: str, db_path: str = _DB_PATH) -> dict | None:
+    with _conn(db_path) as con:
+        row = con.execute(
+            "SELECT * FROM budget_approvals WHERE approval_id = ?", (approval_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
 def resolve_approval(
     approval_id: str,
     reviewed_by: str,
     approve: bool,
     db_path: str = _DB_PATH,
+    tenant_id: str | None = None,
 ) -> bool:
+    """Resolve a pending request. With *tenant_id*, only that tenant's request
+    matches, so an approval id from another tenant resolves nothing."""
     status = "approved" if approve else "rejected"
     now    = datetime.now(UTC).isoformat()
+    sql = ("UPDATE budget_approvals SET status=?, reviewed_by=?, reviewed_at=? "
+           "WHERE approval_id=? AND status='pending'")
+    params: list = [status, reviewed_by, now, approval_id]
+    if tenant_id is not None:
+        sql += " AND tenant_id=?"
+        params.append(tenant_id)
     with _db_lock, _conn(db_path) as con:
-        cur = con.execute(
-            "UPDATE budget_approvals SET status=?, reviewed_by=?, reviewed_at=? WHERE approval_id=? AND status='pending'",
-            (status, reviewed_by, now, approval_id),
-        )
+        cur = con.execute(sql, params)
     return cur.rowcount > 0
 
 

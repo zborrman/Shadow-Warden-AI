@@ -26,14 +26,21 @@ import time
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 
 import warden.circuit_breaker as circuit_breaker
+from warden.admin_guard import operator_only
 from warden.analytics import logger as event_logger
 from warden.api.ws_events import subscriber_count as ws_subscriber_count
 from warden.app_factory import FAILED_REQUIRED_ROUTERS
-from warden.auth_guard import AuthResult, require_api_key, set_default_rate_limit
+from warden.auth_guard import (
+    AuthResult,
+    _is_operator,
+    require_api_key,
+    set_default_rate_limit,
+    tier_header_trusted,
+)
 from warden.cache import _get_client as get_redis_client
 from warden.cache import check_redis_health
 from warden.config import settings
@@ -100,9 +107,21 @@ async def health():
     return body
 
 
+def _operator_view(
+    auth: AuthResult = Depends(require_api_key),
+    x_admin_key: str | None = Header(default=None),
+) -> None:
+    """The filter log is not tenant-tagged, so its aggregate is the operator's."""
+    if tier_header_trusted() or _is_operator(auth, x_admin_key):
+        return
+    raise HTTPException(status_code=403, detail="Operator access required.")
+
+
+# Every tenant's traffic is in this log (audit 2026-12-22, B5): operator only,
+# and the window is capped so one call cannot parse the whole history.
 @router.get("/api/stats", summary="Aggregated filter stats for dashboard",
-            dependencies=[Depends(require_api_key)])
-async def api_stats(hours: float = 24.0):
+            dependencies=[Depends(require_api_key), Depends(_operator_view)])
+async def api_stats(hours: float = Query(default=24.0, gt=0, le=168)):
     # load_entries() reads and JSON-parses the whole NDJSON log file; keep that
     # blocking I/O off the event loop so concurrent requests aren't stalled.
     entries = await asyncio.to_thread(event_logger.load_entries, days=hours / 24)
@@ -335,8 +354,10 @@ async def api_config(auth: AuthResult = Depends(require_api_key)):
     }
 
 
+# Gateway-wide knobs: a tenant key alone must not retune detection or the
+# default rate limit for every other tenant, so the operator key is required too.
 @router.post("/api/config", summary="Update live-tunable settings",
-             dependencies=[Depends(require_api_key)])
+             dependencies=[Depends(require_api_key), Depends(operator_only)])
 async def update_config(update: _ConfigUpdate,
                         auth: AuthResult = Depends(require_api_key)):
     if update.semantic_threshold is not None:
