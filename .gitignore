@@ -69,6 +69,8 @@ gtm/leads.csv
 
 # Databases
 data/*.db
+# Multi-key store (WARDEN_API_KEYS_PATH): key hashes, server-only, never committed.
+data/api_keys.json
 data/*.db-shm
 data/*.db-wal
 

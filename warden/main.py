@@ -985,7 +985,7 @@ async def lifespan(app: FastAPI):
             "SECURITY: WARDEN_ENV=%s — set WARDEN_ENV=production in .env before public deployment",
             settings.warden_env,
         )
-    if not os.getenv("WARDEN_API_KEY") and not os.getenv("WARDEN_API_KEYS_PATH"):
+    if not settings.warden_api_key and not settings.warden_api_keys_path:
         log.warning(
             "SECURITY: WARDEN_API_KEY is not set — POST /filter is open to unauthenticated requests"
         )

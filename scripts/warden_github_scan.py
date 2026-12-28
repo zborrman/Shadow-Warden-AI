@@ -207,6 +207,24 @@ def build_step_summary(results: list[dict], agg: str) -> str:
     return "\n".join(lines)
 
 
+NOT_RUN = "NOT_RUN"
+NOT_RUN_REASON = (
+    "WARDEN_API_KEY is not set in the repository's Actions secrets, so nothing was sent "
+    "to the gateway and nothing was checked. This is not a clean result."
+)
+
+
+def build_not_run_summary(items: int) -> str:
+    """What a run with no key reports: that no scan happened, never a count of clean items."""
+    return "\n".join([
+        "## \u26aa Shadow Warden AI \u2014 not run",
+        "",
+        NOT_RUN_REASON,
+        "",
+        f"{items} item(s) were found to scan. Set `WARDEN_API_KEY` to scan them.",
+    ])
+
+
 def build_pr_comment(results: list[dict], agg: str, meta: dict) -> str:
     lines = [
         f"## {_icon(agg)} Shadow Warden AI — {agg}",
@@ -344,8 +362,9 @@ def run_ci(args: argparse.Namespace, api_url: str, api_key: str, tenant_id: str)
         results.append(r)
         print(f"  {filename} -> {r.get('verdict','?')}")
 
-    # Aggregate
-    agg = aggregate_verdict([r.get("verdict","ALLOW") for r in results])
+    # Aggregate. Without a key nothing was checked: say so, never "0 BLOCK".
+    not_run = not api_key
+    agg = NOT_RUN if not_run else aggregate_verdict([r.get("verdict","ALLOW") for r in results])
     print(f"\nAggregate verdict: {agg}")
 
     # Write result file
@@ -356,30 +375,47 @@ def run_ci(args: argparse.Namespace, api_url: str, api_key: str, tenant_id: str)
         "results":           results,
         "files_scanned":     len(scannable),
         "files_skipped":     skipped,
+        "scan_ran":          not not_run,
         "_meta":             meta,
     }
+    if not_run:
+        output["not_run_reason"] = NOT_RUN_REASON
     Path(args.out).write_text(json.dumps(output, indent=2), encoding="utf-8")
+
+    # Step output for the workflow, written before the exit code is decided so a
+    # run whose findings fail the job still reports that it ran.
+    gh_output = os.environ.get("GITHUB_OUTPUT")
+    if gh_output:
+        with open(gh_output, "a", encoding="utf-8") as f:
+            f.write(f"scan_ran={'false' if not_run else 'true'}\n")
 
     # GitHub step summary
     if args.summary_file:
-        summary = build_step_summary(results, agg)
+        summary = build_not_run_summary(len(results)) if not_run else build_step_summary(results, agg)
         try:
             with open(args.summary_file, "a", encoding="utf-8") as f:
                 f.write(summary + "\n")
         except Exception as e:
             print(f"Warning: could not write step summary: {e}", file=sys.stderr)
 
-    # PR comment body file (for github-script action to read)
-    if args.pr and args.pr != "":
+    # PR comment body file (for github-script action to read). A run that checked
+    # nothing posts no comment: a comment on every push saying "skipped" is noise.
+    if args.pr and args.pr != "" and not not_run:
         comment = build_pr_comment(results, agg, meta)
         Path("warden_pr_comment.md").write_text(comment, encoding="utf-8")
 
-    # SARIF for the GitHub Code Scanning tab (always emit, even if empty —
-    # upload-sarif needs a valid file to clear stale alerts on a clean run)
-    if args.sarif:
+    # SARIF for the GitHub Code Scanning tab. Emitted even when empty after a real
+    # scan (upload-sarif needs a valid file to clear alerts a clean run fixed), but
+    # never after a scan that did not run: an empty SARIF would close real alerts
+    # as if the code had been checked and found clean.
+    if args.sarif and not not_run:
         sarif = build_sarif(results, meta)
         Path(args.sarif).write_text(json.dumps(sarif, indent=2), encoding="utf-8")
         print(f"  wrote SARIF ({len(sarif['runs'][0]['results'])} findings) -> {args.sarif}")
+
+    if not_run:
+        print(f"\nWarden scan NOT RUN: {NOT_RUN_REASON}", file=sys.stderr)
+        return 0
 
     fail_on = (args.fail_on or os.getenv("WARDEN_FAIL_ON", "BLOCK")).upper()
     if risk_num(agg) >= risk_num(fail_on):

@@ -198,6 +198,15 @@ services:
       # QUOTA_HARD_BLOCK=true in the prod .env once per-tenant quotas are
       # meaningful (multi-key store) or the default cap is revisited.
       - QUOTA_HARD_BLOCK=${QUOTA_HARD_BLOCK:-false}
+      # Multi-key store (auth_guard): per-key tenants on top of WARDEN_API_KEY,
+      # which keeps working as the operator key. Off by default (empty): any
+      # non-empty path turns off the keyless development mode, so a local stack
+      # with no WARDEN_API_KEY keeps working. Production turns it on in its .env
+      # (WARDEN_API_KEYS_PATH=/warden/data/api_keys.json). The file holds SHA-256
+      # hashes only, never a key, and lives in the ./data volume; a missing file is
+      # a logged warning, not a failure. First user: the CI Warden scan's own
+      # low-privilege key (tenant github-ci), so the master key never goes to GitHub.
+      - WARDEN_API_KEYS_PATH=${WARDEN_API_KEYS_PATH:-}
       # Prod hardening (S1): persist secret/PII module SQLite DBs on the ./data
       # bind mount instead of ephemeral /tmp, and enable the fail-closed prod
       # posture. Defaults are backward-compatible (dev/false); set WARDEN_ENV=
