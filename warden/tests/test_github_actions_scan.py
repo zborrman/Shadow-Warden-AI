@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -213,6 +214,53 @@ class TestScanText:
         call_kwargs = mock_post.call_args
         sent_json = call_kwargs[1]["json"]
         assert sent_json["tenant_id"] == "acme"
+
+
+# ── The request body against the gateway's own schema ─────────────────────────
+
+class TestFilterPayloadMatchesTheGateway:
+    """Every body the scanner sends must pass FilterRequest, or /filter answers 422
+    and every item reads ERROR (context was once a bare string)."""
+
+    @staticmethod
+    def _contexts() -> set[str]:
+        source = (_SCRIPTS / "warden_github_scan.py").read_text(encoding="utf-8")
+        found = set(re.findall(r'scan_text\([^)]*?,\s*"([a-z_]+)"\)', source))
+        assert found, "no scan_text(...) context literal found in the script"
+        return found
+
+    def test_every_context_the_script_sends_validates(self):
+        from warden.schemas import FilterRequest
+
+        sent: list[dict] = []
+
+        def post(url, **kwargs):
+            sent.append(kwargs["json"])
+            resp = MagicMock()
+            resp.json.return_value = {"risk_level": "ALLOW", "flags": [], "secrets_found": []}
+            resp.raise_for_status = MagicMock()
+            return resp
+
+        contexts = self._contexts()
+        assert {"github_commit_message", "github_diff"} <= contexts
+        # The largest body the script builds: the staged diff, twice the per-file cap.
+        largest = "x" * (scan.MAX_BYTES_PER_FILE * 2)
+        with patch("httpx.post", side_effect=post):
+            for ctx in sorted(contexts):
+                result = scan.scan_text(largest, "label", "http://api", "k", "github-ci", ctx)
+                assert result["verdict"] != "ERROR", ctx
+        assert len(sent) == len(contexts)
+        for body in sent:
+            FilterRequest.model_validate(body)
+            assert isinstance(body["context"], dict)
+
+    def test_a_string_context_is_what_the_gateway_refused(self):
+        from pydantic import ValidationError
+
+        from warden.schemas import FilterRequest
+
+        with pytest.raises(ValidationError):
+            FilterRequest.model_validate({"content": "x", "tenant_id": "github-ci", "context": "github_ci"})
 
 
 # ── run_ci ────────────────────────────────────────────────────────────────────

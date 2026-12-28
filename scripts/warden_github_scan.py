@@ -126,6 +126,16 @@ def should_skip(filename: str) -> bool:
 
 # ── Warden API ────────────────────────────────────────────────────────────────
 
+def build_filter_payload(content: str, tenant_id: str, context: str) -> dict:
+    """The POST /filter body. ``context`` is an object on the gateway
+    (FilterRequest.context: dict); a bare string was refused with 422."""
+    return {
+        "content":   content,
+        "tenant_id": tenant_id,
+        "context":   {"source": context},
+    }
+
+
 def scan_text(
     content: str,
     label:   str,
@@ -146,11 +156,7 @@ def scan_text(
         resp = httpx.post(
             f"{api_url.rstrip('/')}/filter",
             headers={"X-API-Key": api_key, "Content-Type": "application/json"},
-            json={
-                "content":   content,
-                "tenant_id": tenant_id,
-                "context":   context,
-            },
+            json=build_filter_payload(content, tenant_id, context),
             timeout=30.0,
         )
         resp.raise_for_status()
