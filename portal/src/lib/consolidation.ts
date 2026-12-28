@@ -208,11 +208,14 @@ export function boxProblems(c: Container, b: Book): Problem[] {
   const err = (text: string, docs = ALL) => out.push({ level: 'error', text, docs })
   const note = (text: string, docs = ALL) => out.push({ level: 'note', text, docs })
   for (const [k, what] of [['tare', 'Empty container'], ['maxGross', 'Highest gross weight'], ['dunnage', 'Dunnage'], ['weighed', 'Weight of the packed container']] as const) {
+    if (k === 'weighed' && c.method !== 'scale') continue // not on the screen then, and in no document
     if (c[k].trim() && scaled(c[k], 3) === null) err(`${what}: “${c[k].trim()}” is not a number we can read. Use a point for decimals and no spaces or commas.`)
   }
   for (const [k, what] of [['shipDate', 'Departure'], ['cutoff', 'Last day to bring the goods in']] as const) if (c[k] && !real(c[k])) err(`${what}: “${c[k]}” is not a date.`)
   if (real(c.shipDate) && real(c.cutoff) && c.cutoff > c.shipDate) err('The last day to bring the goods in is after the departure.')
-  if (containerFits(c.container) === false) err('The last digit of the container number does not fit the others, so it is mistyped.')
+  const fits = containerFits(c.container), odd = 'The container number does not have the usual form: four letters, the last one U, J or Z, and seven digits.'
+  if (fits === false) err('The last digit of the container number does not fit the others, so it is mistyped.')
+  else if (fits === null && c.container.trim()) (kind ? err(odd) : note(`${odd} Compare it with the door.`)) // a swap body has another code
   if (list.length === 1) note('Only one shipment is here. If the rest of the container belongs to other companies, their forwarder packs it and makes these documents. Then you need only the documents of your shipment and the house bill.')
 
   for (const l of list) {
@@ -260,7 +263,10 @@ export function boxProblems(c: Container, b: Book): Problem[] {
   }
   const limit = scaled(c.maxGross, 3) ?? (kind && !c.maxGross.trim() ? BigInt(kind.maxGross) : null), tare = s.tare ?? (kind && !c.tare.trim() ? BigInt(kind.tare) : null)
   const heavy = s.gross !== null && tare !== null ? s.gross + tare + (s.dunnage ?? ZERO) : null, most = c.method === 'scale' && s.weighed !== null ? s.weighed : heavy
-  if (limit !== null && most !== null && most > limit) err(`The packed container weighs ${kilos(most)} kg. ${c.maxGross.trim() ? 'Its highest gross weight is' : 'Containers of this kind usually allow'} ${kilos(limit)} kg.`)
+  const allowed = limit === null ? '' : `${c.maxGross.trim() ? 'Its highest gross weight is' : 'Containers of this kind usually allow'} ${kilos(limit)} kg.`
+  if (limit !== null && most !== null && most > limit) err(`The packed container weighs ${kilos(most)} kg. ${allowed}`)
+  // The scale gives the verified mass, but a light reading must not hide cargo that is too heavy by its own papers.
+  else if (limit !== null && heavy !== null && heavy > limit) err(`The scale shows less, but the cargo, dunnage and empty container add up to ${kilos(heavy)} kg. ${allowed}`)
   if (c.method === 'scale' && s.weighed !== null && s.added !== null) {
     const gapKg = s.weighed > s.added ? s.weighed - s.added : s.added - s.weighed
     if (gapKg * BigInt(20) > s.weighed) note(`The scale shows ${kilos(s.weighed)} kg, the documents add up to ${kilos(s.added)} kg. Find out why before the documents go out.`)

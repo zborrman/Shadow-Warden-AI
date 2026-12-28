@@ -1068,3 +1068,20 @@ test('a shipment moved to another container keeps its house bill and dangerous g
   b = C.putIn(b, 'c1', 's1')
   assert.deepEqual(b.containers.map(c => c.items), [[{ shipment: 's0', house: 'HB-1', danger: false }], [{ shipment: 's1', house: 'HB-2', danger: true }]])
 })
+
+test('a scale reading counts only when the container is weighed, and does not hide a cargo that is too heavy', () => {
+  assert.match(boxErrors(shared({ method: 'scale', weighed: 'abc' })).join(), /Weight of the packed container/)
+  assert.deepEqual(boxErrors(shared({ method: 'sum', weighed: 'abc' })), [])
+  const light = shared({ method: 'scale', weighed: '2900', maxGross: '3000' })            // the papers add up to 3,115 kg
+  assert.deepEqual(boxErrors(light), ['The scale shows less, but the cargo, dunnage and empty container add up to 3,115 kg. Its highest gross weight is 3,000 kg.'])
+  assert.ok(text(boxDoc(light, 'vgm')).includes('2,900 kg'))                              // the scale still gives the verified mass
+  assert.equal(boxErrors(shared({ method: 'scale', weighed: '3100', maxGross: '3000' })).length, 1)
+})
+
+test('a container number that is not complete stops the documents, an empty one is only missing', () => {
+  const same = (n, over = {}) => shared({ container: n, ...over }, [boxDeal({ container: n }), boxDeal({ container: n, invoiceNo: 'INV-13' })])
+  assert.match(boxErrors(same('MSCU123456')).join(), /usual form/)
+  assert.deepEqual(boxErrors(same('')), [])
+  const swap = same('EXAD 123456-1', { size: 'other' })                                   // a swap body: another code, so only a note
+  assert.deepEqual(boxErrors(swap), []); assert.match(boxNotes(swap), /usual form/)
+})
