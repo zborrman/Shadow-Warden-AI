@@ -268,7 +268,7 @@ sympy==1.14.0
 tenacity==9.2.1
 textual==8.2.8
 threadpoolctl==3.8.0
-tokenizers==0.23.3
+tokenizers==1.0.1
 toml==0.10.2
 tomlkit==0.15.3
 toolz==1.2.0
