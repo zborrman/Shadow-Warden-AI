@@ -61,7 +61,7 @@ _API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
 _VALID_KEY: str = settings.warden_api_key
 
 # ── Multi-key file ───────────────────────────────────────────────────────────
-_KEYS_PATH: str = settings.warden_api_keys_path.strip()  # same normalisation as onboarding
+_KEYS_PATH: str = settings.warden_api_keys_path  # stripped in config, like onboarding
 
 # Default per-key rate limit; individual keys can override via their JSON entry.
 # Stored in a list so set_default_rate_limit() can mutate it without a global stmt.

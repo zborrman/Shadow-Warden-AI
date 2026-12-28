@@ -310,8 +310,10 @@ class Settings:
         default_factory=lambda: _env("WARDEN_API_KEY", "")
     )
     # Path to JSON file mapping API keys → tenant config (multi-tenant mode).
+    # Stripped here, where it is read, so the startup fail-closed checks and
+    # auth_guard see the same value: a blank path is "not set" for both.
     warden_api_keys_path: str = field(
-        default_factory=lambda: _env("WARDEN_API_KEYS_PATH", "")
+        default_factory=lambda: _env("WARDEN_API_KEYS_PATH", "").strip()
     )
     # Default rate limit per tenant (requests per minute).
     tenant_rate_limit: int = field(

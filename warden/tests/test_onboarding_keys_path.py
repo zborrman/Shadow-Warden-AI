@@ -63,3 +63,16 @@ def test_the_atomic_write_target_is_valid_with_an_empty_env(reload_with):
     with pytest.raises(ValueError):
         Path("").with_suffix(".tmp")
     assert reload_with("").with_suffix(".tmp").name == "api_keys.tmp"
+
+
+def test_a_blank_path_is_not_a_configured_key_store(monkeypatch):
+    # A whitespace-only path must not pass the fail-closed startup check while the
+    # guard reads it as empty (keyless mode). It is stripped where it is read.
+    from warden.config import Settings
+
+    monkeypatch.setenv("WARDEN_API_KEYS_PATH", "   ")
+    monkeypatch.setenv("WARDEN_API_KEY", "")
+    monkeypatch.setenv("ALLOW_UNAUTHENTICATED", "false")
+    settings = Settings()
+    assert settings.warden_api_keys_path == ""
+    assert any("no WARDEN_API_KEY" in problem for problem in settings.validate())
