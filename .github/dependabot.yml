@@ -131,6 +131,8 @@ updates:
         versions: [">=3"]
       - dependency-name: "networkx"        # 3.7 requires Python >=3.12 (#608)
         versions: [">=3.7"]
+      - dependency-name: "rpds-py"         # 2026.12 requires Python >=3.12 (#994)
+        versions: [">=2026.12"]
       # Capped by a pinned parent - lift together with that parent:
       - dependency-name: "parsimonious"    # eth-abi 5.2 (web3 7 line): <0.11
         versions: [">=0.11"]
@@ -138,6 +140,8 @@ updates:
         versions: [">=1.4"]
       - dependency-name: "pyarrow"         # streamlit 1.65: <26 (#609)
         versions: [">=26"]
+      - dependency-name: "tokenizers"      # transformers 5.27: <0.24 (#996)
+        versions: [">=0.24"]
 
   - package-ecosystem: "docker"
     directory: "/warden"
