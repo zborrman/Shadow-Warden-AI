@@ -150,7 +150,7 @@ export function scaled(s: string, places: number): bigint | null {
   if (!m || (m[2] ?? '').length > places) return null
   return BigInt(m[1] + (m[2] ?? '').padEnd(places, '0'))
 }
-function show(v: bigint, places: number, keep: number): string {
+export function show(v: bigint, places: number, keep: number): string {
   const s = v.toString().padStart(places + 1, '0')
   const whole = (places ? s.slice(0, -places) : s).replace(/\B(?=(\d{3})+$)/g, ',')
   let frac = places ? s.slice(-places) : ''
@@ -277,7 +277,7 @@ const PACKED = ['packing', 'bl', 'swb', 'awb', 'cmr', 'railnote', 'exportdec', '
 const PRICED = ['contract', 'spec', 'po', 'proforma', 'invoice', 'exportdec', 'importdec', 'cover', 'lc']
 const PAPER = DOCS.filter(x => x.gives !== 'none').map(x => x.id)
 export type Problem = { level: 'error' | 'note'; text: string; docs: string[] }
-const real = (s: string) => {
+export const real = (s: string) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
   return !!m && new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toISOString().slice(0, 10) === s
 }
@@ -373,7 +373,13 @@ export type Doc = {
   missing: string[]
 }
 
-const say = (s: string) => s.trim().replace(/[ \t]+/g, ' ')
+export const say = (s: string) => s.trim().replace(/[ \t]+/g, ' ')
+/** A company as a document prints it. `need` marks what is still empty. */
+export const partyLines = (p: Party, who: string, need: (v: string, label: string) => string): string[] => [
+  need(p.name, `${who}: name`), ...need(p.address, `${who}: address`).split('\n').map(say).filter(Boolean), need(p.country, `${who}: country`),
+  ...(say(p.taxId) ? [`Tax or registration no. ${say(p.taxId)}`] : []),
+  ...[p.contact, p.email, p.phone].map(say).filter(Boolean),
+]
 
 export function paymentText(d: Deal, need: (v: string, label: string) => string): string {
   const days = () => need(d.payDays, 'days to pay')
@@ -396,11 +402,7 @@ export function build(d: Deal, id: string): Doc | null {
   const missing: string[] = []
   const gap = (label: string) => { if (!missing.includes(label)) missing.push(label); return `[${label}]` }
   const need = (v: string, label: string) => say(v) || gap(label)
-  const party = (p: Party, who: string) => [
-    need(p.name, `${who}: name`), ...need(p.address, `${who}: address`).split('\n').map(say).filter(Boolean), need(p.country, `${who}: country`),
-    ...(say(p.taxId) ? [`Tax or registration no. ${say(p.taxId)}`] : []),
-    ...[p.contact, p.email, p.phone].map(say).filter(Boolean),
-  ]
+  const party = (p: Party, who: string) => partyLines(p, who, need)
   const consignee = d.consigneeIsBuyer ? d.buyer : d.consignee
   const consigneeName = d.consigneeIsBuyer ? 'Buyer' : 'Consignee'
   const seller = () => ({ label: 'Seller', lines: party(d.seller, 'Seller') })
@@ -716,13 +718,13 @@ export type Project = { id: string; name: string }
 /** `project` is empty for a shipment that is in no project. */
 export type Shipment = { id: string; project: string; deal: Deal }
 /** Everything on the screen. There is always at least one shipment, and `current` is one of them. */
-export type Book = { projects: Project[]; shipments: Shipment[]; current: string }
+export type Book = { projects: Project[]; shipments: Shipment[]; containers: Container[]; current: string }
 
-export const BOOK = { projects: 50, shipments: 100, name: 80 }
+export const BOOK = { projects: 50, shipments: 100, containers: 50, name: 80 }
 const blankShipment = (project = ''): Shipment => ({ id: newId(), project, deal: blankDeal() })
 export function blankBook(): Book {
   const s = blankShipment()
-  return { projects: [], shipments: [s], current: s.id }
+  return { projects: [], shipments: [s], containers: [], current: s.id }
 }
 export const shipmentOf = (b: Book) => b.shipments.find(s => s.id === b.current) ?? b.shipments[0]
 /** A short name for a shipment: its number, or else its first goods, and the other company. */
@@ -755,8 +757,85 @@ export const editShipment = (b: Book, id: string, f: (d: Deal) => Deal): Book =>
 export function removeShipment(b: Book, id: string): Book {
   const shipments = b.shipments.filter(s => s.id !== id)
   if (!shipments.length) shipments.push(blankShipment())
-  return { ...b, shipments, current: shipments.some(s => s.id === b.current) ? b.current : shipments[0].id }
+  return { ...b, shipments, containers: without(b.containers, id), current: shipments.some(s => s.id === b.current) ? b.current : shipments[0].id }
 }
+
+// ── Shared containers ────────────────────────────────────────────────────────
+// Only what is stored. The checks and the documents are in consolidation.ts.
+
+export const BOX_SIZES = [['20', '20-foot standard'], ['40', '40-foot standard'], ['40HC', '40-foot high cube'], ['other', 'Another kind']] as const
+export type BoxSize = (typeof BOX_SIZES)[number][0]
+export const FREIGHT = [['', 'Not decided yet'], ['Prepaid', 'Prepaid, at the place of departure'], ['Collect', 'Collect, at destination']] as const
+const BOX_TEXTS = ['label', 'container', 'seal', 'booking', 'masterNo', 'carrier', 'vessel', 'loading', 'discharge', 'shipDate', 'cutoff', 'stuffing', 'tare', 'maxGross', 'dunnage', 'weighed', 'remarks', 'cost', 'costOther'] as const
+/** How shared costs are split. Sea freight for part of a container is usually charged by the first one. */
+export const SPLITS = [['wm', 'Volume or weight, whichever is more (1 m³ counts as 1,000 kg)'], ['volume', 'Volume only'], ['weight', 'Gross weight only']] as const
+/** A shipment in a container: its house bill number, and whether it holds dangerous goods. */
+export type Item = { shipment: string; house: string; danger: boolean }
+export type Container = Record<(typeof BOX_TEXTS)[number], string> & {
+  id: string; size: BoxSize; freight: string
+  /** The seller's own sums (`cost`, `costOther`): shown on the screen only, in no document. */
+  currency: string; split: (typeof SPLITS)[number][0]
+  /** How the verified gross mass is found: the packed container is weighed, or its parts are added up. */
+  method: 'sum' | 'scale'
+  /** The shipper and the receiver on the carrier's own (master) bill. */
+  shipper: Party; agent: Party
+  /** In loading order. A shipment is in one container at most. */
+  items: Item[]
+  agreed: Record<string, string>
+}
+export const blankContainer = (): Container => ({
+  ...(Object.fromEntries(BOX_TEXTS.map(k => [k, ''])) as Record<(typeof BOX_TEXTS)[number], string>),
+  id: newId(), size: '40HC', freight: '', currency: 'USD', split: 'wm', method: 'sum', shipper: blankParty(), agent: blankParty(), items: [], agreed: {},
+})
+/** The same list when the shipment is in none of them, so that nothing counts as an edit. */
+const without = (list: Container[], shipment: string): Container[] =>
+  (list.some(c => c.items.some(i => i.shipment === shipment)) ? list.map(c => ({ ...c, items: c.items.filter(i => i.shipment !== shipment) })) : list)
+export const addContainer = (b: Book, c = blankContainer()): Book => (b.containers.length >= BOOK.containers ? b : { ...b, containers: [...b.containers, c] })
+export const editContainer = (b: Book, id: string, f: (c: Container) => Container): Book => ({ ...b, containers: b.containers.map(c => (c.id === id ? f(c) : c)) })
+/** The container goes, its shipments stay. */
+export const removeContainer = (b: Book, id: string): Book => ({ ...b, containers: b.containers.filter(c => c.id !== id) })
+/** Puts a shipment last in a container and takes it out of any other, with its house bill and dangerous goods mark. */
+export function putIn(b: Book, id: string, shipment: string): Book {
+  if (!b.shipments.some(s => s.id === shipment) || !b.containers.some(c => c.id === id)) return b
+  const item = b.containers.flatMap(c => c.items).find(i => i.shipment === shipment) ?? { shipment, house: '', danger: false }
+  return editContainer({ ...b, containers: without(b.containers, shipment) }, id, c => ({ ...c, items: [...c.items, item] }))
+}
+export const takeOut = (b: Book, shipment: string): Book => ({ ...b, containers: without(b.containers, shipment) })
+/** Moves a shipment one place earlier (-1) or later (1) in the loading order. */
+export function moveItem(c: Container, at: number, by: -1 | 1): Container {
+  const items = [...c.items], to = at + by
+  if (!items[at] || !items[to]) return c
+  ;[items[at], items[to]] = [items[to], items[at]]
+  return { ...c, items }
+}
+/** Reads saved containers. `ids` leads from the saved shipment ids to the present ones; a shipment that is
+ *  gone, or already in an earlier container, is left out. Null when a part is something else. */
+function readContainers(raw: unknown, ids: Map<string, string>): Container[] | null {
+  if (raw === undefined) return [] // saved before there were containers
+  if (!Array.isArray(raw)) return null
+  const out: Container[] = [], used = new Set<string>()
+  const str = (v: unknown) => (typeof v === 'string' ? v : '')
+  const party = (v: unknown) => Object.fromEntries(Object.keys(blankParty()).map(k => [k, isRecord(v) ? str(v[k]) : ''])) as Party
+  for (const c of raw) {
+    if (!isRecord(c) || !Array.isArray(c.items)) return null
+    const items = c.items.flatMap((i): Item[] => {
+      const shipment = isRecord(i) ? ids.get(str(i.shipment)) : undefined
+      if (!isRecord(i) || !shipment || used.has(shipment)) return []
+      used.add(shipment)
+      return [{ shipment, house: str(i.house), danger: i.danger === true }]
+    })
+    out.push({
+      ...blankContainer(), ...(Object.fromEntries(BOX_TEXTS.map(k => [k, str(c[k])])) as Record<(typeof BOX_TEXTS)[number], string>),
+      id: typeof c.id === 'string' && /^[a-z0-9]{1,40}$/.test(c.id) && !out.some(x => x.id === c.id) ? c.id : newId(),
+      size: BOX_SIZES.find(x => x[0] === c.size)?.[0] ?? 'other', freight: FREIGHT.find(x => x[0] === c.freight)?.[0] ?? '', method: c.method === 'scale' ? 'scale' : 'sum',
+      currency: typeof c.currency === 'string' && Object.hasOwn(CURRENCIES, c.currency) ? c.currency : 'USD', split: SPLITS.find(x => x[0] === c.split)?.[0] ?? 'wm',
+      shipper: party(c.shipper), agent: party(c.agent), items,
+      agreed: isRecord(c.agreed) ? Object.fromEntries(Object.entries(c.agreed).flatMap(([k, v]) => (/^[a-z]{1,20}$/.test(k) && typeof v === 'string' ? [[k, v.slice(0, 40)]] : [])).slice(0, 20)) : {},
+    })
+  }
+  return out
+}
+
 /** The documents that belong to a shipment, with the state of each. */
 export function documentsOf(d: Deal): { entry: Entry; state: State }[] {
   const list = problems(d)
@@ -798,6 +877,10 @@ export function overLimit(raw: unknown): string {
   if (raw.projects.some(p => isRecord(p) && typeof p.name === 'string' && p.name.trim().replace(/\s+/g, ' ').length > BOOK.name)) return `a project name longer than ${BOOK.name} characters`
   if (over('lines')) return `a shipment with more than ${LIMITS.lines} items`
   if (over('packs')) return `a shipment with more than ${LIMITS.packs} packing rows`
+  if (Array.isArray(raw.containers)) {
+    if (raw.containers.length > BOOK.containers) return `more than ${BOOK.containers} containers`
+    if (raw.containers.some(c => long(c, 3))) return `a text longer than ${LIMITS.text} characters`
+  }
   // deal → rows → row → field
   return raw.shipments.some(s => isRecord(s) && long(s.deal, 3)) ? `a text longer than ${LIMITS.text} characters` : ''
 }
@@ -808,7 +891,7 @@ export function overLimit(raw: unknown): string {
 export function readBook(raw: unknown): Book | null {
   if (!isRecord(raw) || !Array.isArray(raw.projects) || !Array.isArray(raw.shipments)) return null
   if (!raw.shipments.length || overLimit(raw)) return null
-  const ids = new Map<string, string>(), projects: Project[] = []
+  const ids = new Map<string, string>(), kept = new Map<string, string>(), projects: Project[] = []
   for (const p of raw.projects) {
     if (!isRecord(p) || typeof p.id !== 'string' || typeof p.name !== 'string' || !tidy(p.name)) return null
     const same = projects.find(x => x.name.toLowerCase() === tidy(p.name as string).toLowerCase())
@@ -823,9 +906,11 @@ export function readBook(raw: unknown): Book | null {
     if (!isRecord(s) || !deal) return null
     const id = typeof s.id === 'string' && /^[a-z0-9]{1,40}$/.test(s.id) && !shipments.some(x => x.id === s.id) ? s.id : newId()
     if (s.id === raw.current) current = id
+    if (typeof s.id === 'string' && !kept.has(s.id)) kept.set(s.id, id)
     shipments.push({ id, project: typeof s.project === 'string' ? ids.get(s.project) ?? '' : '', deal })
   }
-  return { projects, shipments, current: current || shipments[0].id }
+  const containers = readContainers(raw.containers, kept)
+  return containers && { projects, shipments, containers, current: current || shipments[0].id }
 }
 const untouched = (d: Deal) => {
   const plain = (x: Deal) => JSON.stringify({ ...x, lines: x.lines.map(l => ({ ...l, id: '' })), packs: x.packs.map(p => ({ ...p, id: '', line: '' })) })
@@ -833,15 +918,17 @@ const untouched = (d: Deal) => {
 }
 /** Adds an opened file to what is on the screen. Projects with the same name become one. Null when it does not fit. */
 export function joinBooks(b: Book, more: Book): Book | null {
-  const kept = b.shipments.filter(s => s.project || !untouched(s.deal))
+  const kept = b.shipments.filter(s => s.project || b.containers.some(c => c.items.some(i => i.shipment === s.id)) || !untouched(s.deal))
   const projects = [...b.projects], ids = new Map<string, string>()
   for (const p of more.projects) {
     const same = projects.find(x => x.name.toLowerCase() === p.name.toLowerCase())
     if (!same) projects.push(p)
     ids.set(p.id, (same ?? p).id)
   }
-  if (projects.length > BOOK.projects || kept.length + more.shipments.length > BOOK.shipments) return null
+  if (projects.length > BOOK.projects || kept.length + more.shipments.length > BOOK.shipments || b.containers.length + more.containers.length > BOOK.containers) return null
   // The same file may be opened twice, so what is added gets new ids.
   const added = more.shipments.map(s => ({ ...s, id: newId(), project: ids.get(s.project) ?? '' }))
-  return { projects, shipments: [...kept, ...added], current: added[Math.max(0, more.shipments.findIndex(s => s.id === more.current))].id }
+  const now = new Map(more.shipments.map((s, i) => [s.id, added[i].id]))
+  const containers = [...b.containers, ...more.containers.map(c => ({ ...c, id: newId(), items: c.items.map(i => ({ ...i, shipment: now.get(i.shipment)! })) }))]
+  return { projects, shipments: [...kept, ...added], containers, current: added[Math.max(0, more.shipments.findIndex(s => s.id === more.current))].id }
 }

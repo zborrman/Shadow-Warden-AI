@@ -612,7 +612,7 @@ test('a shipment keeps its id when the book is loaded again, and an opened file 
   assert.equal(again.current, b.current)
   const twice = C.readBook({ ...b, shipments: [b.shipments[0], b.shipments[0], { ...b.shipments[1], id: '../x' }] })
   assert.equal(new Set(twice.shipments.map(s => s.id)).size, 3)
-  const full = { projects: [], shipments: [{ id: 'aa', project: '', deal: deal() }], current: 'aa' }, both = C.joinBooks(full, full)
+  const full = { projects: [], containers: [], shipments: [{ id: 'aa', project: '', deal: deal() }], current: 'aa' }, both = C.joinBooks(full, full)
   assert.equal(new Set(both.shipments.map(s => s.id)).size, 2)
   assert.equal(both.current, both.shipments[1].id)
 })
@@ -841,4 +841,247 @@ test('numbers are found in small letters and side by side, and only like is comp
   assert.equal(R.weight(see('GB29 NWBK 6016 1331 9268 19')), 'strong')
   assert.deepEqual(see('IBAN ' + own, { bankAccount: '0532013000' }).filter(s => s.fact), [])
   assert.equal(R.weight(see('Account: 987654321', { bankAccount: '532013000' })), 'strong')
+})
+
+// Shared containers.
+const K = await load(compile('../src/lib/consolidation.ts').replace(/(['"])\.\/cargoDocs\1/, JSON.stringify(cargoUrl)).replace(/(['"])\.\/dealRisk\1/, JSON.stringify(riskUrl)))
+const BOX_NO = 'MSCU1234566'
+const person = name => ({ ...C.blankParty(), name, address: 'Kai 1\n20457 Hamburg', country: 'Germany' })
+const boxDeal = (over = {}, marks = 'EX 1') => { const d = deal({ container: BOX_NO, seal: 'S-1', vessel: 'Example V.1', ...over }); d.packs[0].marks = marks; return d }
+/** Two shipments in one complete container. */
+function shared(over = {}, deals = [boxDeal(), boxDeal({ invoiceNo: 'INV-13', buyer: person('Second Buyer SA') }, 'SB 1')]) {
+  let b = { projects: [], containers: [], shipments: deals.map((d, i) => ({ id: `s${i}`, project: '', deal: d })), current: 's0' }
+  b = C.addContainer(b, { ...C.blankContainer(), id: 'c0', size: '20', container: BOX_NO, seal: 'S-1', vessel: 'Example V.1', booking: 'BK-1', masterNo: 'MB-1', loading: 'Ningbo', discharge: 'Hamburg', shipDate: '2026-12-10', cutoff: '2026-12-08',
+    stuffing: 'CFS Example\nNingbo', tare: '2350', dunnage: '40', freight: 'Prepaid', shipper: person('Consol Ltd'), agent: person('Agent GmbH'), ...over })
+  deals.forEach((_, i) => { b = C.putIn(b, 'c0', `s${i}`) })
+  return C.editContainer(b, 'c0', c => ({ ...c, items: c.items.map((x, i) => ({ ...x, house: `HB-${i + 1}` })) }))
+}
+const boxErrors = b => K.boxProblems(b.containers[0], b).filter(p => p.level === 'error').map(p => p.text)
+const boxNotes = b => K.boxProblems(b.containers[0], b).filter(p => p.level === 'note').map(p => p.text).join('\n')
+const boxDoc = (b, id) => K.buildBox(b.containers[0], b, id)
+
+test('a complete shared container has no contradictions, and its documents are complete and tell one story', () => {
+  const b = shared()
+  assert.deepEqual(boxErrors(b), [])
+  const s = K.sums(b.containers[0], K.loads(b.containers[0], b))
+  assert.deepEqual([s.packages, C.kilos(s.gross), C.cubic(s.volume), C.kilos(s.vgm)], [100n, '725', '3.060', '3,115'])   // 2 x 362.5 + 40 + 2350
+  for (const e of K.BOX_DOCS) {
+    const doc = boxDoc(b, e.id), t = text(doc)
+    assert.deepEqual(doc.missing, [], e.id)
+    assert.ok(t.includes('INV-12') && t.includes('INV-13'), e.id)
+    if (e.id !== 'vgm') assert.ok(t.includes('725 kg'), e.id)
+  }
+  assert.ok(text(boxDoc(b, 'vgm')).includes('3,115 kg'))
+  const list = text(boxDoc(b, 'manifest'))
+  for (const x of ['HB-1', 'HB-2', 'Second Buyer SA', 'Example Trading GmbH', 'HS 7323.93', 'CFS Example, Ningbo', 'Consol Ltd']) assert.ok(list.includes(x), x)
+})
+
+test('the load plan does not wait for the seal, and equal invoice numbers are told apart', () => {
+  const b = shared({ seal: '' }, [boxDeal({ seal: '' }), boxDeal({ seal: '', buyer: person('Second Buyer SA') }, 'SB 1')])
+  assert.deepEqual([boxDoc(b, 'plan').missing, boxDoc(b, 'master').missing], [[], ['seal number']])
+  assert.deepEqual(K.loads(b.containers[0], b).map(l => l.ref), ['INV-12', 'INV-12 (2)'])
+})
+
+test('no document of a container shows a price, a bank account or the seller’s own name for it', () => {
+  const b = shared({ label: 'Cheap one' })
+  for (const e of K.BOX_DOCS) for (const secret of ['3.4555', '4,446.60', 'USD', 'XX00', 'Cheap one']) assert.ok(!text(boxDoc(b, e.id)).includes(secret), `${e.id} shows ${secret}`)
+  // Only the list for the forwarder names the customers.
+  for (const e of K.BOX_DOCS) assert.equal(text(boxDoc(b, e.id)).includes('Second Buyer SA'), e.id === 'manifest', e.id)
+})
+
+test('what does not fit in a shared container is named', () => {
+  const two = (o1, o2, m2 = 'SB 1') => [boxDeal(o1), boxDeal({ invoiceNo: 'INV-13', buyer: person('Second Buyer SA'), ...o2 }, m2)]
+  const packs = v => { const d = boxDeal(); Object.assign(d.packs[0], v); return d }
+  const cases = [
+    [shared({ container: 'MSCU1234567' }, two({ container: '' }, { container: '' })), /last digit/],
+    [shared({}, two({}, { container: 'TGHU0000000' })), /INV-13: its documents have the container number/],
+    [shared({}, two({}, { seal: 'S-2' })), /seal number “S-2”/],
+    [shared({}, two({}, { mode: 'air' })), /goes by air/],
+    [shared({}, two({}, {}, 'EX 1')), /different companies.*same marks/],
+    [shared({}, [packs({ count: '1200', each: '1', net: '1', gross: '2' })]), /packages take 36\.720 m³.*about 33\.200 m³/],
+    [shared({}, [packs({ gross: '700' })]), /weighs 37,390 kg/],
+    [shared({ maxGross: '3000' }), /highest gross weight is 3,000 kg/],
+    [shared({}, [packs({ l: '235', w: '235', h: '300' })]), /through the door/],
+    [shared({}, [packs({ l: '600', w: '30', h: '20' })]), /through the door|longer than it/],
+    [shared({ tare: '2,350' }), /not a number we can read/],
+    [shared({ cutoff: '2026-12-11' }), /after the departure/],
+    [shared({ masterNo: 'HB-1' }), /number of the master bill/],
+    [C.editContainer(shared(), 'c0', c => ({ ...c, items: c.items.map(i => ({ ...i, house: 'HB 1' })) })), /same house bill number/],
+    [shared({}, two({}, { lines: boxDeal().lines.map(l => ({ ...l, qty: 'x' })) })), /INV-13: Item 1, quantity/],
+  ]
+  for (const [b, re] of cases) assert.match(boxErrors(b).join('\n'), re)
+  // The same marks for one and the same receiver are fine, and so is another kind of container.
+  assert.deepEqual(boxErrors(shared({}, [boxDeal(), boxDeal({ invoiceNo: 'INV-13' })])), [])
+  assert.deepEqual(boxErrors(shared({ size: 'other' }, [packs({ l: '600' })])), [])
+})
+
+test('a shared container asks about dangerous goods, letters of credit, marks and countries', () => {
+  const d = boxDeal({ payment: 'lc', importCountry: 'France' }, '')
+  d.lines[0].name = 'Power bank with lithium battery'
+  const b = shared({}, [boxDeal(), { ...d, invoiceNo: 'INV-13' }]), t = boxNotes(b)
+  for (const re of [/may be dangerous goods/, /accepts a house bill/, /no marks/, /different countries/]) assert.match(t, re)
+  const told = C.editContainer(b, 'c0', c => ({ ...c, items: c.items.map((i, n) => ({ ...i, danger: n === 1 })) }))
+  assert.match(boxNotes(told), /packing certificate/)
+  assert.doesNotMatch(boxNotes(told), /may be dangerous/)
+  assert.ok(text(boxDoc(told, 'plan')).includes('DANGEROUS GOODS'))
+  assert.match(boxNotes(shared({}, [boxDeal()])), /Only one shipment/)
+  assert.match(boxNotes(shared({ method: 'scale', weighed: '4000' })), /scale shows 4,000 kg/)
+  assert.doesNotMatch(boxNotes(shared({ method: 'scale', weighed: '3120' })), /scale shows/)
+})
+
+test('an empty container names its gaps and never fails', () => {
+  const b = C.addContainer(C.blankBook()), c = b.containers[0]
+  assert.deepEqual(K.boxProblems(c, b), [])
+  for (const e of K.BOX_DOCS) { const s = K.boxState(c, b, e.id); assert.ok(s.doc.missing.includes('shipments in the container') && !s.final, e.id) }
+  const blank = C.putIn(b, c.id, b.shipments[0].id)
+  for (const e of K.BOX_DOCS) assert.ok(!K.boxState(blank.containers[0], blank, e.id).final)
+})
+
+test('a final container document needs a ticked draft, and a change in a shipment withdraws the tick', () => {
+  let b = shared()
+  assert.equal(K.boxState(b.containers[0], b, 'plan').final, false)
+  b = C.editContainer(b, 'c0', c => ({ ...c, agreed: { plan: K.boxState(c, b, 'plan').mark } }))
+  assert.equal(K.boxState(b.containers[0], b, 'plan').final, true)
+  b = C.editShipment(b, 's1', d => ({ ...d, packs: d.packs.map((p, i) => (i ? p : { ...p, gross: '7.5' })) }))
+  assert.deepEqual([K.boxState(b.containers[0], b, 'plan').agreed, K.boxState(b.containers[0], b, 'plan').final], ['changed', false])
+})
+
+test('a shipment is in one container at most, and nothing is lost when a container goes', () => {
+  let b = C.addContainer(shared(), { ...C.blankContainer(), id: 'c1' })
+  b = C.putIn(b, 'c1', 's1')
+  assert.deepEqual(b.containers.map(c => c.items.map(i => i.shipment)), [['s0'], ['s1']])
+  assert.equal(C.putIn(b, 'c1', 'gone'), b)
+  assert.match(K.others(b.containers[0], b)[0].name, /now in/)
+  assert.deepEqual(C.removeShipment(b, 's1').containers[1].items, [])
+  assert.equal(C.removeContainer(b, 'c0').shipments.length, 2)
+  assert.equal(C.takeOut(C.takeOut(b, 's1'), 's1').containers[1].items.length, 0)
+  const c = shared().containers[0]
+  assert.deepEqual(C.moveItem(c, 1, -1).items.map(i => i.shipment), ['s1', 's0'])
+  assert.equal(C.moveItem(c, 0, -1), c)
+  while (b.containers.length < C.BOOK.containers) b = C.addContainer(b)
+  assert.equal(C.addContainer(b), b)
+})
+
+test('the container’s details reach its shipments, and a voyage already filled in stays', () => {
+  const b = K.copyToShipments(shared({ carrier: 'Line' }, [boxDeal({ container: 'OLD', loading: 'Suzhou' }), boxDeal({ invoiceNo: 'INV-13', seal: '', shipDate: '' }, 'B')]), 'c0'), [x, y] = b.shipments.map(s => s.deal)
+  assert.deepEqual([x.container, x.loading, x.carrier, y.seal, y.shipDate], [BOX_NO, 'Suzhou', 'Line', 'S-1', '2026-12-10'])
+  assert.deepEqual(boxErrors(b), [])
+})
+
+test('containers are saved, loaded and joined with their shipments', async () => {
+  const b = shared(), json = x => JSON.parse(JSON.stringify(x)), back = C.readBook(json(b))
+  assert.deepEqual(back.containers, b.containers)
+  assert.deepEqual(C.readBook({ ...json(b), containers: undefined }).containers, [])            // saved before containers
+  for (const bad of [5, [null], [{}], [{ items: 5 }]]) assert.equal(C.readBook({ ...json(b), containers: bad }), null)
+  const odd = C.readBook({ ...json(b), containers: [{ size: 'constructor', items: [{ shipment: 's0' }, { shipment: 's0' }, { shipment: 'gone' }, 7] }, { id: 'c0', items: [{ shipment: 's0' }] }] })
+  assert.deepEqual([odd.containers[0].size, odd.containers.map(c => c.items.length)], ['other', [1, 0]])
+  const many = { ...json(b), containers: Array.from({ length: 51 }, () => ({ items: [] })) }
+  assert.match(C.overLimit(many), /50 containers/)
+  assert.match(C.overLimit({ ...json(b), containers: [{ items: [{ house: 'x'.repeat(2001) }] }] }), /text longer/)
+  assert.match(C.overLimit({ ...json(b), containers: [{ items: [], agent: { name: 'x'.repeat(2001) } }] }), /text longer/)
+  const both = C.joinBooks(b, back)
+  assert.equal(new Set(both.containers.map(c => c.id)).size, 2)
+  assert.deepEqual(both.containers[1].items.map(i => i.shipment), both.shipments.slice(2).map(s => s.id))
+  assert.deepEqual(K.boxProblems(both.containers[1], both).filter(p => p.level === 'error'), [])
+  // An untouched form that already lies in a container is not thrown away.
+  let mine = C.addContainer(C.blankBook()); mine = C.putIn(mine, mine.containers[0].id, mine.current)
+  assert.equal(C.joinBooks(mine, back).shipments.length, 3)
+})
+
+test('an edit of a container alone is saved', async () => {
+  const sent = [], first = shared()
+  const s = new CargoSync({ load: async () => ({ owner: 'a', revision: 1, book: JSON.parse(JSON.stringify(first)) }), save: async body => { sent.push(body.book); return { revision: 2 } }, blank: C.blankBook, read: C.readBook, discard: () => true }, 1, 1, 50)
+  await s.load()
+  s.edit(b => C.editContainer(b, 'c0', c => ({ ...c, seal: 'S-9' })))
+  assert.equal(s.get().dirty, true)
+  await s.flush()
+  assert.equal(sent[0].containers[0].seal, 'S-9')
+  assert.deepEqual([s.get().dirty, s.get().status], [false, 'saved'])
+})
+
+test('the container documents are printed with nothing cut', () => {
+  const b = shared(), pdf = PDF.cargoPdf(K.BOX_DOCS.map(e => ({ doc: boxDoc(b, e.id), draft: true })), '2026-12-27')
+  assert.ok(pdf.getNumberOfPages() >= K.BOX_DOCS.length)
+  if (process.env.CARGO_PDF) writeFileSync(process.env.CARGO_PDF, Buffer.from(pdf.output('arraybuffer')))
+})
+
+test('shared costs are split by volume or weight, and the parts add up to the last cent', () => {
+  // INV-12: 1.53 m³ and 362.5 kg, so its volume counts. INV-13: 1.53 m³ and 3,060 kg, so its weight counts, twice as much.
+  const heavy = boxDeal({ invoiceNo: 'INV-13' }); heavy.packs[0].gross = '61.2'
+  const at = (over, deals = [boxDeal(), heavy]) => { const b = shared(over, deals); return K.splitCosts(b.containers[0], K.loads(b.containers[0], b)) }
+  const rows = x => x.shares.map(s => [s.units, s.percent, s.amount])
+  const wm = at({ cost: '1000', costOther: '0.01' })
+  assert.deepEqual(rows(wm), [['1.530 m³', '33.33%', '333.34'], ['3.060 m³', '66.67%', '666.67']])
+  assert.equal(wm.total, '1,000.01')
+  assert.deepEqual(rows(at({ cost: '100', split: 'volume' })).map(r => r[2]), ['50.00', '50.00'])
+  assert.deepEqual(rows(at({ cost: '100', split: 'weight' })), [['362.5 kg', '10.59%', '10.59'], ['3,060 kg', '89.41%', '89.41']])
+  const three = at({ cost: '100', currency: 'JPY' }, ['A', 'B', 'C'].map(n => boxDeal({ invoiceNo: n })))
+  assert.deepEqual(three.shares.map(s => s.amount), ['34', '33', '33'])            // equal parts: the first takes what is left
+  assert.deepEqual(three.shares.map(s => s.percent), ['33.34%', '33.33%', '33.33%'])
+  assert.deepEqual(rows(at({ cost: '7' }, [boxDeal()])).map(r => r[2]), ['7.00'])
+})
+
+test('the split says what it lacks, and never reaches a document', () => {
+  const at = (over, deals) => { const b = shared(over, deals); return K.splitCosts(b.containers[0], K.loads(b.containers[0], b)) }
+  const noSize = boxDeal({ invoiceNo: 'INV-13' }); noSize.packs[0].h = ''
+  for (const [x, re] of [[at({}), /Type the costs/], [at({ cost: '1,000' }), /cannot read/], [at({ cost: '1.5', currency: 'JPY' }), /cannot read/], [at({ cost: '5' }, [boxDeal(), noSize]), /first: INV-13/], [at({ cost: '5' }, []), /Add a shipment/]]) { assert.match(x.problem, re); assert.deepEqual(x.shares, []) }
+  assert.equal(at({ cost: '5', split: 'weight' }, [boxDeal(), noSize]).problem, '')  // sizes are not needed for this one
+  const b = shared({ cost: '98765.43', costOther: '12.34', currency: 'CHF' }), plain = shared()
+  for (const e of K.BOX_DOCS) assert.deepEqual(boxDoc(b, e.id), boxDoc(plain, e.id), e.id)
+  const back = C.readBook(JSON.parse(JSON.stringify(b))).containers[0]
+  assert.deepEqual([back.cost, back.costOther, back.currency, back.split], ['98765.43', '12.34', 'CHF', 'wm'])
+  const odd = C.readBook({ ...JSON.parse(JSON.stringify(b)), containers: [{ items: [], currency: '__proto__', split: 'x' }] }).containers[0]
+  assert.deepEqual([odd.currency, odd.split], ['USD', 'wm'])
+})
+
+test('a tick on the VGM of a weighed container goes when the load behind it changes, not when the page is reloaded', () => {
+  let b = shared({ method: 'scale', weighed: '3115' })
+  const vgm = x => K.boxState(x.containers[0], x, 'vgm'), before = vgm(b).doc
+  b = C.editContainer(b, 'c0', c => ({ ...c, agreed: { vgm: vgm(b).mark } }))
+  assert.equal(vgm(b).final, true)
+  assert.equal(vgm(C.readBook(JSON.parse(JSON.stringify(b)))).final, true)
+  const heavier = C.editShipment(b, 's1', d => ({ ...d, packs: d.packs.map((p, i) => (i ? p : { ...p, gross: '7.5' })) }))
+  assert.deepEqual(vgm(heavier).doc, before)                                     // the document itself says the same
+  assert.deepEqual([vgm(heavier).agreed, vgm(heavier).final], ['changed', false])
+  assert.equal(vgm(C.editShipment(b, 's1', d => ({ ...d, discount: '1' }))).final, true)      // a price is not in the load
+  assert.equal(vgm(C.editContainer(b, 'c0', c => ({ ...c, cost: '900' }))).final, true)
+})
+
+test('an item without packing stops the documents and the split of the freight', () => {
+  let b = shared({ cost: '100' })
+  b = C.editShipment(b, 's1', d => ({ ...d, lines: [...d.lines, { ...d.lines[0], id: 'extra', name: 'Steel hooks' }] }))
+  const n = b.shipments[1].deal.lines.length
+  assert.match(boxErrors(b).join(), new RegExp(`INV-13, item ${n}: no package holds it`))
+  for (const e of K.BOX_DOCS) assert.ok(K.boxState(b.containers[0], b, e.id).errors.length, e.id)
+  assert.match(K.splitCosts(b.containers[0], K.loads(b.containers[0], b)).problem, /first: INV-13/)
+})
+
+test('only the documents that show the ports ask for them', () => {
+  const b = shared({ loading: '', discharge: '' }), asks = K.BOX_DOCS.filter(e => boxDoc(b, e.id).missing.includes('place of loading')).map(e => e.id)
+  assert.deepEqual(asks, ['plan', 'manifest', 'master'])
+  for (const id of ['receiving', 'vgm']) assert.deepEqual(boxDoc(b, id).missing, [], id)
+})
+
+test('a shipment moved to another container keeps its house bill and dangerous goods mark', () => {
+  let b = C.addContainer(shared(), { ...C.blankContainer(), id: 'c1' })
+  b = C.editContainer(b, 'c0', c => ({ ...c, items: c.items.map(i => ({ ...i, danger: i.shipment === 's1' })) }))
+  b = C.putIn(b, 'c1', 's1')
+  assert.deepEqual(b.containers.map(c => c.items), [[{ shipment: 's0', house: 'HB-1', danger: false }], [{ shipment: 's1', house: 'HB-2', danger: true }]])
+})
+
+test('a scale reading counts only when the container is weighed, and does not hide a cargo that is too heavy', () => {
+  assert.match(boxErrors(shared({ method: 'scale', weighed: 'abc' })).join(), /Weight of the packed container/)
+  assert.deepEqual(boxErrors(shared({ method: 'sum', weighed: 'abc' })), [])
+  const light = shared({ method: 'scale', weighed: '2900', maxGross: '3000' })            // the papers add up to 3,115 kg
+  assert.deepEqual(boxErrors(light), ['The scale shows less, but the cargo, dunnage and empty container add up to 3,115 kg. Its highest gross weight is 3,000 kg.'])
+  assert.ok(text(boxDoc(light, 'vgm')).includes('2,900 kg'))                              // the scale still gives the verified mass
+  assert.equal(boxErrors(shared({ method: 'scale', weighed: '3100', maxGross: '3000' })).length, 1)
+})
+
+test('a container number that is not complete stops the documents, an empty one is only missing', () => {
+  const same = (n, over = {}) => shared({ container: n, ...over }, [boxDeal({ container: n }), boxDeal({ container: n, invoiceNo: 'INV-13' })])
+  assert.match(boxErrors(same('MSCU123456')).join(), /usual form/)
+  assert.deepEqual(boxErrors(same('')), [])
+  const swap = same('EXAD 123456-1', { size: 'other' })                                   // a swap body: another code, so only a note
+  assert.deepEqual(boxErrors(swap), []); assert.match(boxNotes(swap), /usual form/)
 })

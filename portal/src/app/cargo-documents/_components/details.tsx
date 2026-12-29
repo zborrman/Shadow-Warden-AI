@@ -5,9 +5,9 @@ import { Plus, Trash2 } from 'lucide-react'
 import { Panel } from '@/components/ui/settings'
 import {
   BALANCES, BL_KINDS, CISG, CURRENCIES, LIMITS, MODES, PAYMENTS, PRODUCT_PAPERS, TERMS, blankLine, blankPack, dropPacks, kilos, lineTotal, money, packing, scaled,
-  type Deal, type Line, type Pack, type Party,
+  type Deal, type Line, type Pack,
 } from '@/lib/cargoDocs'
-import { Area, Box, Field, Grid, Pick, Tick } from './fields'
+import { Area, Box, Field, Grid, PartyFields, Pick, Tick } from './fields'
 import { Incoterms } from './incoterms'
 
 type Change = (f: (d: Deal) => Deal) => void
@@ -17,21 +17,7 @@ type TextKey = { [K in keyof Deal]: Deal[K] extends string ? K : never }[keyof D
 const unread = (v: string, places: number) => !!v.trim() && scaled(v, places) === null
 
 function Who({ deal, change, side, title }: P & { side: 'seller' | 'buyer' | 'consignee'; title: string }) {
-  const p = deal[side], put = (k: keyof Party) => (v: string) => change(d => ({ ...d, [side]: { ...d[side], [k]: v } }))
-  return (
-    <fieldset className="min-w-0 space-y-3">
-      <legend className="text-sm font-medium text-slate-100">{title}</legend>
-      <Field label="Full legal name" value={p.name} onChange={put('name')} />
-      <Area label="Address" rows={2} value={p.address} onChange={put('address')} />
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Country" value={p.country} onChange={put('country')} />
-        <Field label="Tax or registration no." value={p.taxId} onChange={put('taxId')} />
-        <Field label="Contact person" value={p.contact} onChange={put('contact')} />
-        <Field label="Phone" type="tel" value={p.phone} onChange={put('phone')} />
-      </div>
-      <Field label="Email" type="email" value={p.email} onChange={put('email')} />
-    </fieldset>
-  )
+  return <PartyFields title={title} party={deal[side]} put={(k, v) => change(d => ({ ...d, [side]: { ...d[side], [k]: v } }))} />
 }
 
 export function Details({ deal, change }: P) {

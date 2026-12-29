@@ -7,7 +7,7 @@ import { DOCS, GROUPS, MAKER, fingerprint, stateOf, suitsMode, wanted, type Deal
 import { Tick } from './fields'
 import { savePdf, slug } from './files'
 
-function Preview({ doc }: { doc: Doc }) {
+export function Preview({ doc }: { doc: Doc }) {
   return (
     <div className="space-y-4 rounded-xl border border-white/10 p-4 text-sm text-slate-200" dir="auto">
       <div>

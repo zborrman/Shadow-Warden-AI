@@ -193,3 +193,21 @@ def test_a_first_save_under_way_does_not_outlive_the_account(fresh, monkeypatch)
     closure.purge_tenant("tenant-b")
     with _db_lock, _conn() as con:
         assert [r["tenant_id"] for r in con.execute("SELECT tenant_id FROM m2m_cargo_closed")] == ["tenant-b"]
+
+
+def test_shared_containers_are_kept_and_an_old_page_cannot_erase_them(portal):
+    old = _book()
+    assert _put(portal, old).status_code == 200  # nothing to lose yet
+    new = {**old, "containers": [{"id": "c1", "items": [{"shipment": "s0"}]}]}
+    assert _put(portal, new, revision=1).json()["revision"] == 2
+    assert portal.get(URL, headers=_as()).json()["book"] == new
+    assert _put(portal, old, revision=2).status_code == 409  # a page from before there were containers
+    assert portal.get(URL, headers=_as()).json()["book"] == new
+    assert cargo.export_tenant("tenant-a")["cargo_documents"]["containers"] == new["containers"]
+    assert _put(portal, {**new, "containers": []}, revision=2).json()["revision"] == 3  # emptied on purpose
+
+
+@pytest.mark.parametrize("containers", [None, {}, ["x"], [{}] * (cargo.MAX_CONTAINERS + 1)])
+def test_containers_of_another_shape_are_refused(portal, containers):
+    assert _put(portal, {**_book(), "containers": containers}).status_code == 422
+    assert _row() is None

@@ -65,6 +65,23 @@ quantities and sums cannot differ between them.
     read on 2026-12-26); names and the list of everyday goods are our own. The check stops at the heading: a wrong
     fifth or sixth digit, or a national extension (2 to 7 more digits are accepted), is not noticed. It never confirms a code. English descriptions only.
 
+12. **Shared containers, consolidation** (owner request, 2026-12-27). A container holds several shipments of the account, in
+    loading order (`portal/src/lib/consolidation.ts`). Goods, packages and weights are read from the shipments, never typed
+    again. Five documents: a warehouse receiving list, a load plan, a list of house shipments, shipping instructions for the
+    master bill and the data for the verified gross mass. None shows a price, and only the list of house shipments names the
+    customers. The same draft and final rule applies: a change in the goods or packing of any shipment withdraws the tick.
+    Checks: container number (ISO 6346), number, seal and vessel in the shipments, volume, weight, the door, marks of different
+    receivers, house and master bill numbers, air shipments; notes on dangerous goods, letters of credit, pallets, countries.
+    One button writes the number, seal and vessel into the shipments.
+    Limits: volume is a sum, not a packing calculation, and pallets are not in it. The 85% warning is our own choice. Road
+    limits are not known. We issue no bill, no VGM declaration and no packing certificate, file nothing with customs.
+    Dangerous goods are found by English words only.
+    **Split of the freight** (owner request, 2026-12-27). The freight and other shared costs are divided between the shipments
+    by volume or weight, whichever is more (1 m³ counts as 1,000 kg, the usual sea rule), or by one of the two. The parts add up
+    to the total to the last minor unit. It is on the screen only, for the seller: no document reads it and nothing is sent. The
+    amounts are kept in the sealed record, so they are in the account export and in a file saved from the screen. It is a
+    calculation, not the forwarder's bill: minimum charges, pallets' volume and other weight rules are not in it.
+
 ## Data
 
 **On the server, encrypted** (owner decision, 2026-12-26). All projects and shipments of an account are one
@@ -106,6 +123,17 @@ GET routes. Prices are never converted: a product without a price in the deal's 
 | CMR note: three originals signed by sender and carrier, and its contents | CMR Convention, articles 5 and 6, unece.org |
 | CIF: seller insures for 110% of the price | U.S. Grains Council, Shipping Terms (grains.org), read as a search extract |
 | Default cover: Institute Cargo Clauses (C) under CIF and (A) under CIP; FCA suits containers better than FOB | ICC Incoterms 2020 checklist, read only as quoted by others: the ICC file did not load |
+
+| Shared containers (read 2026-12-27) | Source |
+|---|---|
+| Volume, empty weight, highest gross weight, door and inside length of 20', 40' and 40' high cube: an example of one fleet | hapag-lloyd.com, container pages |
+| The shipper on the carrier's bill answers for the VGM, also in a consolidated container; cargo, dunnage, securing and tare are added in method 2 | TT Club, VGM supplementary industry FAQs, C8, C11 and A35; IMO MSC.1/Circ.1475, read as a search extract |
+| US security filing: at the lowest bill level, with the place of packing and the consolidator | 19 CFR 149.3 (ecfr.gov), read as a search extract |
+| EU ICS2: data for each lowest house bill, six-digit HS code, full description, seller and buyer | dockflow.com guide, read as a search extract; not checked against the Commission's own text |
+| Master bill to the consolidator, house bill to each shipper | shippingazette.com, read as a search extract |
+| Dangerous goods: near the doors, no incompatible goods, packing certificate at sea | CTU Code (unece.org) and hazcheck.com, read as search extracts |
+
+The rule that the authority must approve method 2, and the advice to ask the bank about house bills, are general trade knowledge.
 
 The Incoterms rows that do not come from trade.gov, and `does`, `risk` and `unloads` in `TERMS`, should be
 read against the ICC book. Loading and unloading under the other rules come from the owner's reference

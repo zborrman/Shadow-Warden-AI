@@ -5,7 +5,7 @@ The arithmetic and the documents are tested by portal/e2e/cargo-docs.test.mjs in
 import re
 from pathlib import Path
 
-from warden.m2m_store.cargo_documents import MAX_PROJECTS, MAX_SHIPMENTS
+from warden.m2m_store.cargo_documents import MAX_CONTAINERS, MAX_PROJECTS, MAX_SHIPMENTS
 
 ROOT = Path(__file__).resolve().parents[2]
 PORTAL = ROOT / "portal/src"
@@ -17,6 +17,7 @@ WORDS = (PORTAL / "lib/tradeTerms.ts").read_text(encoding="utf-8")
 RISK = (PORTAL / "lib/dealRisk.ts").read_text(encoding="utf-8")
 WARN = (PORTAL / "lib/docWarnings.ts").read_text(encoding="utf-8")
 HS = (PORTAL / "lib/hsCheck.ts").read_text(encoding="utf-8")
+BOX = (PORTAL / "lib/consolidation.ts").read_text(encoding="utf-8")
 PDF = (PORTAL / "lib/cargoDocsPdf.ts").read_text(encoding="utf-8")
 FILES = {p.name: p.read_text(encoding="utf-8") for p in sorted(SCREEN.rglob("*.ts*"))}
 UI = "\n".join(FILES.values())
@@ -40,7 +41,7 @@ def test_the_menu_label_sits_in_the_same_place_in_every_language():
 
 def test_the_shipment_goes_to_the_sellers_own_account_and_nowhere_else():
     sends = re.compile(r"\bfetch\(|axios|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|\bapi\b|\.(?:post|put|patch|delete)\(")
-    for name, src in {**FILES, "lib": LIB, "words": WORDS, "risk": RISK, "warn": WARN, "hs": HS, "pdf": PDF, "sync": SYNC.replace("this.listeners.delete(", "")}.items():
+    for name, src in {**FILES, "lib": LIB, "words": WORDS, "risk": RISK, "warn": WARN, "hs": HS, "box": BOX, "pdf": PDF, "sync": SYNC.replace("this.listeners.delete(", "")}.items():
         assert not sends.search(src), name
         if name != "store.tsx":
             assert "storeApi" not in src, name
@@ -61,13 +62,13 @@ def test_signing_out_saves_and_then_drops_the_book_while_the_session_still_holds
 
 
 def test_the_screen_and_the_server_have_the_same_limits():
-    book = re.search(r"BOOK = \{ projects: (\d+), shipments: (\d+)", LIB)
-    assert (int(book[1]), int(book[2])) == (MAX_PROJECTS, MAX_SHIPMENTS)
+    book = re.search(r"BOOK = \{ projects: (\d+), shipments: (\d+), containers: (\d+)", LIB)
+    assert tuple(map(int, book.groups())) == (MAX_PROJECTS, MAX_SHIPMENTS, MAX_CONTAINERS)
 
 
 def test_no_promise_is_made():
     banned = re.compile(r"guarantee[sd]\b|compliant|legally (?:valid|binding|checked)|accepted by customs|customs[- ]approved|certified", re.I)
-    for src in (UI, LIB, PDF, WORDS, RISK, WARN, HS):
+    for src in (UI, LIB, PDF, WORDS, RISK, WARN, HS, BOX):
         assert not banned.search(src), banned.search(src)
     assert "not legal or customs advice" in UI
     assert "Have a lawyer check it before you sign" in LIB
@@ -77,6 +78,15 @@ def test_facts_carry_their_check_date():
     date = re.search(r"CHECKED = '(\d{4}-\d{2}-\d{2})'", LIB).group(1)
     assert f"checked {date}" in DOC
     assert "checked on {CHECKED}" in UI
+
+
+def test_container_facts_are_dated_and_no_container_paper_imitates_the_carriers():
+    date = re.search(r"Hapag-Lloyd, read (\d{4}-\d{2}-\d{2})", BOX).group(1)
+    assert f"read on {date}" in FILES["containers.tsx"] and f"read {date}" in DOC
+    assert "This is not a transport document" in BOX and "This is not a customs declaration" in BOX
+    documents = BOX.split("export function buildBox")[1].split("\nexport function ")[0]
+    assert not re.search(r"splitCosts|\bcost|c\.split|c\.currency", documents)  # the seller's costs stay on the screen
+    assert "Do not send it to a customer" in BOX  # the list names every customer in the container
 
 
 def test_the_fraud_check_gives_signals_not_verdicts():
