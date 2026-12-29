@@ -47,6 +47,7 @@ from warden.metrics import (
     EVOLUTION_SKIPPED_TOTAL,
     NEMOTRON_EVOLUTION_TOTAL,
 )
+from warden.observability_canaries import CONFIG_PROBE_TENANT
 from warden.schemas import RiskLevel, SemanticFlag
 from warden.telemetry import trace_stage as _trace_stage
 
@@ -304,6 +305,20 @@ def _record_cost(model: str, usage: object) -> None:
     except Exception as exc:
         from warden.observability import Reason, record_failopen
         record_failopen("evolution_cost", Reason.BACKEND_ERROR, exc)
+
+
+def excluded_tenants() -> frozenset[str]:
+    """Tenants the Evolution Engine never learns from.
+
+    `EVOLUTION_EXCLUDED_TENANTS` (comma-separated) plus our own config probe,
+    which sends a known jailbreak every fifteen minutes by design. A service
+    caller is excluded here rather than by its traffic looking benign: the CI
+    Warden scan sends source code, and on 2026-12-29 one blocked diff of the
+    scanner itself cost a Claude Opus call and wrote a `block` rule learned
+    from our own code into dynamic_rules.json.
+    """
+    names = {t.strip() for t in settings.evolution_excluded_tenants.split(",") if t.strip()}
+    return frozenset(names | {CONFIG_PROBE_TENANT})
 
 
 def _tenant_share_max() -> int:
@@ -684,6 +699,13 @@ class EvolutionEngine:
           • today's spend has reached EVOLUTION_DAILY_BUDGET_USD
           • the Claude API call fails               (error logged, not raised)
         """
+        # ── 0. Service tenants ──────────────────────────────────────────
+        # First, before any other gate: nothing from these tenants reaches the
+        # model, the rate window, the dedup set or the rule corpus.
+        if tenant_id and tenant_id in excluded_tenants():
+            EVOLUTION_SKIPPED_TOTAL.labels(reason="excluded_tenant").inc()
+            return None
+
         # ── 1. Risk gate ────────────────────────────────────────────────
         if _RISK_ORDER.index(risk_level) < _RISK_ORDER.index(EVOLUTION_MIN_RISK):
             EVOLUTION_SKIPPED_TOTAL.labels(reason="low_risk").inc()
