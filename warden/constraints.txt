@@ -68,8 +68,8 @@ beautifulsoup4==4.15.0
 bitarray==3.13.0
 blake3==1.0.12
 blinker==1.9.0
-boto3==1.45.5
-botocore==1.45.5
+boto3==1.45.8
+botocore==1.45.8
 cachetools==8.0.5
 cbor2==6.3.0
 certifi==2026.11.20
@@ -244,7 +244,7 @@ rlp==5.0.0
 roman-numerals==4.1.0
 rpds-py==2026.9.1
 ruff==0.17.8
-s3transfer==0.19.4
+s3transfer==0.19.5
 safetensors==0.8.0
 scikit-learn==1.9.1
 scipy==1.17.1
