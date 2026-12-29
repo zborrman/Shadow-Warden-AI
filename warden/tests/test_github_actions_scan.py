@@ -273,7 +273,13 @@ def _gateway_response(*, blocked: bool) -> dict:
     Building the response from `FilterResponse` itself, with every field set,
     means a later change to that model reaches these tests.
     """
-    from warden.schemas import FilterResponse, RiskLevel, SecretFinding, SemanticFlag
+    from warden.schemas import (
+        FilterResponse,
+        FlagType,
+        RiskLevel,
+        SecretFinding,
+        SemanticFlag,
+    )
 
     model = FilterResponse(
         allowed=not blocked,
@@ -281,7 +287,7 @@ def _gateway_response(*, blocked: bool) -> dict:
         filtered_content="DIFF TEXT THAT MUST NOT BE REPEATED",
         secrets_found=[SecretFinding(kind="api_key", start=0, end=4, redacted_to="[REDACTED]")]
         if blocked else [],
-        semantic_flags=[SemanticFlag(flag="prompt_injection", score=1.0, detail="matched")]
+        semantic_flags=[SemanticFlag(flag=FlagType.PROMPT_INJECTION, score=1.0, detail="matched")]
         if blocked else [],
         reason="[ThreatVault:command_injection] OS Command Injection" if blocked else "",
         processing_ms={"secrets": 1.5, "brain": 8.0, "total": 12.25},
