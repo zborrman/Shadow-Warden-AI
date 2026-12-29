@@ -17,6 +17,7 @@
 |--------|---------|---------|
 | `smoke_test.js` | CI post-deploy check, no API key needed — 1 VU | 30 s |
 | `load_test.js`  | Full load + spike + soak scenarios | up to 45 min |
+| `capacity_test.js` | Capacity on the production host: aborts on p95/errors and on the first blocked `/filter`; dry run by default, spike/soak need `ALLOW_HEAVY=1`. Run it inside the compose network (see its header) | 1 request to ~20 min |
 
 ---
 
