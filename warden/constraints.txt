@@ -98,7 +98,7 @@ eth-rlp==3.0.0
 eth-typing==6.0.0
 eth-utils==6.0.0
 eth_abi==6.0.0
-fastapi==0.168.4
+fastapi==0.168.5
 faster-whisper==1.2.1
 filelock==4.7.0
 flatbuffers==26.12.11
@@ -230,14 +230,14 @@ pytest-cov==7.1.0
 python-baseconv==1.2.2
 python-dateutil==2.9.0.post0
 python-docx==1.2.0
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 python-multipart==0.0.37
 python3-saml==1.16.0
 pyunormalize==18.0.0
 PyYAML==6.0.5
 redis==5.3.1
 referencing==0.37.0
-regex==2026.12.23
+regex==2026.12.25
 requests==2.34.2
 rich==15.0.0
 rlp==5.0.0
