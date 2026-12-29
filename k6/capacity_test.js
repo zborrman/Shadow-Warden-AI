@@ -46,12 +46,19 @@
  *
  * Cleanup after the run, all by the test tenant's id:
  *   1. remove its entry from data/api_keys.json;
- *   2. remove it from EVOLUTION_EXCLUDED_TENANTS in .env (back to github-ci);
+ *   2. remove it from EVOLUTION_EXCLUDED_TENANTS in .env: set the line back to
+ *      github-ci, or delete the line so the compose default (github-ci) applies;
  *   3. delete its rows from warden_core.filter_events (Postgres) and from
  *      billing_daily (/warden/data/billing.db), and the Redis key
  *      warden:quota:req:<tenant>:<YYYY-MM>;
  *   4. `docker compose restart warden`, so all four workers drop the key and
- *      the excluded-tenant list (both are read once at start).
+ *      the excluded-tenant list (both are read once at start);
+ *   5. check the removed key is refused: POST /filter with it answers 401.
+ * Nothing else needs cleaning: /filter writes no GSAM observation and nothing
+ * to ClickHouse (only agent tool dispatch does, warden/sac/guard.py), and an
+ * allowed request records no ERS event. Two kinds of Redis key expire by
+ * themselves: the per-key rate-limit windows (slowapi, 1 min) and the response
+ * cache (warden:filter:v2:*, 5 min).
  *
  * Limits that are not the hardware: the public storefront read is limited to
  * 120/min per client address, so from one generator `storefront` tops out
