@@ -126,6 +126,61 @@ def should_skip(filename: str) -> bool:
 
 # ── Warden API ────────────────────────────────────────────────────────────────
 
+def build_filter_payload(content: str, tenant_id: str, context: str) -> dict:
+    """The POST /filter body. ``context`` is an object on the gateway
+    (FilterRequest.context: dict); a bare string was refused with 422."""
+    return {
+        "content":   content,
+        "tenant_id": tenant_id,
+        "context":   {"source": context},
+    }
+
+
+def _total_ms(value: object) -> float | None:
+    """`processing_ms` is a dict of stage timings on the gateway; older callers sent a number."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    if isinstance(value, dict):
+        if isinstance(value.get("total"), int | float):
+            return float(value["total"])
+        stages = [v for v in value.values() if isinstance(v, int | float) and not isinstance(v, bool)]
+        return float(sum(stages)) if stages else None
+    return None
+
+
+def normalize_response(data: dict, label: str) -> dict:
+    """Reduce a `POST /filter` response to the fields this script reports.
+
+    The gateway's `FilterResponse` (`warden/schemas.py`) is richer and shaped
+    differently from what the reports were first written against: `risk_level`
+    is lower case, `processing_ms` is a dict of stage timings, secrets and flags
+    are objects. Every report reads only the result of this function, so a
+    change in the gateway's shape fails here, in one place. The content fields
+    (`filtered_content`, `masked_content`) are dropped on purpose: the result
+    goes into a PR comment and an artifact, and the diff is not repeated there.
+    """
+    flags = [
+        str(f.get("flag")) if isinstance(f, dict) else str(f)
+        for f in (data.get("semantic_flags") or [])
+    ]
+    secrets = [
+        str(s.get("kind")) if isinstance(s, dict) else str(s)
+        for s in (data.get("secrets_found") or [])
+    ]
+    return {
+        "label":           label,
+        "verdict":         str(data.get("risk_level") or "LOW").upper(),
+        "allowed":         data.get("allowed"),
+        "flags":           flags,
+        "secrets_found":   secrets,
+        "reason":          str(data.get("reason") or "")[:300],
+        "owasp_categories": [str(c) for c in (data.get("owasp_categories") or [])],
+        "processing_ms":   _total_ms(data.get("processing_ms")),
+    }
+
+
 def scan_text(
     content: str,
     label:   str,
@@ -146,20 +201,11 @@ def scan_text(
         resp = httpx.post(
             f"{api_url.rstrip('/')}/filter",
             headers={"X-API-Key": api_key, "Content-Type": "application/json"},
-            json={
-                "content":   content,
-                "tenant_id": tenant_id,
-                "context":   context,
-            },
+            json=build_filter_payload(content, tenant_id, context),
             timeout=30.0,
         )
         resp.raise_for_status()
-        data = resp.json()
-        data["label"] = label
-        data.setdefault("verdict",     data.get("risk_level", "ALLOW"))
-        data.setdefault("flags",       [])
-        data.setdefault("secrets_found", [])
-        return data
+        return normalize_response(resp.json(), label)
     except Exception as exc:
         return {
             "label":        label,
@@ -192,7 +238,8 @@ def build_step_summary(results: list[dict], agg: str) -> str:
         v       = r.get("verdict", "?")
         flags   = ", ".join(r.get("flags", [])[:3]) or "—"
         secrets = ", ".join(r.get("secrets_found", [])[:2]) or "—"
-        ms      = f"{r.get('processing_ms', 0):.1f}ms" if r.get("processing_ms") else "—"
+        total   = _total_ms(r.get("processing_ms"))
+        ms      = f"{total:.1f}ms" if total else "—"
         label   = f"`{r['label']}`"
         lines.append(f"| {label} | {_icon(v)} {v} | {flags} | {secrets} | {ms} |")
 

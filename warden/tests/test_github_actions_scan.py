@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -213,6 +214,147 @@ class TestScanText:
         call_kwargs = mock_post.call_args
         sent_json = call_kwargs[1]["json"]
         assert sent_json["tenant_id"] == "acme"
+
+
+# ── The request body against the gateway's own schema ─────────────────────────
+
+class TestFilterPayloadMatchesTheGateway:
+    """Every body the scanner sends must pass FilterRequest, or /filter answers 422
+    and every item reads ERROR (context was once a bare string)."""
+
+    @staticmethod
+    def _contexts() -> set[str]:
+        source = (_SCRIPTS / "warden_github_scan.py").read_text(encoding="utf-8")
+        found = set(re.findall(r'scan_text\([^)]*?,\s*"([a-z_]+)"\)', source))
+        assert found, "no scan_text(...) context literal found in the script"
+        return found
+
+    def test_every_context_the_script_sends_validates(self):
+        from warden.schemas import FilterRequest
+
+        sent: list[dict] = []
+
+        def post(url, **kwargs):
+            sent.append(kwargs["json"])
+            resp = MagicMock()
+            resp.json.return_value = {"risk_level": "ALLOW", "flags": [], "secrets_found": []}
+            resp.raise_for_status = MagicMock()
+            return resp
+
+        contexts = self._contexts()
+        assert {"github_commit_message", "github_diff"} <= contexts
+        # The largest body the script builds: the staged diff, twice the per-file cap.
+        largest = "x" * (scan.MAX_BYTES_PER_FILE * 2)
+        with patch("httpx.post", side_effect=post):
+            for ctx in sorted(contexts):
+                result = scan.scan_text(largest, "label", "http://api", "k", "github-ci", ctx)
+                assert result["verdict"] != "ERROR", ctx
+        assert len(sent) == len(contexts)
+        for body in sent:
+            FilterRequest.model_validate(body)
+            assert isinstance(body["context"], dict)
+
+    def test_a_string_context_is_what_the_gateway_refused(self):
+        from pydantic import ValidationError
+
+        from warden.schemas import FilterRequest
+
+        with pytest.raises(ValidationError):
+            FilterRequest.model_validate({"content": "x", "tenant_id": "github-ci", "context": "github_ci"})
+
+
+# ── The gateway's real response, end to end ──────────────────────────────────
+
+def _gateway_response(*, blocked: bool) -> dict:
+    """A `POST /filter` response built from the gateway's own model.
+
+    The first live run (#1000) failed on two fields nobody had checked:
+    `processing_ms` is a dict of stage timings and `risk_level` is lower case.
+    Building the response from `FilterResponse` itself, with every field set,
+    means a later change to that model reaches these tests.
+    """
+    from warden.schemas import (
+        FilterResponse,
+        FlagType,
+        RiskLevel,
+        SecretFinding,
+        SemanticFlag,
+    )
+
+    model = FilterResponse(
+        allowed=not blocked,
+        risk_level=RiskLevel.BLOCK if blocked else RiskLevel.LOW,
+        filtered_content="DIFF TEXT THAT MUST NOT BE REPEATED",
+        secrets_found=[SecretFinding(kind="api_key", start=0, end=4, redacted_to="[REDACTED]")]
+        if blocked else [],
+        semantic_flags=[SemanticFlag(flag=FlagType.PROMPT_INJECTION, score=1.0, detail="matched")]
+        if blocked else [],
+        reason="[ThreatVault:command_injection] OS Command Injection" if blocked else "",
+        processing_ms={"secrets": 1.5, "brain": 8.0, "total": 12.25},
+        owasp_categories=["LLM05"] if blocked else [],
+        explanation="why",
+        poisoning={"score": 0.0},
+        threat_matches=[{"id": "command_injection"}] if blocked else [],
+        business_intel={"intent": "code"},
+    )
+    data = model.model_dump(mode="json")
+    assert set(FilterResponse.model_fields) <= set(data)        # every field is exercised
+    return data
+
+
+class TestTheGatewaysRealResponse:
+    def _run(self, tmp_path, monkeypatch, response: dict):
+        monkeypatch.chdir(tmp_path)
+        args = _args(out=str(tmp_path / "result.json"), sha="abc", pr="9", fail_on="BLOCK",
+                     sarif=str(tmp_path / "warden_scan.sarif"),
+                     summary_file=str(tmp_path / "summary.md"))
+        resp = MagicMock()
+        resp.json.return_value = response
+        resp.raise_for_status = MagicMock()
+        with patch.object(scan, "_git", side_effect=TestRunCI()._mock_git()), \
+             patch("httpx.post", return_value=resp):
+            rc = scan.run_ci(args, "http://api", "key", "tenant")
+        return rc, tmp_path
+
+    def test_normalize_reads_the_real_shape(self):
+        r = scan.normalize_response(_gateway_response(blocked=True), "f.py")
+        assert r["verdict"] == "BLOCK"                  # the gateway sends "block"
+        assert r["flags"] == ["prompt_injection"]       # objects, not strings
+        assert r["secrets_found"] == ["api_key"]
+        assert r["processing_ms"] == 12.25              # the dict's total
+        assert r["allowed"] is False
+        assert "filtered_content" not in r and "masked_content" not in r
+
+    def test_total_ms_without_a_total_sums_the_stages(self):
+        assert scan._total_ms({"a": 1.0, "b": 2.5}) == 3.5
+        assert scan._total_ms(4) == 4.0
+        assert scan._total_ms({}) is None
+        assert scan._total_ms(None) is None
+
+    def test_a_blocked_response_fails_the_run_and_reports_it(self, tmp_path, monkeypatch):
+        rc, d = self._run(tmp_path, monkeypatch, _gateway_response(blocked=True))
+        assert rc == 1
+        result = json.loads((d / "result.json").read_text())
+        assert result["aggregate_verdict"] == "BLOCK"
+        summary = (d / "summary.md").read_text(encoding="utf-8")
+        assert "12.2ms" in summary or "12.3ms" in summary
+        comment = (d / "warden_pr_comment.md").read_text(encoding="utf-8")
+        assert "\U0001f534" in comment and "BLOCK" in comment      # red, not the grey unknown
+        assert "prompt_injection" in comment
+        assert "DIFF TEXT THAT MUST NOT BE REPEATED" not in comment
+        assert "DIFF TEXT THAT MUST NOT BE REPEATED" not in (d / "result.json").read_text()
+        sarif = json.loads((d / "warden_scan.sarif").read_text())
+        assert sarif["version"] == "2.1.0"
+        findings = sarif["runs"][0]["results"]
+        assert findings and {f["level"] for f in findings} == {"error"}
+        assert any("prompt_injection" in f["message"]["text"] for f in findings)
+
+    def test_a_clean_response_passes_with_an_empty_sarif(self, tmp_path, monkeypatch):
+        rc, d = self._run(tmp_path, monkeypatch, _gateway_response(blocked=False))
+        assert rc == 0
+        assert json.loads((d / "result.json").read_text())["aggregate_verdict"] == "LOW"
+        sarif = json.loads((d / "warden_scan.sarif").read_text())
+        assert sarif["runs"][0]["results"] == []
 
 
 # ── run_ci ────────────────────────────────────────────────────────────────────
