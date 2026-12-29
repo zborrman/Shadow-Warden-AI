@@ -37,6 +37,22 @@
  *   STORE_SLUG      a published store                         (storefront)
  *   PORTAL_TOKEN    access token of a test portal account     (portal; lives 60 min)
  *
+ * Before a run on the production host: add the test tenant to
+ * EVOLUTION_EXCLUDED_TENANTS in .env, listing github-ci as well (the value
+ * replaces the compose default, it does not add to it), e.g.
+ * EVOLUTION_EXCLUDED_TENANTS=github-ci,loadtest-20261229, then
+ * `docker compose restart warden`. The first-block abort below is the first
+ * guard; this keeps the Evolution Engine's model away from the run as well.
+ *
+ * Cleanup after the run, all by the test tenant's id:
+ *   1. remove its entry from data/api_keys.json;
+ *   2. remove it from EVOLUTION_EXCLUDED_TENANTS in .env (back to github-ci);
+ *   3. delete its rows from warden_core.filter_events (Postgres) and from
+ *      billing_daily (/warden/data/billing.db), and the Redis key
+ *      warden:quota:req:<tenant>:<YYYY-MM>;
+ *   4. `docker compose restart warden`, so all four workers drop the key and
+ *      the excluded-tenant list (both are read once at start).
+ *
  * Limits that are not the hardware: the public storefront read is limited to
  * 120/min per client address, so from one generator `storefront` tops out
  * near 2 requests/second; a 429 there is the limiter, and the run aborts on it.
