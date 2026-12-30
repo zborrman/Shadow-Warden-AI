@@ -209,7 +209,9 @@ py-cid==0.6.0
 py-multibase==2.1.0
 py-multicodec==1.1.0
 py-multihash==4.0.0
-pyarrow==25.0.1
+# 25.0.1: bundled Brotli decoder out-of-bounds write (CVE-2026-111497, CRITICAL);
+# fixed in 26.0.1. Only streamlit needs it (pyarrow>=7.0).
+pyarrow==26.0.1
 # 0.6.3: DoS via crafted ASN.1 OBJECT IDENTIFIER / REAL values (CVE-2026-59885,
 # CVE-2026-59886). Production was already on 0.6.4 by accident of floating pins.
 pyasn1==0.6.5
