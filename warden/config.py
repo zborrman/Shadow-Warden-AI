@@ -281,6 +281,13 @@ class Settings:
     max_corpus_rules: int = field(
         default_factory=lambda: _int("MAX_CORPUS_RULES", 500)
     )
+    # Tenants whose blocked requests never reach the Evolution Engine, comma-separated:
+    # service callers (the CI Warden scan, load tests) whose traffic is our own code or
+    # synthetic text. Skipped before the model is called, so they cost nothing and teach
+    # the gateway nothing. The config probe tenant is always skipped (evolve.py).
+    evolution_excluded_tenants: str = field(
+        default_factory=lambda: _env("EVOLUTION_EXCLUDED_TENANTS", "")
+    )
     # Rate-limit window for evolution calls (seconds).
     evolution_rate_window: int = field(
         default_factory=lambda: _int("EVOLUTION_RATE_WINDOW", 300)

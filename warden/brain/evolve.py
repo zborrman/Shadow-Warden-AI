@@ -47,6 +47,7 @@ from warden.metrics import (
     EVOLUTION_SKIPPED_TOTAL,
     NEMOTRON_EVOLUTION_TOTAL,
 )
+from warden.observability_canaries import CONFIG_PROBE_PAYLOAD, CONFIG_PROBE_TENANT
 from warden.schemas import RiskLevel, SemanticFlag
 from warden.telemetry import trace_stage as _trace_stage
 
@@ -304,6 +305,38 @@ def _record_cost(model: str, usage: object) -> None:
     except Exception as exc:
         from warden.observability import Reason, record_failopen
         record_failopen("evolution_cost", Reason.BACKEND_ERROR, exc)
+
+
+def excluded_tenants() -> frozenset[str]:
+    """Key tenants the Evolution Engine never learns from.
+
+    `EVOLUTION_EXCLUDED_TENANTS` (comma-separated). A service caller is
+    excluded here rather than by its traffic looking benign: the CI Warden scan
+    sends source code, and on 2026-12-29 blocked diffs of the scanner itself
+    cost Claude Opus calls and wrote `block` rules learned from our own code
+    into dynamic_rules.json.
+
+    `default` is never excluded: it is the tenant of the operator key and of
+    dev mode, where the request body names the tenant, so excluding it would
+    let a body field switch learning off.
+    """
+    names = {t.strip() for t in settings.evolution_excluded_tenants.split(",") if t.strip()}
+    return frozenset(names - {"default"})
+
+
+def is_excluded(key_tenant: str, tenant_id: str, content: str) -> bool:
+    """Whether a blocked request must not reach the engine at all.
+
+    A configured service tenant is matched on `key_tenant`, the tenant its API
+    key resolves to, never on a tenant named in the request body. Our own
+    config probe authenticates with the operator key and names its tenant in
+    the body, so it is matched like the alert suppression in
+    filter_orchestrator: tenant and exact probe text both, so a caller can only
+    ever exclude the probe text itself.
+    """
+    if key_tenant and key_tenant in excluded_tenants():
+        return True
+    return tenant_id == CONFIG_PROBE_TENANT and content == CONFIG_PROBE_PAYLOAD
 
 
 def _tenant_share_max() -> int:
@@ -671,11 +704,13 @@ class EvolutionEngine:
         flags:      list[SemanticFlag],
         risk_level: RiskLevel,
         tenant_id:  str = "",
+        key_tenant: str = "",
     ) -> EvolutionResult | None:
         """
         Analyse a blocked attack and generate a new detection rule.
 
         Returns None when:
+          • the request is excluded (is_excluded: the key's service tenant, or our probe)
           • risk_level is below EVOLUTION_MIN_RISK  (LOW / MEDIUM)
           • corpus cap (MAX_CORPUS_RULES) is reached
           • this exact content was already processed (dedup by SHA-256)
@@ -684,6 +719,14 @@ class EvolutionEngine:
           • today's spend has reached EVOLUTION_DAILY_BUDGET_USD
           • the Claude API call fails               (error logged, not raised)
         """
+        # ── 0. Service tenants ──────────────────────────────────────────
+        # First, before any other gate: nothing from these tenants reaches the
+        # model, the rate window, the dedup set or the rule corpus. Keyed on
+        # the API key's tenant (key_tenant), never on the body's tenant_id.
+        if is_excluded(key_tenant, tenant_id, content):
+            EVOLUTION_SKIPPED_TOTAL.labels(reason="excluded_tenant").inc()
+            return None
+
         # ── 1. Risk gate ────────────────────────────────────────────────
         if _RISK_ORDER.index(risk_level) < _RISK_ORDER.index(EVOLUTION_MIN_RISK):
             EVOLUTION_SKIPPED_TOTAL.labels(reason="low_risk").inc()

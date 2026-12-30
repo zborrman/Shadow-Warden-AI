@@ -132,6 +132,9 @@ services:
       - SEMANTIC_THRESHOLD=${SEMANTIC_THRESHOLD:-0.72}
       - STRICT_MODE=${STRICT_MODE:-false}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      # Tenants the Evolution Engine never learns from (no model call, no rule).
+      # github-ci is the CI Warden scan: its traffic is this repo's own diffs.
+      - EVOLUTION_EXCLUDED_TENANTS=${EVOLUTION_EXCLUDED_TENANTS:-github-ci}
       # USPTO TSDR key for the store trademark notice check; empty = no TSDR lookup.
       - TSDR_API_KEY=${TSDR_API_KEY:-}
       # Shop telemetry (Task 15). Empty token = GET /internal/metrics answers 503 (closed).

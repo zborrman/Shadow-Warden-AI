@@ -892,6 +892,9 @@ async def run_filter_pipeline(
             # still charges its spend to the platform cost centre, because a
             # rule learned from one tenant's attack protects every tenant.
             tenant_id  = tenant_id,
+            # Service-tenant exclusion is decided on the key's own tenant, never
+            # on a body tenant_id (which the operator key and dev mode may send).
+            key_tenant = auth.tenant_id,
         )
         log.info(json.dumps({"event": "evolution_queued", "request_id": rid}))
 
