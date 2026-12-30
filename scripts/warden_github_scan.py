@@ -434,6 +434,16 @@ def build_sarif(results: list[dict], meta: dict) -> dict:
 # ── CI mode ───────────────────────────────────────────────────────────────────
 
 def run_ci(args: argparse.Namespace, api_url: str, api_key: str, tenant_id: str) -> int:
+    # A threshold we cannot apply is a broken configuration: refuse it before any
+    # request, SARIF or NOT_RUN outcome, and leave no log at the SARIF path.
+    fail_on = (args.fail_on or os.getenv("WARDEN_FAIL_ON", "BLOCK")).upper()
+    if fail_on not in FAIL_ON_CHOICES:
+        if args.sarif:
+            Path(args.sarif).unlink(missing_ok=True)
+        print(f"::error title=Warden scan::--fail-on must be one of {FAIL_ON_CHOICES}, "
+              f"got {fail_on!r}")
+        return SCAN_FAILED_RC
+
     results: list[dict] = []
 
     # 1. Commit message
@@ -546,14 +556,11 @@ def run_ci(args: argparse.Namespace, api_url: str, api_key: str, tenant_id: str)
         return SCAN_FAILED_RC
 
     if sarif_error:
+        # A rejected log must not stay where the upload step looks for it.
+        Path(args.sarif).unlink(missing_ok=True)
         print(f"::error title=Warden scan SARIF::{sarif_error}")
         return SCAN_FAILED_RC
 
-    fail_on = (args.fail_on or os.getenv("WARDEN_FAIL_ON", "BLOCK")).upper()
-    if fail_on not in FAIL_ON_CHOICES:
-        print(f"::error title=Warden scan::--fail-on must be one of {FAIL_ON_CHOICES}, "
-              f"got {fail_on!r}")
-        return SCAN_FAILED_RC
     if findings_fail(agg, fail_on):
         print(f"\n✖ Warden scan FAILED (verdict={agg} ≥ fail_on={fail_on})", file=sys.stderr)
         return 1

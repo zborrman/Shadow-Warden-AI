@@ -779,17 +779,36 @@ class TestAdvisoryFindingsAndFailingScans:
 
     def test_a_broken_sarif_fails_the_scan(self, tmp_path, monkeypatch, capsys):
         with patch.object(scan, "build_sarif", return_value={"version": "2.1.0", "runs": []}):
-            rc, _, _ = self._run(
+            rc, sarif, _ = self._run(
                 tmp_path, monkeypatch,
                 post_kwargs={"return_value": _http_response(200, _gateway_response(blocked=False))})
         assert rc == scan.SCAN_FAILED_RC
         assert "::error title=Warden scan SARIF::" in capsys.readouterr().out
+        # The rejected log is removed, so the upload step finds nothing to send.
+        assert not sarif.exists()
 
     def test_an_unknown_fail_on_is_refused(self, tmp_path, monkeypatch):
-        rc, _, _ = self._run(
-            tmp_path, monkeypatch, fail_on="CRITICAL",
-            post_kwargs={"return_value": _http_response(200, _gateway_response(blocked=False))})
+        (tmp_path / "warden_scan.sarif").write_text("{}", encoding="utf-8")   # stale
+        post = MagicMock(return_value=_http_response(200, _gateway_response(blocked=False)))
+        rc, sarif, gh_out = self._run(tmp_path, monkeypatch, fail_on="CRITICAL",
+                                      post_kwargs={"new": post})
         assert rc == scan.SCAN_FAILED_RC
+        assert not sarif.exists()
+        assert post.call_count == 0          # refused before any request
+        assert not gh_out.exists()           # no scan_ran output, so no upload
+
+    def test_an_unknown_fail_on_is_refused_without_a_key(self, tmp_path, monkeypatch):
+        # Validation comes before the NOT_RUN branch: a keyless run with a bad
+        # threshold is a broken configuration, not a skipped scan.
+        monkeypatch.chdir(tmp_path)
+        sarif = tmp_path / "warden_scan.sarif"
+        args = _args(out=str(tmp_path / "result.json"), sha="abc", pr="5", fail_on="CRITICAL",
+                     sarif=str(sarif), summary_file=str(tmp_path / "summary.md"))
+        with patch.object(scan, "_git", side_effect=self._mock_git(None)):
+            rc = scan.run_ci(args, "http://api", "", "github-ci")
+        assert rc == scan.SCAN_FAILED_RC
+        assert not sarif.exists()
+        assert not (tmp_path / "result.json").exists()
 
     def test_a_clean_scan_passes_with_a_valid_empty_log(self, tmp_path, monkeypatch):
         rc, sarif, _ = self._run(
@@ -849,8 +868,15 @@ class TestWorkflowIsAdvisory:
     def test_ci_default_is_none(self):
         text = self._text()
         assert "WARDEN_FAIL_ON:  ${{ github.event.inputs.fail_on || 'NONE' }}" in text
-        assert "--fail-on \"${{ github.event.inputs.fail_on || 'NONE' }}\"" in text
+        assert '--fail-on "$WARDEN_FAIL_ON"' in text
         assert re.search(r'options: \["NONE", "BLOCK", "HIGH"\]\s+default: "NONE"', text)
+
+    def test_no_expression_is_spliced_into_a_shell_step(self):
+        # Semgrep run-shell-injection: a ${{ }} inside run: becomes shell code, and
+        # workflow_dispatch inputs are free text. Event data goes through env only.
+        text = self._text()
+        for block in re.findall(r"run: \|\n((?:\s{10,}.*\n)+)", text):
+            assert "${{" not in block, block
 
     def test_the_scan_step_is_not_masked(self):
         # A failing scan (exit 2) must fail the job: nothing may swallow it, and no
