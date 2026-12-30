@@ -19,7 +19,7 @@ inputs:
     required: false
     default: https://api.shadow-warden-ai.com
   fail-on:
-    description: Minimum risk level to fail the job — BLOCK or HIGH.
+    description: Minimum risk level to fail the job — NONE (advisory), BLOCK or HIGH. A scan that could not be performed fails whatever the setting.
     required: false
     default: BLOCK
   tenant-id:

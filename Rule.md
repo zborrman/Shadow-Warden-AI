@@ -994,7 +994,7 @@ The GitHub Actions scan gate (`scripts/warden_github_scan.py`) applies the follo
 | CI-05 | Per-file diff is capped at 6,000 bytes. Content beyond the cap is truncated before scanning (not skipped). |
 | CI-06 | Commit message is capped at 2,000 characters. |
 | CI-07 | A maximum of 30 files are scanned per CI run. Files beyond the cap are counted as `files_skipped` but not scanned. |
-| CI-08 | `fail_on=BLOCK` (default): job fails only on BLOCK verdict. `fail_on=HIGH`: job fails on HIGH or BLOCK. MEDIUM/LOW always pass regardless of setting. |
+| CI-08 | `fail_on=NONE` (CI workflow default): findings never fail the job. `fail_on=BLOCK` (script default): job fails only on BLOCK verdict. `fail_on=HIGH`: job fails on HIGH or BLOCK. MEDIUM/LOW always pass. Whatever the setting, a scan that could not be performed (HTTP error, network, invalid SARIF) exits 2 and fails the job. |
 | CI-09 | Empty content (blank commit message or empty diff) returns `SKIP` verdict — never contributes to aggregate. |
 | CI-10 | API errors (connection refused, HTTP 4xx/5xx) return `ERROR` verdict. ERROR does not trigger fail-on threshold — scan is fail-open on infrastructure failure. |
 | CI-11 | PR comment is posted only when `github.event.pull_request.number` is non-empty. Push events produce a step summary but no PR comment. |

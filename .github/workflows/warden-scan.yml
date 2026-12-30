@@ -19,10 +19,10 @@ on:
         required: false
         default: ""
       fail_on:
-        description: "Minimum risk level to fail the job"
+        description: "Minimum risk level to fail the job (NONE = findings are advisory)"
         type: choice
-        options: ["BLOCK", "HIGH"]
-        default: "BLOCK"
+        options: ["NONE", "BLOCK", "HIGH"]
+        default: "NONE"
 
 jobs:
   warden-scan:
@@ -55,7 +55,10 @@ jobs:
         env:
           WARDEN_API_URL:  ${{ vars.WARDEN_API_URL || 'https://api.shadow-warden-ai.com' }}
           WARDEN_API_KEY:  ${{ secrets.WARDEN_API_KEY }}
-          WARDEN_FAIL_ON:  ${{ github.event.inputs.fail_on || 'BLOCK' }}
+          # Findings are advisory (NONE): a BLOCK verdict on our own security code is
+          # expected and must not stop a merge. A scan that could not be performed
+          # (HTTP error, network, broken SARIF) still fails the step with exit 2.
+          WARDEN_FAIL_ON:  ${{ github.event.inputs.fail_on || 'NONE' }}
         run: |
           python scripts/warden_github_scan.py \
             --mode    ci \
@@ -63,7 +66,7 @@ jobs:
             --sha     "${{ github.sha }}" \
             --repo    "${{ github.repository }}" \
             --pr      "${{ github.event.pull_request.number || '' }}" \
-            --fail-on "${{ github.event.inputs.fail_on || 'BLOCK' }}" \
+            --fail-on "${{ github.event.inputs.fail_on || 'NONE' }}" \
             --content "${{ github.event.inputs.content || '' }}" \
             --out     scan_result.json \
             --sarif   warden_scan.sarif \

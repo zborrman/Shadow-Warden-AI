@@ -33,7 +33,14 @@ Environment variables
   WARDEN_API_URL   Base URL of the Shadow Warden gateway (default: https://api.shadow-warden-ai.com)
   WARDEN_API_KEY   X-API-Key header value (required for Pro+ plans)
   WARDEN_TENANT_ID Tenant ID forwarded with every /filter call (default: github-ci)
-  WARDEN_FAIL_ON   Override --fail-on from environment (BLOCK or HIGH)
+  WARDEN_FAIL_ON   Override --fail-on from environment (NONE, BLOCK or HIGH)
+
+Exit codes (CI mode)
+────────────────────
+  0  scanned, or not run (no key); with --fail-on NONE findings are advisory
+  1  a finding reached --fail-on
+  2  the scan failed: an item got no answer (HTTP error, network), the SARIF
+     log is empty or invalid, or --fail-on is not NONE/BLOCK/HIGH
 """
 from __future__ import annotations
 
@@ -73,6 +80,17 @@ _RISK_ORDER = {"ALLOW": 0, "PASS": 0, "LOW": 1, "MEDIUM": 2,
 
 def risk_num(v: str) -> int:
     return _RISK_ORDER.get(v.upper(), 0)
+
+
+# `--fail-on NONE`: findings never fail the step (the CI default). A scan that
+# could not be performed still does: see SCAN_FAILED_RC.
+FAIL_ON_CHOICES = ("NONE", "BLOCK", "HIGH")
+SCAN_FAILED_RC = 2
+
+
+def findings_fail(agg: str, fail_on: str) -> bool:
+    """True when the aggregate verdict reaches the --fail-on threshold."""
+    return fail_on != "NONE" and risk_num(agg) >= risk_num(fail_on)
 
 
 def aggregate_verdict(verdicts: list[str]) -> str:
@@ -169,9 +187,14 @@ def normalize_response(data: dict, label: str) -> dict:
         str(s.get("kind")) if isinstance(s, dict) else str(s)
         for s in (data.get("secrets_found") or [])
     ]
+    verdict = str(data.get("risk_level") or "").upper()
+    if verdict not in _RISK_ORDER:
+        # A 200 without a known risk level is a contract change, not a clean
+        # result: scan_text turns this into an ERROR item, which fails the scan.
+        raise ValueError(f"gateway answered without a known risk_level: {verdict or 'none'!r}")
     return {
         "label":           label,
-        "verdict":         str(data.get("risk_level") or "LOW").upper(),
+        "verdict":         verdict,
         "allowed":         data.get("allowed"),
         "flags":           flags,
         "secrets_found":   secrets,
@@ -323,6 +346,36 @@ def _sarif_level(verdict: str) -> str:
     return _SARIF_LEVEL.get(verdict.upper(), "note")
 
 
+def sarif_problem(path: str) -> str | None:
+    """Why the SARIF file at `path` cannot be uploaded, or None when it can.
+
+    A clean scan writes a valid log with an empty `results` list: that one is
+    fine, it is what closes alerts a later commit fixed. An empty file, broken
+    JSON, a wrong version or a log without a run is a broken scan.
+    """
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        return f"cannot read {path}: {exc}"
+    if not raw.strip():
+        return f"{path} is empty"
+    try:
+        log = json.loads(raw)
+    except ValueError as exc:
+        return f"{path} is not JSON: {exc}"
+    if not isinstance(log, dict) or log.get("version") != "2.1.0":
+        return f"{path} is not a SARIF 2.1.0 log"
+    runs = log.get("runs")
+    if not isinstance(runs, list) or not runs:
+        return f"{path} has no run"
+    run = runs[0]
+    if not isinstance(run, dict) or not isinstance(run.get("results"), list):
+        return f"{path} run has no results list"
+    if not ((run.get("tool") or {}).get("driver") or {}).get("name"):
+        return f"{path} run names no tool"
+    return None
+
+
 def build_sarif(results: list[dict], meta: dict) -> dict:
     """Render scan results as a SARIF 2.1.0 log for the GitHub Security tab.
 
@@ -410,8 +463,17 @@ def run_ci(args: argparse.Namespace, api_url: str, api_key: str, tenant_id: str)
         print(f"  {filename} -> {r.get('verdict','?')}")
 
     # Aggregate. Without a key nothing was checked: say so, never "0 BLOCK".
+    # An item the gateway did not answer (401/403/422/429/5xx, timeout, network,
+    # a response without a known risk level) was not checked: the aggregate is
+    # ERROR, so the summary and PR comment never headline a partial scan as clean.
     not_run = not api_key
-    agg = NOT_RUN if not_run else aggregate_verdict([r.get("verdict","ALLOW") for r in results])
+    errors = [r for r in results if str(r.get("verdict", "")).upper() == "ERROR"]
+    if not_run:
+        agg = NOT_RUN
+    elif errors:
+        agg = "ERROR"
+    else:
+        agg = aggregate_verdict([r.get("verdict", "ALLOW") for r in results])
     print(f"\nAggregate verdict: {agg}")
 
     # Write result file
@@ -451,25 +513,56 @@ def run_ci(args: argparse.Namespace, api_url: str, api_key: str, tenant_id: str)
         comment = build_pr_comment(results, agg, meta)
         Path("warden_pr_comment.md").write_text(comment, encoding="utf-8")
 
+    # A scan with unanswered items fails the step whatever --fail-on says, and
+    # writes no SARIF: a log missing those files would close their open alerts
+    # as if they had been checked and found clean.
     # SARIF for the GitHub Code Scanning tab. Emitted even when empty after a real
     # scan (upload-sarif needs a valid file to clear alerts a clean run fixed), but
     # never after a scan that did not run: an empty SARIF would close real alerts
     # as if the code had been checked and found clean.
-    if args.sarif and not not_run:
+    sarif_error: str | None = None
+    if args.sarif and (not_run or errors):
+        # No fresh log for this run: remove any file already at that path (a
+        # checked-in or leftover one), so the upload step cannot send it as
+        # this commit's result.
+        Path(args.sarif).unlink(missing_ok=True)
+    if args.sarif and not not_run and not errors:
         sarif = build_sarif(results, meta)
         Path(args.sarif).write_text(json.dumps(sarif, indent=2), encoding="utf-8")
-        print(f"  wrote SARIF ({len(sarif['runs'][0]['results'])} findings) -> {args.sarif}")
+        sarif_error = sarif_problem(args.sarif)
+        if sarif_error is None:
+            print(f"  wrote SARIF ({len(sarif['runs'][0]['results'])} findings) -> {args.sarif}")
 
     if not_run:
         print(f"\nWarden scan NOT RUN: {NOT_RUN_REASON}", file=sys.stderr)
         return 0
 
+    if errors:
+        for r in errors:
+            print(f"::error title=Warden scan failed::{r.get('label', '?')}: "
+                  f"{str(r.get('error', 'no answer'))[:300]}")
+        print(f"\n✖ Warden scan could not check {len(errors)} item(s); no SARIF written",
+              file=sys.stderr)
+        return SCAN_FAILED_RC
+
+    if sarif_error:
+        print(f"::error title=Warden scan SARIF::{sarif_error}")
+        return SCAN_FAILED_RC
+
     fail_on = (args.fail_on or os.getenv("WARDEN_FAIL_ON", "BLOCK")).upper()
-    if risk_num(agg) >= risk_num(fail_on):
+    if fail_on not in FAIL_ON_CHOICES:
+        print(f"::error title=Warden scan::--fail-on must be one of {FAIL_ON_CHOICES}, "
+              f"got {fail_on!r}")
+        return SCAN_FAILED_RC
+    if findings_fail(agg, fail_on):
         print(f"\n✖ Warden scan FAILED (verdict={agg} ≥ fail_on={fail_on})", file=sys.stderr)
         return 1
 
-    print(f"\nOK Warden scan PASSED (verdict={agg})")
+    if risk_num(agg) >= risk_num("HIGH"):
+        flagged = sum(1 for r in results if risk_num(r.get("verdict", "")) >= risk_num("HIGH"))
+        print(f"::warning title=Warden scan::{flagged} item(s) at {agg}; "
+              f"advisory only (fail_on={fail_on}). See the PR comment and Code Scanning.")
+    print(f"\nOK Warden scan PASSED (verdict={agg}, fail_on={fail_on})")
     return 0
 
 
@@ -501,7 +594,7 @@ def run_pre_commit(args: argparse.Namespace, api_url: str, api_key: str, tenant_
         detail = f" — {', '.join(flags[:3])}" if flags else ""
         print(f"{icon} Shadow Warden [{r['label']}]: {v}{detail}")
 
-    if risk_num(agg) >= risk_num(fail_on):
+    if findings_fail(agg, fail_on):
         print(f"\n✖ Commit blocked by Shadow Warden (verdict={agg}, threshold={fail_on})")
         print("  Review the flagged content above and retry, or set WARDEN_FAIL_ON=HIGH to allow MEDIUM findings.")
         return 1
@@ -519,7 +612,7 @@ def main() -> None:
     parser.add_argument("--repo",         default="")
     parser.add_argument("--pr",           default="")
     parser.add_argument("--content",      default="",  help="Override text to scan")
-    parser.add_argument("--fail-on",      default="",  help="BLOCK or HIGH (default: BLOCK)")
+    parser.add_argument("--fail-on",      default="",  help="NONE, BLOCK or HIGH (default: BLOCK; the CI workflow passes NONE)")
     parser.add_argument("--out",          default="scan_result.json")
     parser.add_argument("--sarif",        default="",  help="Path to write SARIF 2.1.0 for Code Scanning")
     parser.add_argument("--summary-file", default="",  help="Path to append GitHub step summary")
