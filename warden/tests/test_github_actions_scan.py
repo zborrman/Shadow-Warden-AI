@@ -659,3 +659,228 @@ class TestSarif:
         sarif = scan.build_sarif([self._res("ok.py", "ALLOW")], {"sha": "s"})
         assert sarif["runs"][0]["results"] == []
         assert sarif["version"] == "2.1.0"  # still valid so upload clears stale alerts
+
+
+# ── Advisory findings, failing scans (CI default --fail-on NONE) ─────────────
+
+_WORKFLOW = Path(__file__).parents[2] / ".github" / "workflows" / "warden-scan.yml"
+
+
+def _http_response(status: int, body: dict | None = None):
+    """A real httpx.Response, so raise_for_status() behaves as in the job."""
+    import httpx
+
+    return httpx.Response(status, json=body if body is not None else {"detail": "x"},
+                          request=httpx.Request("POST", "http://api/filter"))
+
+
+class TestAdvisoryFindingsAndFailingScans:
+    def _mock_git(self, files=None):
+        return TestRunCI()._mock_git(files=files)
+
+    def _run(self, tmp_path, monkeypatch, *, fail_on="NONE", post_kwargs, files=None, pr="5"):
+        monkeypatch.chdir(tmp_path)
+        gh_out = tmp_path / "gh_output"
+        monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+        sarif = tmp_path / "warden_scan.sarif"
+        args = _args(out=str(tmp_path / "result.json"), sha="abc", pr=pr, fail_on=fail_on,
+                     sarif=str(sarif), summary_file=str(tmp_path / "summary.md"))
+        with patch.object(scan, "_git", side_effect=self._mock_git(files)), \
+             patch("httpx.post", **post_kwargs):
+            rc = scan.run_ci(args, "http://api", "key", "github-ci")
+        return rc, sarif, gh_out
+
+    def test_a_block_finding_is_advisory_under_none(self, tmp_path, monkeypatch, capsys):
+        rc, sarif, gh_out = self._run(
+            tmp_path, monkeypatch,
+            post_kwargs={"return_value": _http_response(200, _gateway_response(blocked=True))})
+        assert rc == 0
+        assert gh_out.read_text() == "scan_ran=true\n"
+        assert (tmp_path / "warden_pr_comment.md").exists()           # one PR comment
+        assert scan.sarif_problem(str(sarif)) is None
+        levels = {r["level"] for r in json.loads(sarif.read_text())["runs"][0]["results"]}
+        assert levels == {"error"}                                    # still reported
+        assert "::warning title=Warden scan::" in capsys.readouterr().out
+
+    def test_the_same_finding_still_fails_under_block(self, tmp_path, monkeypatch):
+        rc, sarif, _ = self._run(
+            tmp_path, monkeypatch, fail_on="BLOCK",
+            post_kwargs={"return_value": _http_response(200, _gateway_response(blocked=True))})
+        assert rc == 1
+        assert scan.sarif_problem(str(sarif)) is None
+
+    @pytest.mark.parametrize("status", [401, 403, 422, 429, 500, 502, 503])
+    @pytest.mark.parametrize("fail_on", ["NONE", "BLOCK"])
+    def test_an_http_error_fails_the_scan(self, tmp_path, monkeypatch, capsys, status, fail_on):
+        rc, sarif, gh_out = self._run(
+            tmp_path, monkeypatch, fail_on=fail_on,
+            post_kwargs={"return_value": _http_response(status)})
+        assert rc == scan.SCAN_FAILED_RC
+        assert not sarif.exists()            # no partial log closing real alerts
+        assert gh_out.read_text() == "scan_ran=true\n"
+        assert "::error title=Warden scan failed::" in capsys.readouterr().out
+        result = json.loads((tmp_path / "result.json").read_text())
+        assert {r["verdict"] for r in result["results"]} == {"ERROR"}
+
+    def test_a_failed_scan_leaves_no_stale_sarif(self, tmp_path, monkeypatch):
+        stale = tmp_path / "warden_scan.sarif"
+        stale.write_text(json.dumps(scan.build_sarif([], {"sha": "old"})), encoding="utf-8")
+        rc, sarif, _ = self._run(tmp_path, monkeypatch,
+                                 post_kwargs={"return_value": _http_response(503)})
+        assert rc == scan.SCAN_FAILED_RC
+        assert not sarif.exists()
+
+    @pytest.mark.parametrize("level", ["low", "medium", "high", "block"])
+    def test_every_gateway_risk_level_is_read(self, tmp_path, monkeypatch, level):
+        from warden.schemas import RiskLevel
+
+        assert {r.value for r in RiskLevel} == {"low", "medium", "high", "block"}
+        body = _gateway_response(blocked=level == "block") | {"risk_level": level}
+        rc, sarif, _ = self._run(tmp_path, monkeypatch,
+                                 post_kwargs={"return_value": _http_response(200, body)})
+        assert rc == 0                                   # advisory under NONE
+        assert scan.sarif_problem(str(sarif)) is None    # written and validated
+        assert json.loads((tmp_path / "result.json").read_text())["aggregate_verdict"] == level.upper()
+
+    def test_a_network_error_fails_the_scan(self, tmp_path, monkeypatch):
+        import httpx
+
+        rc, sarif, _ = self._run(
+            tmp_path, monkeypatch,
+            post_kwargs={"side_effect": httpx.ConnectError("connection refused")})
+        assert rc == scan.SCAN_FAILED_RC
+        assert not sarif.exists()
+
+    def test_one_unanswered_item_fails_the_whole_scan(self, tmp_path, monkeypatch):
+        answers = iter([_http_response(200, _gateway_response(blocked=False)),
+                        _http_response(200, _gateway_response(blocked=False)),
+                        _http_response(503)])
+        rc, sarif, _ = self._run(
+            tmp_path, monkeypatch, files=["a.py", "b.py"],
+            post_kwargs={"side_effect": lambda *a, **k: next(answers)})
+        assert rc == scan.SCAN_FAILED_RC
+        assert not sarif.exists()
+        # The two answered items were LOW; the headline must still say ERROR.
+        assert json.loads((tmp_path / "result.json").read_text())["aggregate_verdict"] == "ERROR"
+        comment = (tmp_path / "warden_pr_comment.md").read_text(encoding="utf-8")
+        assert comment.splitlines()[0] == "## ❌ Shadow Warden AI — ERROR"
+        assert "— ERROR" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("body", [{}, {"risk_level": "weird"}, {"risk_level": None},
+                                      {"allowed": True, "filtered_content": "x"}])
+    def test_a_200_without_a_known_risk_level_fails_the_scan(self, tmp_path, monkeypatch, body):
+        # The last three scanner defects were all contract drift; a 200 the script
+        # cannot read is not a clean result and must not close alerts.
+        rc, sarif, _ = self._run(tmp_path, monkeypatch,
+                                 post_kwargs={"return_value": _http_response(200, body)})
+        assert rc == scan.SCAN_FAILED_RC
+        assert not sarif.exists()
+        assert json.loads((tmp_path / "result.json").read_text())["aggregate_verdict"] == "ERROR"
+
+    def test_a_broken_sarif_fails_the_scan(self, tmp_path, monkeypatch, capsys):
+        with patch.object(scan, "build_sarif", return_value={"version": "2.1.0", "runs": []}):
+            rc, sarif, _ = self._run(
+                tmp_path, monkeypatch,
+                post_kwargs={"return_value": _http_response(200, _gateway_response(blocked=False))})
+        assert rc == scan.SCAN_FAILED_RC
+        assert "::error title=Warden scan SARIF::" in capsys.readouterr().out
+        # The rejected log is removed, so the upload step finds nothing to send.
+        assert not sarif.exists()
+
+    def test_an_unknown_fail_on_is_refused(self, tmp_path, monkeypatch):
+        (tmp_path / "warden_scan.sarif").write_text("{}", encoding="utf-8")   # stale
+        post = MagicMock(return_value=_http_response(200, _gateway_response(blocked=False)))
+        rc, sarif, gh_out = self._run(tmp_path, monkeypatch, fail_on="CRITICAL",
+                                      post_kwargs={"new": post})
+        assert rc == scan.SCAN_FAILED_RC
+        assert not sarif.exists()
+        assert post.call_count == 0          # refused before any request
+        assert not gh_out.exists()           # no scan_ran output, so no upload
+
+    def test_an_unknown_fail_on_is_refused_without_a_key(self, tmp_path, monkeypatch):
+        # Validation comes before the NOT_RUN branch: a keyless run with a bad
+        # threshold is a broken configuration, not a skipped scan.
+        monkeypatch.chdir(tmp_path)
+        sarif = tmp_path / "warden_scan.sarif"
+        args = _args(out=str(tmp_path / "result.json"), sha="abc", pr="5", fail_on="CRITICAL",
+                     sarif=str(sarif), summary_file=str(tmp_path / "summary.md"))
+        with patch.object(scan, "_git", side_effect=self._mock_git(None)):
+            rc = scan.run_ci(args, "http://api", "", "github-ci")
+        assert rc == scan.SCAN_FAILED_RC
+        assert not sarif.exists()
+        assert not (tmp_path / "result.json").exists()
+
+    def test_a_clean_scan_passes_with_a_valid_empty_log(self, tmp_path, monkeypatch):
+        rc, sarif, _ = self._run(
+            tmp_path, monkeypatch,
+            post_kwargs={"return_value": _http_response(200, _gateway_response(blocked=False))})
+        assert rc == 0
+        assert scan.sarif_problem(str(sarif)) is None
+        assert json.loads(sarif.read_text())["runs"][0]["results"] == []
+
+    def test_no_key_still_skips_without_a_call(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        args = _args(out=str(tmp_path / "result.json"), sha="abc", fail_on="NONE",
+                     sarif=str(tmp_path / "warden_scan.sarif"))
+        with patch.object(scan, "_git", side_effect=self._mock_git()), \
+             patch("httpx.post") as post:
+            assert scan.run_ci(args, "http://api", "", "github-ci") == 0
+        post.assert_not_called()
+        assert not (tmp_path / "warden_scan.sarif").exists()
+
+    def test_pre_commit_honours_none(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        args = _args(mode="pre-commit", fail_on="NONE")
+        with patch.object(scan, "_git", return_value="+ some staged change"), \
+             patch("httpx.post", return_value=_http_response(200, _gateway_response(blocked=True))):
+            assert scan.run_pre_commit(args, "http://api", "key", "github-ci") == 0
+
+
+class TestSarifProblem:
+    @pytest.mark.parametrize("text, expected", [
+        ("", "empty"),
+        ("   \n", "empty"),
+        ("{not json", "not JSON"),
+        ('{"version": "2.0.0", "runs": [{}]}', "SARIF 2.1.0"),
+        ('{"version": "2.1.0"}', "no run"),
+        ('{"version": "2.1.0", "runs": []}', "no run"),
+        ('{"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "x"}}}]}', "results"),
+        ('{"version": "2.1.0", "runs": [{"results": []}]}', "tool"),
+    ])
+    def test_broken_logs_are_named(self, tmp_path, text, expected):
+        path = tmp_path / "s.sarif"
+        path.write_text(text, encoding="utf-8")
+        assert expected in (scan.sarif_problem(str(path)) or "")
+
+    def test_a_missing_file_is_a_problem(self, tmp_path):
+        assert "cannot read" in scan.sarif_problem(str(tmp_path / "absent.sarif"))
+
+    def test_the_scripts_own_log_is_valid(self, tmp_path):
+        path = tmp_path / "s.sarif"
+        path.write_text(json.dumps(scan.build_sarif([], {"sha": "s"})), encoding="utf-8")
+        assert scan.sarif_problem(str(path)) is None
+
+
+class TestWorkflowIsAdvisory:
+    def _text(self) -> str:
+        return _WORKFLOW.read_text(encoding="utf-8")
+
+    def test_ci_default_is_none(self):
+        text = self._text()
+        assert "WARDEN_FAIL_ON:  ${{ github.event.inputs.fail_on || 'NONE' }}" in text
+        assert '--fail-on "$WARDEN_FAIL_ON"' in text
+        assert re.search(r'options: \["NONE", "BLOCK", "HIGH"\]\s+default: "NONE"', text)
+
+    def test_no_expression_is_spliced_into_a_shell_step(self):
+        # Semgrep run-shell-injection: a ${{ }} inside run: becomes shell code, and
+        # workflow_dispatch inputs are free text. Event data goes through env only.
+        text = self._text()
+        for block in re.findall(r"run: \|\n((?:\s{10,}.*\n)+)", text):
+            assert "${{" not in block, block
+
+    def test_the_scan_step_is_not_masked(self):
+        # A failing scan (exit 2) must fail the job: nothing may swallow it, and no
+        # path filter may keep the job from running on some PRs.
+        text = self._text()
+        assert "continue-on-error" not in text
+        assert "paths-ignore" not in text and "paths:" not in text
