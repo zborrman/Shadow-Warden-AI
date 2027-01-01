@@ -32,28 +32,46 @@
  *   BASE_URL     gateway                                       (default http://warden:8001)
  *   PORTAL_URL   portal (storefront pages)                     (default http://portal:3001)
  *   WARDEN_API_KEY  key of the test tenant                     (filter)
- *   TENANT_ID       that key's tenant; the body names it, and the gateway
- *                   refuses a body naming another tenant      (filter)
+ *   TENANT_ID       that key's tenant                         (filter)
+ *                   /filter records the request under the tenant the KEY
+ *                   maps to and ignores a tenant named in the body, so a
+ *                   wrong TENANT_ID would send the run, its billing rows and
+ *                   the Evolution exclusion to different tenants. setup()
+ *                   asks GET /billing/quota which tenant the key belongs to
+ *                   and refuses to start unless it is TENANT_ID.
  *   STORE_SLUG      a published store                         (storefront)
  *   PORTAL_TOKEN    access token of a test portal account     (portal; lives 60 min)
  *
  * Before a run on the production host: add the test tenant to
  * EVOLUTION_EXCLUDED_TENANTS in .env, listing github-ci as well (the value
  * replaces the compose default, it does not add to it), e.g.
- * EVOLUTION_EXCLUDED_TENANTS=github-ci,loadtest-20261229, then
- * `docker compose restart warden`. The first-block abort below is the first
- * guard; this keeps the Evolution Engine's model away from the run as well.
+ * EVOLUTION_EXCLUDED_TENANTS=github-ci,loadtest-20261229, then recreate the
+ * container - `docker compose restart` keeps the old environment:
+ *   docker compose up -d --no-deps --force-recreate warden
+ *   docker compose exec -T warden printenv EVOLUTION_EXCLUDED_TENANTS
+ * and start only when the second command prints the new list. The first-block
+ * abort below is the first guard; this keeps the Evolution Engine's model away
+ * from the run as well.
  *
- * Cleanup after the run, all by the test tenant's id:
+ * Cleanup after the run, all by the test tenant's id, in this order:
  *   1. remove its entry from data/api_keys.json;
  *   2. remove it from EVOLUTION_EXCLUDED_TENANTS in .env: set the line back to
  *      github-ci, or delete the line so the compose default (github-ci) applies;
- *   3. delete its rows from warden_core.filter_events (Postgres) and from
+ *   3. `docker compose up -d --no-deps --force-recreate warden`, so all four
+ *      workers drop the key and the excluded-tenant list (both are read once at
+ *      start; a plain restart keeps the old environment), then check
+ *      `printenv EVOLUTION_EXCLUDED_TENANTS` in the container as above;
+ *   4. let billing catch up before deleting its totals: billing_daily is
+ *      rebuilt from the request journal (LOGS_PATH) past a watermark, and the
+ *      gateway aggregates on start and every BILLING_AGG_INTERVAL (60 s).
+ *      Wait two minutes, then check that `SELECT last_ts FROM agg_watermark`
+ *      in /warden/data/billing.db is later than the run's last request;
+ *      deleting earlier lets a pending journal line recreate the row;
+ *   5. delete its rows from warden_core.filter_events (Postgres) and from
  *      billing_daily (/warden/data/billing.db), and the Redis key
- *      warden:quota:req:<tenant>:<YYYY-MM>;
- *   4. `docker compose restart warden`, so all four workers drop the key and
- *      the excluded-tenant list (both are read once at start);
- *   5. check the removed key is refused: POST /filter with it answers 401.
+ *      warden:quota:req:<tenant>:<YYYY-MM>; the journal lines stay, behind the
+ *      watermark, and are never aggregated again;
+ *   6. check the removed key is refused: POST /filter with it answers 401.
  * Nothing else needs cleaning: /filter writes no GSAM observation and nothing
  * to ClickHouse (only agent tool dispatch does, warden/sac/guard.py), and an
  * allowed request records no ERS event. Two kinds of Redis key expire by
@@ -127,11 +145,14 @@ export const options = {
     checks: [{ threshold: "rate>0.99", ...ABORT }],
     // A blocked /filter request starts paid and outward work. One is too many.
     filter_blocked: [{ threshold: "count<1", abortOnFail: true }],
+    // A bypass reply means the filter did not run at all.
+    filter_bypassed: [{ threshold: "count<1", abortOnFail: true }],
   },
   summaryTrendStats: ["avg", "p(50)", "p(95)", "p(99)", "max"],
 };
 
 const filterBlocked = new Counter("filter_blocked");
+const filterBypassed = new Counter("filter_bypassed");
 
 // Plain business text with nothing a detector should flag: no addresses,
 // numbers that look like cards, keys, or instructions to a model.
@@ -146,11 +167,37 @@ function nonce() {
   return `${exec.vu.idInTest}-${exec.scenario.iterationInTest}-${Date.now()}`;
 }
 
+// Replies that pass without the pipeline having run: the circuit breaker is
+// open, or the pipeline hit its emergency timeout. Both answer 200 with
+// allowed: true, so a run that counted them would measure the bypass, not the
+// filter - and each one also sends an outward bypass webhook.
+const BYPASS_REASONS = ["circuit_breaker:", "emergency_bypass:"];
+
+export function setup() {
+  if (TARGET !== "filter") return;
+  const res = http.get(`${BASE_URL}/billing/quota`, {
+    headers: { "X-API-Key": __ENV.WARDEN_API_KEY },
+    tags: { name: "key_tenant" },
+    timeout: "10s",
+  });
+  let owner = null;
+  if (res.status === 200) {
+    try { owner = res.json("tenant_id"); } catch (_) { owner = null; }
+  }
+  if (owner !== __ENV.TENANT_ID) {
+    // The name is only printed when the key answered; no key text is logged.
+    throw new Error(res.status === 200
+      ? `WARDEN_API_KEY belongs to tenant ${owner}, not TENANT_ID=${__ENV.TENANT_ID}: not starting`
+      : `cannot confirm the key's tenant: GET /billing/quota answered ${res.status}: not starting`);
+  }
+}
+
 function filterOnce() {
   const text = CLEAN[exec.scenario.iterationInTest % CLEAN.length];
   const body = JSON.stringify({
     // The trailing reference makes each body unique, so the cache is missed.
     content: `${text} Reference ${nonce()}.`,
+    // Informational only: the key decides the tenant (checked in setup()).
     tenant_id: __ENV.TENANT_ID,
     context: { source: "capacity_test" },
   });
@@ -160,8 +207,15 @@ function filterOnce() {
     timeout: "10s",
   });
   let allowed = null;
+  let reason = "";
   if (res.status === 200) {
     try { allowed = res.json("allowed"); } catch (_) { allowed = null; }
+    try { reason = String(res.json("reason") || ""); } catch (_) { reason = ""; }
+  }
+  const bypassed = BYPASS_REASONS.some((p) => reason.startsWith(p));
+  if (bypassed) {
+    filterBypassed.add(1);
+    exec.test.abort(`a /filter reply was a bypass (${reason}): the pipeline is degraded, stop`);
   }
   if (allowed === false) {
     filterBlocked.add(1);
@@ -172,6 +226,7 @@ function filterOnce() {
   check(res, {
     "filter 200": (r) => r.status === 200,
     "filter allowed": () => allowed === true,
+    "filter not bypassed": () => !bypassed,
   });
 }
 
