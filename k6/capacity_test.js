@@ -54,24 +54,30 @@
  * from the run as well.
  *
  * Cleanup after the run, all by the test tenant's id, in this order:
- *   1. remove its entry from data/api_keys.json;
- *   2. remove it from EVOLUTION_EXCLUDED_TENANTS in .env: set the line back to
- *      github-ci, or delete the line so the compose default (github-ci) applies;
- *   3. `docker compose up -d --no-deps --force-recreate warden`, so all four
- *      workers drop the key and the excluded-tenant list (both are read once at
- *      start; a plain restart keeps the old environment), then check
+ *   1. let billing catch up: billing_daily is rebuilt from the request journal
+ *      (LOGS_PATH) past a watermark, and the gateway aggregates on start and
+ *      every BILLING_AGG_INTERVAL (60 s). Wait two minutes, then check that
+ *      `SELECT last_ts FROM agg_watermark` in /warden/data/billing.db is later
+ *      than the run's last request;
+ *   2. `docker compose stop warden`. Each of the four workers aggregates on its
+ *      own with a process-local lock, so a late worker can recreate a row
+ *      deleted while it runs; with the gateway stopped none can. The gateway
+ *      answers nothing from here to step 6 (about a minute);
+ *   3. check the watermark again, with the gateway stopped (data/ is a bind
+ *      mount, so read /opt/shadow-warden/data/billing.db from the host, or use
+ *      `docker compose run --rm --no-deps warden python3 -c ...`);
+ *   4. delete its rows from billing_daily (billing.db) and from
+ *      warden_core.filter_events (Postgres), and the Redis key
+ *      warden:quota:req:<tenant>:<YYYY-MM>. The journal lines stay behind the
+ *      watermark; on start the gateway aggregates only what is newer;
+ *   5. remove its entry from data/api_keys.json, and remove it from
+ *      EVOLUTION_EXCLUDED_TENANTS in .env: set the line back to github-ci, or
+ *      delete the line so the compose default (github-ci) applies;
+ *   6. `docker compose up -d --no-deps --force-recreate warden` - one start
+ *      that brings the gateway back and rereads the key file and .env (a plain
+ *      restart keeps the old environment) - then check
  *      `printenv EVOLUTION_EXCLUDED_TENANTS` in the container as above;
- *   4. let billing catch up before deleting its totals: billing_daily is
- *      rebuilt from the request journal (LOGS_PATH) past a watermark, and the
- *      gateway aggregates on start and every BILLING_AGG_INTERVAL (60 s).
- *      Wait two minutes, then check that `SELECT last_ts FROM agg_watermark`
- *      in /warden/data/billing.db is later than the run's last request;
- *      deleting earlier lets a pending journal line recreate the row;
- *   5. delete its rows from warden_core.filter_events (Postgres) and from
- *      billing_daily (/warden/data/billing.db), and the Redis key
- *      warden:quota:req:<tenant>:<YYYY-MM>; the journal lines stay, behind the
- *      watermark, and are never aggregated again;
- *   6. check the removed key is refused: POST /filter with it answers 401.
+ *   7. check the removed key is refused: POST /filter with it answers 401.
  * Nothing else needs cleaning: /filter writes no GSAM observation and nothing
  * to ClickHouse (only agent tool dispatch does, warden/sac/guard.py), and an
  * allowed request records no ERS event. Two kinds of Redis key expire by
@@ -141,7 +147,11 @@ export const options = {
   scenarios: { [`${TARGET}_${PHASE}`]: scenario() },
   thresholds: {
     http_req_failed: [{ threshold: "rate<0.01", ...ABORT }],
-    http_req_duration: [{ threshold: "p(95)<2000", ...ABORT }],
+    // setup() sends one GET /billing/quota (tagged key_tenant) before a
+    // filter run; in a one-request dry run that sample would pull p(95) down,
+    // so for filter the gate counts only the /filter requests.
+    [TARGET === "filter" ? "http_req_duration{name:filter}" : "http_req_duration"]:
+      [{ threshold: "p(95)<2000", ...ABORT }],
     checks: [{ threshold: "rate>0.99", ...ABORT }],
     // A blocked /filter request starts paid and outward work. One is too many.
     filter_blocked: [{ threshold: "count<1", abortOnFail: true }],
