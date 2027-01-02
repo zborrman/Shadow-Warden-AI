@@ -335,9 +335,15 @@ def build_pr_comment(results: list[dict], agg: str, meta: dict) -> str:
 
 # ── SARIF (GitHub Code Scanning) ──────────────────────────────────────────────
 
-# Map Warden verdicts to SARIF levels. SARIF only has error/warning/note/none;
-# BLOCK/HIGH → error, MEDIUM/FLAG → warning, everything else → note.
-_SARIF_LEVEL = {"BLOCK": "error", "HIGH": "error", "MEDIUM": "warning",
+# Map Warden verdicts to SARIF levels. SARIF only has error/warning/note/none.
+# The scan is advisory in CI (--fail-on NONE), so no verdict is written as
+# "error": GitHub fails the code-scanning check run ("ShadowWardenAI") on an
+# error-level alert, which made a finding the job itself reports as advisory
+# turn the pull request red. BLOCK/HIGH/MEDIUM/FLAG → warning, the rest → note;
+# the verdict stays in the rule id and the message. Whether a finding fails
+# the build is decided by --fail-on alone. No result carries a
+# security-severity property either, which GitHub would judge on its own.
+_SARIF_LEVEL = {"BLOCK": "warning", "HIGH": "warning", "MEDIUM": "warning",
                 "FLAG": "warning", "LOW": "note", "ALLOW": "note",
                 "PASS": "note", "SKIP": "none", "ERROR": "warning"}
 

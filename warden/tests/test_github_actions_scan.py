@@ -346,7 +346,7 @@ class TestTheGatewaysRealResponse:
         sarif = json.loads((d / "warden_scan.sarif").read_text())
         assert sarif["version"] == "2.1.0"
         findings = sarif["runs"][0]["results"]
-        assert findings and {f["level"] for f in findings} == {"error"}
+        assert findings and {f["level"] for f in findings} == {"warning"}
         assert any("prompt_injection" in f["message"]["text"] for f in findings)
 
     def test_a_clean_response_passes_with_an_empty_sarif(self, tmp_path, monkeypatch):
@@ -641,7 +641,7 @@ class TestSarif:
         assert sarif["version"] == "2.1.0"
         assert sarif["runs"][0]["tool"]["driver"]["name"] == "ShadowWardenAI"
         row = sarif["runs"][0]["results"][0]
-        assert row["level"] == "error"
+        assert row["level"] == "warning"
         assert row["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "x.py"
 
     def test_logical_labels_map_to_placeholder_uri(self):
@@ -650,10 +650,24 @@ class TestSarif:
         assert uri == ".github/warden-scan"
 
     def test_level_mapping(self):
-        assert scan._sarif_level("BLOCK") == "error"
-        assert scan._sarif_level("HIGH") == "error"
+        assert scan._sarif_level("BLOCK") == "warning"
+        assert scan._sarif_level("HIGH") == "warning"
         assert scan._sarif_level("MEDIUM") == "warning"
         assert scan._sarif_level("LOW") == "note"
+
+    def test_no_verdict_is_written_at_a_level_that_fails_the_check_run(self):
+        # GitHub fails the ShadowWardenAI code-scanning check on an error-level
+        # alert, or on a security-severity it rates high. The scan is advisory:
+        # only --fail-on may fail a build, so neither may appear in the log.
+        verdicts = list(scan._SARIF_LEVEL) + ["SOMETHING_NEW"]
+        assert all(scan._sarif_level(v) != "error" for v in verdicts)
+        sarif = scan.build_sarif([self._res(f"{v}.py", v) for v in verdicts], {"sha": "s"})
+        run = sarif["runs"][0]
+        assert run["results"]
+        assert all(r["level"] != "error" for r in run["results"])
+        for rule in run["tool"]["driver"].get("rules", []):
+            assert rule["defaultConfiguration"]["level"] != "error"
+        assert "security-severity" not in json.dumps(sarif)
 
     def test_clean_run_emits_empty_valid_sarif(self):
         sarif = scan.build_sarif([self._res("ok.py", "ALLOW")], {"sha": "s"})
@@ -699,7 +713,7 @@ class TestAdvisoryFindingsAndFailingScans:
         assert (tmp_path / "warden_pr_comment.md").exists()           # one PR comment
         assert scan.sarif_problem(str(sarif)) is None
         levels = {r["level"] for r in json.loads(sarif.read_text())["runs"][0]["results"]}
-        assert levels == {"error"}                                    # still reported
+        assert levels == {"warning"}                                  # still reported
         assert "::warning title=Warden scan::" in capsys.readouterr().out
 
     def test_the_same_finding_still_fails_under_block(self, tmp_path, monkeypatch):
