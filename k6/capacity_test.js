@@ -43,16 +43,15 @@
  *   PORTAL_TOKEN    access token of a test portal account     (portal; lives 60 min)
  *
  * Before a run on the production host, add the test tenant to
- * EVOLUTION_EXCLUDED_TENANTS in .env without dropping anyone already on it:
- *   1. save the line as it is now, or note that there is none:
- *        grep '^EVOLUTION_EXCLUDED_TENANTS=' .env > /root/evolution-excluded.before
- *      (an empty file means the line did not exist);
- *   2. if the line exists, append the test tenant to its list, e.g.
- *      github-ci,service-a -> github-ci,service-a,loadtest-20261229; if it
- *      does not, add EVOLUTION_EXCLUDED_TENANTS=github-ci,loadtest-20261229 -
- *      a value in .env replaces the compose default (github-ci), it does not
- *      add to it;
- *   3. recreate the container - `docker compose restart` keeps the old
+ * EVOLUTION_EXCLUDED_TENANTS in .env without dropping anyone already on it.
+ * From /opt/shadow-warden:
+ *   1. python3 k6/evolution_exclusion.py add loadtest-20261229
+ *      It copies .env to .env.pre-loadtest, then rewrites the line compose
+ *      reads (export, spaces, quotes and a trailing comment are understood)
+ *      to the current list plus the test tenant, once. An empty value or no
+ *      line means compose used its default, so the list starts at github-ci:
+ *      a value in .env replaces that default, it does not add to it;
+ *   2. recreate the container - `docker compose restart` keeps the old
  *      environment:
  *        docker compose up -d --no-deps --force-recreate warden
  *        docker compose exec -T warden printenv EVOLUTION_EXCLUDED_TENANTS
@@ -77,17 +76,15 @@
  *      warden_core.filter_events (Postgres), and the Redis key
  *      warden:quota:req:<tenant>:<YYYY-MM>. The journal lines stay behind the
  *      watermark; on start the gateway aggregates only what is newer;
- *   5. remove its entry from data/api_keys.json, and put
- *      EVOLUTION_EXCLUDED_TENANTS in .env back exactly as saved before the run
- *      (/root/evolution-excluded.before, then delete that file): the saved line if there was one, or
- *      no line at all if the file is empty, so the compose default applies
- *      again. Do not set it to github-ci by hand: that drops any other tenant
- *      that was excluded before the run;
+ *   5. remove its entry from data/api_keys.json, and put .env back exactly
+ *      as it was: `python3 k6/evolution_exclusion.py restore` renames
+ *      .env.pre-loadtest over .env in one step. Do not set the line to
+ *      github-ci by hand: that drops any other tenant excluded before the run;
  *   6. `docker compose up -d --no-deps --force-recreate warden` - one start
  *      that brings the gateway back and rereads the key file and .env (a plain
  *      restart keeps the old environment) - then check
- *      `printenv EVOLUTION_EXCLUDED_TENANTS` in the container prints the
- *      saved list (github-ci when there was no line), without the test tenant;
+ *      `printenv EVOLUTION_EXCLUDED_TENANTS` in the container prints the list
+ *      `restore` reported, without the test tenant;
  *   7. check the removed key is refused: POST /filter with it answers 401.
  * Nothing else needs cleaning: /filter writes no GSAM observation and nothing
  * to ClickHouse (only agent tool dispatch does, warden/sac/guard.py), and an
@@ -125,28 +122,45 @@ if (TARGET === "filter" && (!__ENV.WARDEN_API_KEY || !__ENV.TENANT_ID)) {
 if (TARGET === "storefront" && !__ENV.STORE_SLUG) throw new Error("TARGET=storefront needs STORE_SLUG");
 if (TARGET === "portal" && !__ENV.PORTAL_TOKEN) throw new Error("TARGET=portal needs PORTAL_TOKEN");
 
-// requests/second per stage; each stage is held long enough for memory and
+// requests/second per level; each level is held long enough for memory and
 // queues to settle before the next step up.
+// ramping-arrival-rate interpolates linearly between targets, so each level
+// gets a one-minute climb and then three minutes held at exactly that rate.
+// The first level is where the scenario starts (startRate 1) and is only held.
+// Up to 20 requests/second that is 19 minutes.
 function rampStages(max) {
   const steps = [1, 2, 5, 10, 20, 40, 80].filter((r) => r <= max);
-  return steps.map((r) => ({ target: r, duration: "3m" }));
+  return steps.flatMap((r, i) => [
+    ...(i === 0 ? [] : [{ target: r, duration: "1m" }]),
+    { target: r, duration: "3m" },
+  ]);
+}
+
+// VUs an arrival-rate scenario may need: rate x the slowest reply the run
+// tolerates (p95 gate 2 s), with room for the tail. Allocated up front, so k6
+// does not have to start VUs in the middle of a held step and drop
+// iterations while it does.
+function vusFor(rate) {
+  return { preAllocatedVUs: Math.max(10, Math.ceil(rate * 3)), maxVUs: Math.max(100, Math.ceil(rate * 10)) };
 }
 
 function scenario() {
-  const base = { exec: "run", preAllocatedVUs: 10, maxVUs: 100 };
+  const base = { exec: "run" };
   switch (PHASE) {
     case "dry":
       return { executor: "shared-iterations", vus: 1, iterations: 1, exec: "run" };
     case "baseline":
-      return { ...base, executor: "constant-arrival-rate", rate: 1, timeUnit: "1s", duration: "2m" };
+      return { ...base, ...vusFor(1), executor: "constant-arrival-rate", rate: 1, timeUnit: "1s", duration: "2m" };
     case "ramp":
-      return { ...base, executor: "ramping-arrival-rate", startRate: 1, timeUnit: "1s", stages: rampStages(RAMP_MAX) };
+      return { ...base, ...vusFor(RAMP_MAX), executor: "ramping-arrival-rate", startRate: 1, timeUnit: "1s",
+        stages: rampStages(RAMP_MAX) };
     case "spike":
       return { executor: "ramping-vus", exec: "run", startVUs: 0, stages: [
         { target: 100, duration: "30s" }, { target: 100, duration: "1m" }, { target: 0, duration: "30s" },
       ] };
     case "soak":
-      return { ...base, executor: "constant-arrival-rate", rate: SOAK_RATE, timeUnit: "1s", duration: "30m" };
+      return { ...base, ...vusFor(SOAK_RATE), executor: "constant-arrival-rate", rate: SOAK_RATE, timeUnit: "1s",
+        duration: "30m" };
   }
 }
 
@@ -164,6 +178,9 @@ export const options = {
     [TARGET === "filter" ? "http_req_duration{name:filter}" : "http_req_duration"]:
       [{ threshold: "p(95)<2000", ...ABORT }],
     checks: [{ threshold: "rate>0.99", ...ABORT }],
+    // An iteration k6 could not start (no free VU) is load that was never
+    // sent: the run would report a rate it did not reach. Fails the result.
+    dropped_iterations: [{ threshold: "count<1" }],
     // A blocked /filter request starts paid and outward work. One is too many.
     filter_blocked: [{ threshold: "count<1", abortOnFail: true }],
     // A bypass reply means the filter did not run at all.
