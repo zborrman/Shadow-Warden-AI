@@ -14,7 +14,17 @@ used before the run plus the test tenant:
   (github-ci), so the new list starts from github-ci;
 - the names are kept in order without duplicates, and the new line replaces
   the one compose would have read (the last one); earlier duplicate lines are
-  dropped, since compose ignored them anyway.
+  dropped, since compose ignored them anyway;
+- a value this script cannot read the way compose does is refused (exit 2)
+  before anything is written: a quote that does not close on its line
+  (a multi-line value), any `$` (compose would interpolate it), or a name
+  that is not a plain tenant id. Only this key's line is checked; `$` in
+  other lines of .env is left alone.
+
+The backup and the new .env are each written to a private temporary file in
+the same directory (mode 0600), flushed and fsynced, checked for size, given
+the original file's mode and only then renamed into place, so neither can be
+left half-written or readable by others on the way.
 
 `restore` puts .env.pre-loadtest back over .env with one atomic rename, so
 the file is exactly what it was before the run. Edits made to .env during
@@ -26,7 +36,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -38,12 +47,22 @@ _LINE = re.compile(r"^\s*(?:export\s+)?" + KEY + r"\s*=(.*)$")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 
+class UnsupportedValueError(ValueError):
+    """The KEY line holds a value this script will not guess at."""
+
+
 def _value(raw: str) -> str:
     """The value compose reads from the text after `=`."""
     raw = raw.strip()
+    if "$" in raw:
+        raise UnsupportedValueError(
+            f"{KEY} contains '$': compose would interpolate it; set a literal list first")
     if raw[:1] in ("'", '"'):
         end = raw.find(raw[0], 1)
-        return raw[1:end] if end > 0 else raw[1:]
+        if end < 0:
+            raise UnsupportedValueError(
+                f"{KEY} opens a quote that does not close on its line (multi-line value)")
+        return raw[1:end]
     # Unquoted: a `#` after whitespace starts a comment.
     return re.split(r"\s+#", raw, maxsplit=1)[0].strip()
 
@@ -57,6 +76,9 @@ def current_names(lines: list[str]) -> tuple[list[int], list[str]]:
         assert match is not None
         value = _value(match.group(1))
     names = [n.strip() for n in value.split(",") if n.strip()]
+    for name in names:
+        if not _NAME.match(name):
+            raise UnsupportedValueError(f"{KEY} holds a name that is not a tenant id: {name!r}")
     return idx, names or [COMPOSE_DEFAULT]
 
 
@@ -81,17 +103,32 @@ def with_tenant(text: str, tenant: str) -> str:
     return "".join(lines)
 
 
-def _write_atomic(path: Path, text: str) -> None:
-    mode = path.stat().st_mode & 0o7777
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".env.", suffix=".tmp")
+def _write_atomic(path: Path, data: bytes, mode: int) -> None:
+    """Write `data` to `path` via a private temp file in the same directory."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+            if os.fstat(fh.fileno()).st_size != len(data):
+                raise OSError(f"short write to {tmp}")
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+    _fsync_dir(path.parent)
+
+
+def _fsync_dir(directory: Path) -> None:
+    if os.name != "posix":
+        return
+    dfd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
 
 
 def add(env: Path, tenant: str) -> int:
@@ -105,10 +142,16 @@ def add(env: Path, tenant: str) -> int:
     if not env.exists():
         print(f"no {env}: run it from the compose directory", file=sys.stderr)
         return 2
-    text = env.read_text(encoding="utf-8")
-    shutil.copy2(env, backup)
-    _write_atomic(env, with_tenant(text, tenant))
-    _, names = current_names(env.read_text(encoding="utf-8").splitlines(keepends=True))
+    data = env.read_bytes()
+    try:
+        new = with_tenant(data.decode("utf-8"), tenant)
+    except UnsupportedValueError as exc:
+        print(f"{exc}; .env not changed", file=sys.stderr)
+        return 2
+    mode = env.stat().st_mode & 0o7777
+    _write_atomic(backup, data, mode)
+    _write_atomic(env, new.encode("utf-8"), mode)
+    _, names = current_names(new.splitlines(keepends=True))
     print(f"{KEY}={','.join(names)}  (backup: {backup.name})")
     return 0
 
@@ -119,8 +162,8 @@ def restore(env: Path) -> int:
         print(f"no {backup.name}: nothing to restore", file=sys.stderr)
         return 2
     os.replace(backup, env)
-    text = env.read_text(encoding="utf-8")
-    _, names = current_names(text.splitlines(keepends=True))
+    _fsync_dir(env.parent)
+    _, names = current_names(env.read_bytes().decode("utf-8").splitlines(keepends=True))
     print(f"restored; compose now reads {KEY}={','.join(names)}")
     return 0
 

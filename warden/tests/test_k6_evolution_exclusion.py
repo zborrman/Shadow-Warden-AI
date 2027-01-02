@@ -91,3 +91,68 @@ def test_restore_without_a_backup_changes_nothing(tmp_path):
     env.write_text("A=1\n")
     assert ex.restore(env) == 2
     assert env.read_text() == "A=1\n"
+
+
+@pytest.mark.parametrize("line", [
+    "EVOLUTION_EXCLUDED_TENANTS='github-ci,\nservice-a'\n",          # multi-line single quote
+    'EVOLUTION_EXCLUDED_TENANTS="github-ci,\nservice-a"\n',          # multi-line double quote
+    "EVOLUTION_EXCLUDED_TENANTS='github-ci\n",                       # never closed
+    'EVOLUTION_EXCLUDED_TENANTS="${OPTIONAL:-}"\n',                  # interpolation
+    "EVOLUTION_EXCLUDED_TENANTS=$OTHER,github-ci\n",
+    "export EVOLUTION_EXCLUDED_TENANTS=github-ci,$SVC # x\n",
+    "EVOLUTION_EXCLUDED_TENANTS=github-ci,a\\b\n",                    # not a tenant id
+])
+def test_a_value_compose_reads_differently_is_refused_before_any_write(tmp_path, line, capsys):
+    env = tmp_path / ".env"
+    before = ("SECRET=keep-me\n" + line).encode()
+    env.write_bytes(before)
+    assert ex.add(env, T) == 2
+    assert env.read_bytes() == before
+    assert not (tmp_path / ".env.pre-loadtest").exists()
+    assert list(tmp_path.iterdir()) == [env]            # no temp file left behind
+    assert "keep-me" not in capsys.readouterr().err
+
+
+def test_a_dollar_in_another_line_is_left_alone(tmp_path):
+    env = tmp_path / ".env"
+    env.write_bytes(b"DB_PASSWORD=pa$$word\nEVOLUTION_EXCLUDED_TENANTS=service-a\n")
+    assert ex.add(env, T) == 0
+    assert env.read_bytes() == f"DB_PASSWORD=pa$$word\nEVOLUTION_EXCLUDED_TENANTS=service-a,{T}\n".encode()
+
+
+def test_crlf_files_keep_crlf(tmp_path):
+    env = tmp_path / ".env"
+    env.write_bytes(b"A=1\r\nEVOLUTION_EXCLUDED_TENANTS=service-a\r\n")
+    assert ex.add(env, T) == 0
+    assert env.read_bytes() == f"A=1\r\nEVOLUTION_EXCLUDED_TENANTS=service-a,{T}\r\n".encode()
+
+
+def test_a_failed_backup_write_leaves_no_backup_and_no_temp_file(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_bytes(b"A=1\n")
+
+    def boom(fd):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ex.os, "fsync", boom)
+    with pytest.raises(OSError):
+        ex.add(env, T)
+    assert env.read_bytes() == b"A=1\n"
+    assert list(tmp_path.iterdir()) == [env]
+
+
+def test_the_backup_is_created_private_before_it_gets_the_original_mode(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_bytes(b"A=1\n")
+    seen = []
+    real_chmod = ex.os.chmod
+
+    def spy(path, mode):
+        seen.append(stat.S_IMODE(Path(path).stat().st_mode))
+        real_chmod(path, mode)
+
+    monkeypatch.setattr(ex.os, "chmod", spy)
+    assert ex.add(env, T) == 0
+    if ex.os.name == "posix":
+        assert seen and all(m == 0o600 for m in seen)
+    assert len(seen) == 2                                # backup, then .env
