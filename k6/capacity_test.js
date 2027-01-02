@@ -42,14 +42,21 @@
  *   STORE_SLUG      a published store                         (storefront)
  *   PORTAL_TOKEN    access token of a test portal account     (portal; lives 60 min)
  *
- * Before a run on the production host: add the test tenant to
- * EVOLUTION_EXCLUDED_TENANTS in .env, listing github-ci as well (the value
- * replaces the compose default, it does not add to it), e.g.
- * EVOLUTION_EXCLUDED_TENANTS=github-ci,loadtest-20261229, then recreate the
- * container - `docker compose restart` keeps the old environment:
- *   docker compose up -d --no-deps --force-recreate warden
- *   docker compose exec -T warden printenv EVOLUTION_EXCLUDED_TENANTS
- * and start only when the second command prints the new list. The first-block
+ * Before a run on the production host, add the test tenant to
+ * EVOLUTION_EXCLUDED_TENANTS in .env without dropping anyone already on it:
+ *   1. save the line as it is now, or note that there is none:
+ *        grep '^EVOLUTION_EXCLUDED_TENANTS=' .env > /root/evolution-excluded.before
+ *      (an empty file means the line did not exist);
+ *   2. if the line exists, append the test tenant to its list, e.g.
+ *      github-ci,service-a -> github-ci,service-a,loadtest-20261229; if it
+ *      does not, add EVOLUTION_EXCLUDED_TENANTS=github-ci,loadtest-20261229 -
+ *      a value in .env replaces the compose default (github-ci), it does not
+ *      add to it;
+ *   3. recreate the container - `docker compose restart` keeps the old
+ *      environment:
+ *        docker compose up -d --no-deps --force-recreate warden
+ *        docker compose exec -T warden printenv EVOLUTION_EXCLUDED_TENANTS
+ *      and start only when the second command prints the new list. The first-block
  * abort below is the first guard; this keeps the Evolution Engine's model away
  * from the run as well.
  *
@@ -70,13 +77,17 @@
  *      warden_core.filter_events (Postgres), and the Redis key
  *      warden:quota:req:<tenant>:<YYYY-MM>. The journal lines stay behind the
  *      watermark; on start the gateway aggregates only what is newer;
- *   5. remove its entry from data/api_keys.json, and remove it from
- *      EVOLUTION_EXCLUDED_TENANTS in .env: set the line back to github-ci, or
- *      delete the line so the compose default (github-ci) applies;
+ *   5. remove its entry from data/api_keys.json, and put
+ *      EVOLUTION_EXCLUDED_TENANTS in .env back exactly as saved before the run
+ *      (/root/evolution-excluded.before, then delete that file): the saved line if there was one, or
+ *      no line at all if the file is empty, so the compose default applies
+ *      again. Do not set it to github-ci by hand: that drops any other tenant
+ *      that was excluded before the run;
  *   6. `docker compose up -d --no-deps --force-recreate warden` - one start
  *      that brings the gateway back and rereads the key file and .env (a plain
  *      restart keeps the old environment) - then check
- *      `printenv EVOLUTION_EXCLUDED_TENANTS` in the container as above;
+ *      `printenv EVOLUTION_EXCLUDED_TENANTS` in the container prints the
+ *      saved list (github-ci when there was no line), without the test tenant;
  *   7. check the removed key is refused: POST /filter with it answers 401.
  * Nothing else needs cleaning: /filter writes no GSAM observation and nothing
  * to ClickHouse (only agent tool dispatch does, warden/sac/guard.py), and an
