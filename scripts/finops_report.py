@@ -32,6 +32,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from warden.billing.feature_gate import FeatureGate  # noqa: E402
 from warden.billing.pricing import (  # noqa: E402
+    SOLD_TIERS,
     TARGET_GROSS_MARGIN,
     TIER_PRICE_USD_MONTH,
     annual_price_usd,
@@ -49,7 +50,9 @@ from warden.finops.margin import (  # noqa: E402
 )
 from warden.finops.rating import rate_usage  # noqa: E402
 
-_TIERS = ("starter", "individual", "community_business", "pro", "enterprise")
+# Only plans that are sold (2026-11-14): Pro and Enterprise have no price, so naming
+# them here made the whole report fail with KeyError before it printed anything.
+_TIERS = SOLD_TIERS
 _MODELS = ("claude-haiku-4-5-20251001", "claude-sonnet-4-6", "claude-opus-4-8")
 
 # One representative agent turn: a cached system+tools prefix, a small fresh
